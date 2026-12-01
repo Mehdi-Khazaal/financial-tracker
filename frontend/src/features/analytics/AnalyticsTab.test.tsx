@@ -40,8 +40,20 @@ const categories: Category[] = [
 ];
 
 /**
- * Dates are generated relative to today. `AnalyticsTab` reads the real clock,
- * so hard-coded months silently fall outside "this month" and the fixture
+ * "Today" is pinned to the middle of a month. Several sections depend on
+ * where today falls: the month-end outlook shows only while a month is still
+ * running, and "this month" holds the rows dated on the 1st and 4th only once
+ * those days have passed. On the real clock these tests failed on the last and
+ * first day of every month. Only `Date` is faked, so timers stay real.
+ * Set before the fixtures below, which are built when this module loads.
+ */
+vi.useFakeTimers({ toFake: ['Date'] });
+vi.setSystemTime(new Date(2026, 10, 17, 12, 0, 0));
+afterAll(() => { vi.useRealTimers(); });
+
+/**
+ * Dates are generated relative to today. `AnalyticsTab` reads the clock, so
+ * hard-coded months silently fall outside "this month" and the fixture
  * quietly becomes an empty-state test.
  */
 const monthOffset = (months: number): string => {

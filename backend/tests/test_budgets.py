@@ -10,6 +10,7 @@ from models.database import Budget, Category, Transaction
 from routers import assistant
 from services import budgets as budget_service
 from utils import auth as auth_utils
+from utils.dates import user_today
 
 
 def _tx(db, user, account, category, amount, day):
@@ -142,7 +143,7 @@ def test_inactive_budgets_are_excluded_from_progress(client, db_session, user, a
 # ─── Alerts ───────────────────────────────────────────────────────────────────
 def test_over_budget_push_fires_once_per_month(client, db_session, user, account, auth_headers, groceries, monkeypatch):
     monkeypatch.setenv("CRON_SECRET", "s")
-    today = date.today()
+    today = user_today(user)
     db_session.add(Budget(user_id=user.id, category_id=groceries.id, amount=Decimal("100"), starts_on=today.replace(day=1)))
     _tx(db_session, user, account, groceries, "-150.00", today)
     db_session.commit()
@@ -163,7 +164,7 @@ def test_over_budget_push_fires_once_per_month(client, db_session, user, account
 
 def test_under_budget_sends_nothing(client, db_session, user, account, auth_headers, groceries, monkeypatch):
     monkeypatch.setenv("CRON_SECRET", "s")
-    today = date.today()
+    today = user_today(user)
     db_session.add(Budget(user_id=user.id, category_id=groceries.id, amount=Decimal("100"), starts_on=today.replace(day=1)))
     _tx(db_session, user, account, groceries, "-50.00", today)
     db_session.commit()
@@ -175,7 +176,7 @@ def test_under_budget_sends_nothing(client, db_session, user, account, auth_head
 
 # ─── Assistant ────────────────────────────────────────────────────────────────
 def test_assistant_list_budgets_tool(db_session, user, account, groceries):
-    today = date.today()
+    today = user_today(user)
     db_session.add(Budget(user_id=user.id, category_id=groceries.id, amount=Decimal("200"), starts_on=today.replace(day=1)))
     _tx(db_session, user, account, groceries, "-50.00", today)
     db_session.commit()

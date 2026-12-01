@@ -62,7 +62,9 @@ def test_briefing_is_authenticated_and_ledger_backed(
             category_id=category.id,
             amount=Decimal("-42.50"),
             description="Groceries",
-            transaction_date=date.today(),
+            # The user's day, not the machine's: late in the evening the two
+            # differ, and a row dated by the machine lands in the wrong month.
+            transaction_date=assistant._user_today(user),
         )
     )
     db_session.commit()
@@ -115,10 +117,12 @@ def test_briefing_ignores_a_bogus_timezone(client, db_session, user, auth_header
 
 
 def test_cashflow_trend_uses_signed_transactions(db_session, user, account):
+    # The user's day, as the tool reads it; the machine's date can be a day off.
+    today = assistant._user_today(user)
     db_session.add_all(
         [
-            Transaction(user_id=user.id, account_id=account.id, amount=Decimal("100"), transaction_date=date.today()),
-            Transaction(user_id=user.id, account_id=account.id, amount=Decimal("-35"), transaction_date=date.today()),
+            Transaction(user_id=user.id, account_id=account.id, amount=Decimal("100"), transaction_date=today),
+            Transaction(user_id=user.id, account_id=account.id, amount=Decimal("-35"), transaction_date=today),
         ]
     )
     db_session.commit()
@@ -126,7 +130,7 @@ def test_cashflow_trend_uses_signed_transactions(db_session, user, account):
     result = assistant._t_cashflow_trend(db_session, user, months=1)
     block = assistant._visual_block_for_tool("cashflow_trend", {"months": 1}, result)
 
-    assert result == [{"month": date.today().strftime("%Y-%m"), "income": 100.0, "spending": 35.0, "net": 65.0}]
+    assert result == [{"month": today.strftime("%Y-%m"), "income": 100.0, "spending": 35.0, "net": 65.0}]
     assert block["type"] == "cashflow_trend"
     assert block["rows"][0]["value"] == 65.0
 

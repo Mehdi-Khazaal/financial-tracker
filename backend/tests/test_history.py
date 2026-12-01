@@ -1,9 +1,9 @@
-from datetime import date
 from decimal import Decimal
 
 from models.auth import User
 from models.database import Account, Transaction
 from utils.auth import get_password_hash
+from utils.dates import user_today
 
 
 def test_account_histories_are_batched_and_tenant_scoped(
@@ -21,7 +21,7 @@ def test_account_histories_are_batched_and_tenant_scoped(
             account_id=account.id,
             amount=Decimal("-100.00"),
             description="Current month expense",
-            transaction_date=date.today(),
+            transaction_date=user_today(user),
         )
     )
     other_user = User(
