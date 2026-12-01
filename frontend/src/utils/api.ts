@@ -1,7 +1,7 @@
 import axios from 'axios';
 import type {
   Collection, CollectionAddResult, CollectionDraft, CollectionSuggestion, HoldingsValuation, ImportRequest, MetalPrice, MetalHistoryPoint, RuleDraft, Transaction,
-  TransferSuggestion, PaycheckPlan, PaycheckPlanInput, MissingTransfers,
+  TransferSuggestion, PaycheckPlan, PaycheckPlanInput, MissingTransfers, InvestmentSummary,
 } from '../types';
 
 const api = axios.create({
@@ -303,6 +303,25 @@ export const getHoldingValuations = (refresh = false) => {
   promise.catch(() => readCache.delete('valuations'));
   return promise;
 };
+
+// ── Investment accounts (Roth IRA, 401(k)) ──────────────────────────────────
+// Tracked by what was put in; see `backend/services/investment_accounts.py`.
+// Every write answers with the account's fresh summary.
+export const getInvestmentAccounts = () => api.get<InvestmentSummary[]>('/investments/accounts');
+export const getInvestmentAccount = (id: number) => api.get<InvestmentSummary>(`/investments/accounts/${id}`);
+export const addInvestmentTrade = (
+  id: number, trade: { symbol: string; amount: number; traded_on: string; side: 'buy' | 'sell' },
+) => api.post<InvestmentSummary>(`/investments/accounts/${id}/trades`, trade);
+export const deleteInvestmentTrade = (id: number, tradeId: number) =>
+  api.delete<InvestmentSummary>(`/investments/accounts/${id}/trades/${tradeId}`);
+/** Add a bank withdrawal as a deposit; `year` is the tax year it counts for. */
+export const addInvestmentDeposit = (id: number, transactionId: number, year?: number) =>
+  api.post<InvestmentSummary>(`/investments/accounts/${id}/deposits`, { transaction_id: transactionId, year });
+export const setContributionYear = (id: number, transferId: number, year: number) =>
+  api.patch<InvestmentSummary>(`/investments/accounts/${id}/deposits/${transferId}`, { year });
+/** Undo a deposit or withdrawal. A bank row it came from stays filed as it was. */
+export const removeInvestmentMovement = (id: number, transferId: number) =>
+  api.delete<InvestmentSummary>(`/investments/accounts/${id}/movements/${transferId}`);
 
 // ── Paycheck plan ────────────────────────────────────────────────────────────
 export const getPaycheckPlan = () => api.get<PaycheckPlan>('/paycheck-plan');

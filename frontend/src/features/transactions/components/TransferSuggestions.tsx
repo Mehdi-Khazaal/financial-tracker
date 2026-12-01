@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { Account, TransferSuggestion } from '../../../types';
-import { getTransferSuggestions, markTransfers, cleanDescription } from '../../../utils/api';
+import { addInvestmentDeposit, getTransferSuggestions, markTransfers, cleanDescription } from '../../../utils/api';
+import { yearsForDeposit } from '../../investments/calculations';
 import { useToast } from '../../../context/ToastContext';
 import { dollars } from '../../analytics/format';
 
@@ -15,6 +16,11 @@ import { dollars } from '../../analytics/format';
  *
  * Nothing changes until the user taps. A row the user files under anything
  * else simply stops being suggested.
+ *
+ * Money sent to a Roth IRA or other investment account is offered as "Add to
+ * <account>": that files the bank row as a transfer *and* counts it as a
+ * deposit there. Between January 1 and April 15 a deposit may count for the
+ * year before, so the button splits into one per year.
  */
 
 const PREVIEW = 3;
@@ -59,6 +65,23 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
 
   useEffect(() => { void load(); }, [load]);
 
+  const addToAccount = async (s: TransferSuggestion, key: string, year?: number) => {
+    if (s.to_account_id == null) return;
+    setBusy(key);
+    try {
+      await addInvestmentDeposit(s.to_account_id, s.transaction_ids[0], year);
+      const name = accountName(accounts, s.to_account_id) ?? 'the account';
+      toast.success(`Added to ${name}${year ? ` for ${year}` : ''}`);
+      await load();
+      onChanged();
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      toast.error(typeof detail === 'string' ? detail : 'Could not add this deposit');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const mark = async (ids: number[], key: string, count: number) => {
     setBusy(key);
     try {
@@ -76,7 +99,10 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
   if (items.length === 0) return null;
 
   const shown = expanded ? items : items.slice(0, PREVIEW);
-  const allIds = items.flatMap(s => s.transaction_ids);
+  // Deposits into an investment account are left out of "Mark all": filed as
+  // a plain transfer they would not be counted in the account.
+  const markable = items.filter(s => s.reason !== 'investment-deposit');
+  const allIds = markable.flatMap(s => s.transaction_ids);
 
   return (
     <section className="mx-3 md:mx-4 mb-3 shrink-0" aria-labelledby="transfer-suggestions-heading">
@@ -90,14 +116,14 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
             These look like money moving between your own accounts. As transfers they stay in your history but never count as spending or income.
           </p>
         </div>
-        {items.length > 1 && (
+        {markable.length > 1 && (
           <button
             type="button"
             className="btn-ghost px-3 text-xs font-semibold min-h-[44px] md:min-h-[34px]"
             disabled={busy != null}
-            onClick={() => void mark(allIds, 'all', items.length)}
+            onClick={() => void mark(allIds, 'all', markable.length)}
           >
-            {busy === 'all' ? 'Marking…' : `Mark all ${items.length} as transfers`}
+            {busy === 'all' ? 'Marking…' : `Mark all ${markable.length} as transfers`}
           </button>
         )}
       </div>
@@ -116,15 +142,49 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
                   {shortDate(s.date)} · {s.detail}
                 </p>
               </div>
-              <button
-                type="button"
-                className="btn-ghost px-3 text-xs font-semibold shrink-0 min-h-[44px] md:min-h-[34px]"
-                disabled={busy != null}
-                aria-label={`Mark ${describeMove(s, accounts)} ${dollars(Number(s.amount))} as a transfer`}
-                onClick={() => void mark(s.transaction_ids, key, 1)}
-              >
-                {busy === key ? 'Marking…' : 'Mark as transfer'}
-              </button>
+              {s.reason === 'investment-deposit' && s.to_account_id != null ? (
+                <div className="flex gap-2 shrink-0">
+                  {(() => {
+                    const years = yearsForDeposit(s.date);
+                    const target = accountName(accounts, s.to_account_id) ?? 'account';
+                    if (years.length === 1) {
+                      return (
+                        <button
+                          type="button"
+                          className="btn-ghost px-3 text-xs font-semibold min-h-[44px] md:min-h-[34px]"
+                          disabled={busy != null}
+                          aria-label={`Add ${dollars(Number(s.amount))} to ${target}`}
+                          onClick={() => void addToAccount(s, key)}
+                        >
+                          {busy === key ? 'Adding…' : `Add to ${target}`}
+                        </button>
+                      );
+                    }
+                    return years.map(year => (
+                      <button
+                        key={year}
+                        type="button"
+                        className="btn-ghost px-3 text-xs font-semibold min-h-[44px] md:min-h-[34px]"
+                        disabled={busy != null}
+                        aria-label={`Add ${dollars(Number(s.amount))} to ${target} for ${year}`}
+                        onClick={() => void addToAccount(s, `${key}-${year}`, year)}
+                      >
+                        {busy === `${key}-${year}` ? 'Adding…' : `Add for ${year}`}
+                      </button>
+                    ));
+                  })()}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-ghost px-3 text-xs font-semibold shrink-0 min-h-[44px] md:min-h-[34px]"
+                  disabled={busy != null}
+                  aria-label={`Mark ${describeMove(s, accounts)} ${dollars(Number(s.amount))} as a transfer`}
+                  onClick={() => void mark(s.transaction_ids, key, 1)}
+                >
+                  {busy === key ? 'Marking…' : 'Mark as transfer'}
+                </button>
+              )}
             </li>
           );
         })}

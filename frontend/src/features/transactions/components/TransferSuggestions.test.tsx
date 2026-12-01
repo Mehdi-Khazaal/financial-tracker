@@ -3,13 +3,14 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import TransferSuggestions, { describeMove } from './TransferSuggestions';
-import { getTransferSuggestions, markTransfers } from '../../../utils/api';
+import { addInvestmentDeposit, getTransferSuggestions, markTransfers } from '../../../utils/api';
 import type { Account, TransferSuggestion } from '../../../types';
 
 vi.mock('../../../utils/api', () => ({
   __esModule: true,
   getTransferSuggestions: vi.fn(),
   markTransfers: vi.fn(),
+  addInvestmentDeposit: vi.fn(),
   cleanDescription: (s: string) => s,
 }));
 
@@ -95,6 +96,61 @@ describe('TransferSuggestions', () => {
     expect(await screen.findAllByRole('button', { name: /^mark into ventureone/i })).toHaveLength(3);
     fireEvent.click(screen.getByRole('button', { name: 'Show all 5' }));
     expect(screen.getAllByRole('button', { name: /^mark into ventureone/i })).toHaveLength(5);
+  });
+});
+
+describe('TransferSuggestions: money sent to a Roth IRA', () => {
+  const withRoth = [
+    ...accounts,
+    { id: 48, user_id: 1, name: 'Reserve', type: 'savings', balance: 3000, credit_limit: null, currency: 'USD', created_at: '', updated_at: '' },
+    { id: 60, user_id: 1, name: 'Fidelity Roth IRA', type: 'capital', investment_kind: 'roth_ira', balance: 0, credit_limit: null, currency: 'USD', created_at: '', updated_at: '' },
+  ] as Account[];
+  const deposit = (date: string): TransferSuggestion => ({
+    transaction_ids: [4142], reason: 'investment-deposit', amount: '1000.00', date,
+    detail: 'Looks like money sent to Fidelity Roth IRA.', from_account_id: 48, to_account_id: 60, descriptions: ['Fidelity'],
+  });
+
+  it('adds the withdrawal to the Roth instead of only filing it', async () => {
+    (getTransferSuggestions as Mock).mockResolvedValue({ data: [deposit('2026-11-24'), single] });
+    (addInvestmentDeposit as Mock).mockResolvedValue({ data: {} });
+    const onChanged = vi.fn();
+    render(<TransferSuggestions accounts={withRoth} onChanged={onChanged} />);
+
+    expect(await screen.findByText('Reserve → Fidelity Roth IRA')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add $1,000.00 to Fidelity Roth IRA' }));
+
+    await waitFor(() => expect(addInvestmentDeposit).toHaveBeenCalledWith(60, 4142, undefined));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(toast.success).toHaveBeenCalledWith('Added to Fidelity Roth IRA');
+    expect(markTransfers).not.toHaveBeenCalled();
+  });
+
+  it('asks which tax year between January and April 15', async () => {
+    (getTransferSuggestions as Mock).mockResolvedValue({ data: [deposit('2027-02-03')] });
+    (addInvestmentDeposit as Mock).mockResolvedValue({ data: {} });
+    render(<TransferSuggestions accounts={withRoth} onChanged={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add $1,000.00 to Fidelity Roth IRA for 2026' }));
+    await waitFor(() => expect(addInvestmentDeposit).toHaveBeenCalledWith(60, 4142, 2026));
+    expect(screen.getByRole('button', { name: /for 2027$/ })).toBeInTheDocument();
+  });
+
+  it('leaves Roth deposits out of "Mark all"', async () => {
+    const other = { ...single, transaction_ids: [5] };
+    (getTransferSuggestions as Mock).mockResolvedValue({ data: [deposit('2026-11-24'), single, other] });
+    render(<TransferSuggestions accounts={withRoth} onChanged={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark all 2 as transfers' }));
+    await waitFor(() => expect(markTransfers).toHaveBeenCalledWith([3, 5]));
+  });
+
+  it('shows the server reason when adding fails', async () => {
+    (getTransferSuggestions as Mock).mockResolvedValue({ data: [deposit('2026-11-24')] });
+    (addInvestmentDeposit as Mock).mockRejectedValue({ response: { data: { detail: 'This withdrawal has already been added to an account.' } } });
+    render(<TransferSuggestions accounts={withRoth} onChanged={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add $1,000.00 to Fidelity Roth IRA' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('This withdrawal has already been added to an account.'));
   });
 });
 

@@ -129,6 +129,17 @@ export function describeBalance(account: Account): BalancePresentation {
     };
   }
 
+  // A Roth IRA or 401(k) holds what was put in, never its market value, and
+  // says so wherever the number appears.
+  if (account.type === 'capital') {
+    return {
+      text: dollars(balance),
+      srText: `${dollars(balance)} put in`,
+      tone: 'neutral',
+      detail: 'Put in, not market value',
+    };
+  }
+
   // Everything else: a negative balance is an overdraft and worth flagging.
   if (balance < 0) {
     return {

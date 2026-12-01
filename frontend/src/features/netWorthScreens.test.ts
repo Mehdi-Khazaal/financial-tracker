@@ -67,7 +67,7 @@ describe('one net worth on every screen', () => {
     const { netWorth, netWorthParts, investments, physicalAssets } = result.current;
     expect(netWorth.current).toBeCloseTo(expected, 2);
     expect(netWorth.points[netWorth.points.length - 1].value).toBeCloseTo(expected, 2);
-    expect(netWorthParts).toEqual({ accounts: expect.closeTo(9218.40, 2), holdings: expect.closeTo(9143.54, 2) });
+    expect(netWorthParts).toMatchObject({ accounts: expect.closeTo(9218.40, 2), holdings: expect.closeTo(9143.54, 2), retirement: 0 });
     // The Investments tile shows the market value, not the recorded $1,300.01.
     expect(investments).toBeCloseTo(1143.54, 2);
     expect(physicalAssets).toBe(8000);

@@ -108,3 +108,28 @@ describe('AddAccountModal balance entry', () => {
     expect(screen.queryByRole('checkbox', { name: /overpaid|in credit/i })).not.toBeInTheDocument();
   });
 });
+
+describe('AddAccountModal retirement accounts', () => {
+  it('adds a Roth IRA with its kind and nothing already put in', async () => {
+    setup();
+    nameIt('Fidelity Roth IRA');
+    fireEvent.click(screen.getByRole('button', { name: /^retirement:/i }));
+
+    expect(screen.getByLabelText('Kind of account')).toHaveValue('roth_ira');
+    expect(screen.getByText('Already put in (optional)')).toBeInTheDocument();
+    submit();
+
+    await waitFor(() => expect(createAccount).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Fidelity Roth IRA', type: 'capital', investment_kind: 'roth_ira', balance: 0,
+    })));
+  });
+
+  it('sends no kind for an ordinary account', async () => {
+    setup();
+    nameIt('Spend');
+    submit();
+    await waitFor(() => expect(createAccount).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'checking', investment_kind: null,
+    })));
+  });
+});

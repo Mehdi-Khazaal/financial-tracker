@@ -1,10 +1,10 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { useRouteTab } from '../context/TabContext';
-import { Account, Transaction, SavingsGoal, Category, MonthSnapshot, Asset, RecurringTransaction, RecurringOverview, BudgetProgressSummary, Collection, HoldingsValuation } from '../types';
+import { Account, Transaction, SavingsGoal, Category, MonthSnapshot, Asset, RecurringTransaction, RecurringOverview, BudgetProgressSummary, Collection, HoldingsValuation, InvestmentSummary } from '../types';
 import {
   fetchAllTransactions, getAccounts, getSavingsGoals, getCategories,
   getNetWorthHistory, getAssets, getRecurring, getRecurringOverview,
-  getBudgetProgress, getCollections, getHoldingValuations,
+  getBudgetProgress, getCollections, getHoldingValuations, getInvestmentAccounts,
 } from '../utils/api';
 import { NO_VALUATIONS, indexValuations, type Valuations } from '../features/portfolio/calculations/investments';
 import { useAuth } from '../context/AuthContext';
@@ -46,6 +46,7 @@ const Dashboard: React.FC = () => {
   const [recurringOverview, setRecurringOverview] = useState<RecurringOverview | null>(null);
   const [budgets, setBudgets]                 = useState<BudgetProgressSummary | null>(null);
   const [collections, setCollections]         = useState<Collection[]>([]);
+  const [investments, setInvestments]         = useState<InvestmentSummary[]>([]);
   const [showBudgets, setShowBudgets]         = useState(false);
   const budgetsOpened = useOpenedOnce(showBudgets);
   const [loading, setLoading]                 = useState(true);
@@ -131,6 +132,19 @@ const Dashboard: React.FC = () => {
       getCollections()
         .then(res => setCollections(Array.isArray(res.data) ? res.data : []))
         .catch(() => setCollections([]));
+      // The Roth IRA card, asked for only when there is an investment account.
+      // Quiet on failure for the same reason: net worth already counts it.
+      const accountsResult = results[0];
+      const accountRows = accountsResult.status === 'fulfilled'
+        ? (accountsResult.value as { data?: unknown }).data
+        : null;
+      if (Array.isArray(accountRows) && accountRows.some((a: Account) => a.type === 'capital')) {
+        getInvestmentAccounts()
+          .then(res => setInvestments(Array.isArray(res.data) ? res.data : []))
+          .catch(() => setInvestments([]));
+      } else {
+        setInvestments([]);
+      }
     } catch {
       setFailedSources(SOURCES);
       setLoadError(true);
@@ -264,6 +278,7 @@ const Dashboard: React.FC = () => {
               userId={user?.id ?? 0}
               onManageBudgets={() => setShowBudgets(true)}
               collections={collections}
+              investments={investments}
             />
           )}
 

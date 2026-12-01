@@ -203,7 +203,7 @@ const AccountsPage: React.FC = () => {
   const totalOwed    = totals.cardDebt;
   const totalLimit   = totals.creditLimit;
   const totalUtil    = totals.utilization;
-  const groups       = ['Spending', 'Savings', 'Credit', 'Other'];
+  const groups       = ['Spending', 'Savings', 'Credit', 'Investments', 'Other'];
   const grouped      = groups.reduce<Record<string, Account[]>>((acc, g) => {
     acc[g] = accounts.filter(a => (ACCOUNT_TYPE_META[a.type]?.group ?? 'Other') === g);
     return acc;

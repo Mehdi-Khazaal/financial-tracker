@@ -6,6 +6,7 @@ import type {
   BudgetProgressSummary,
   Category,
   Collection,
+  InvestmentSummary,
   MonthSnapshot,
   RecurringOverview,
   RecurringTransaction,
@@ -26,6 +27,10 @@ import SetupChecklist from './components/SetupChecklist';
 import CollectionsNowCard from './components/CollectionsNowCard';
 import { dateKey } from '../analytics/period';
 import { linkToBanking } from '../../lib/deepLinks';
+
+// Only someone with a Roth IRA or other capital account sees this card, so it
+// loads on its own rather than growing the Dashboard's first download.
+const InvestmentCard = React.lazy(() => import('../investments/components/InvestmentCard'));
 
 /**
  * Overview — "where am I right now, and what needs my attention?"
@@ -64,6 +69,8 @@ export interface OverviewTabProps {
   userId?: number;
   /** Trips, holidays, moves. */
   collections?: Collection[];
+  /** Roth IRA and other capital accounts: what was put in and the yearly limit. */
+  investments?: InvestmentSummary[];
   onManageBudgets?: () => void;
 }
 
@@ -114,6 +121,12 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
         activity={model.activity}
         comparison={model.comparison}
       />
+
+      {(props.investments?.length ?? 0) > 0 && (
+        <React.Suspense fallback={null}>
+          <InvestmentCard accounts={props.investments ?? []} />
+        </React.Suspense>
+      )}
 
       <MetricRow
         monthName={model.activity.monthName}

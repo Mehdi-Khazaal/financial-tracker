@@ -3,6 +3,8 @@ import BottomSheet from '../BottomSheet';
 import { createAccount } from '../../utils/api';
 import { useToast } from '../../context/ToastContext';
 import { AccountTypeIcon } from '../dashboard/DashboardPrimitives';
+import { KIND_OPTIONS } from '../../features/investments/calculations';
+import type { InvestmentKind } from '../../types';
 
 interface Props { isOpen: boolean; onClose: () => void; onSuccess: () => void; }
 
@@ -11,7 +13,8 @@ const TYPES = [
   { value: 'savings',     label: 'Savings',     desc: 'Emergency and goals' },
   { value: 'credit_card', label: 'Credit Card', desc: 'Credit and debt' },
   { value: 'cash',        label: 'Cash',        desc: 'Physical money' },
-  { value: 'investment',  label: 'Brokerage',   desc: 'Investment account' },
+  { value: 'investment',  label: 'Brokerage',   desc: 'Brokerage cash; holdings go on Portfolio' },
+  { value: 'capital',     label: 'Retirement',  desc: 'Roth IRA or 401(k), tracked by what you put in' },
 ];
 
 const AddAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
@@ -21,9 +24,12 @@ const AddAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   const [balance, setBalance] = useState('');
   const [creditLimit, setCreditLimit] = useState('');
   const [inCredit, setInCredit] = useState(false);
+  const [kind, setKind] = useState<InvestmentKind>('roth_ira');
   const [loading, setLoading] = useState(false);
 
   const isCreditCard = type === 'credit_card';
+  // A Roth IRA or 401(k): the balance is what was put in, never market value.
+  const isCapital = type === 'capital';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,9 +49,10 @@ const AddAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
         balance: isCreditCard ? cardBalance : typed,
         credit_limit: isCreditCard && creditLimit ? parseFloat(creditLimit) : null,
         currency: 'USD',
+        investment_kind: isCapital ? kind : null,
       });
       onSuccess(); onClose();
-      setName(''); setType('checking'); setBalance(''); setCreditLimit(''); setInCredit(false);
+      setName(''); setType('checking'); setBalance(''); setCreditLimit(''); setInCredit(false); setKind('roth_ira');
     } catch { toast.error('Failed to create account'); }
     finally { setLoading(false); }
   };
@@ -82,11 +89,20 @@ const AddAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
           </div>
         </fieldset>
 
+        {isCapital && (
+          <div>
+            <label className="form-label" htmlFor="account-kind">Kind of account</label>
+            <select id="account-kind" value={kind} onChange={e => setKind(e.target.value as InvestmentKind)} className="input-dark">
+              {KIND_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </div>
+        )}
+
         {/* Balance / Credit limit */}
         <div className={`grid gap-3 ${isCreditCard ? 'grid-cols-2' : 'grid-cols-1'}`}>
           <div>
             <label className="form-label" htmlFor="account-balance">
-              {isCreditCard ? (inCredit ? 'Credit balance' : 'Balance owed') : 'Balance'}
+              {isCreditCard ? (inCredit ? 'Credit balance' : 'Balance owed') : isCapital ? 'Already put in (optional)' : 'Balance'}
             </label>
             <input id="account-balance" type="number" inputMode="decimal" step="0.01" value={balance} onChange={e => setBalance(e.target.value)}
               className="input-dark" placeholder={isCreditCard ? '500.00' : '0.00'} />
@@ -99,6 +115,12 @@ const AddAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
             </div>
           )}
         </div>
+
+        {isCapital && (
+          <p className="text-xs text-muted -mt-2">
+            Only money you put in before today. Leave it at zero if your bank shows the deposit: you can add it from the account's page, and it then stays out of your spending.
+          </p>
+        )}
 
         {isCreditCard && (
           <>

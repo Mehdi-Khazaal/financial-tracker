@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import BottomSheet from '../BottomSheet';
 import { updateAccount } from '../../utils/api';
-import { Account } from '../../types';
+import { Account, InvestmentKind } from '../../types';
+import { KIND_OPTIONS } from '../../features/investments/calculations';
 import { useToast } from '../../context/ToastContext';
 
 interface Props {
@@ -17,6 +18,7 @@ const ACCOUNT_TYPES = [
   { value: 'cash',        label: 'Cash' },
   { value: 'credit_card', label: 'Credit Card' },
   { value: 'investment',  label: 'Investment' },
+  { value: 'capital',     label: 'Retirement' },
 ] as const;
 
 type AccountType = typeof ACCOUNT_TYPES[number]['value'];
@@ -28,6 +30,7 @@ const EditAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, account
   const [creditLimit, setCreditLimit] = useState('');
   const [type, setType]               = useState<AccountType>('checking');
   const [inCredit, setInCredit]       = useState(false);
+  const [kind, setKind]               = useState<InvestmentKind>('roth_ira');
   const [loading, setLoading]         = useState(false);
 
   /**
@@ -52,17 +55,20 @@ const EditAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, account
       setInCredit(account.type === 'credit_card' && stored > 0);
       setCreditLimit(account.credit_limit ? String(account.credit_limit) : '');
       setType((account.type as AccountType) ?? 'checking');
+      setKind(account.investment_kind ?? 'roth_ira');
     }
   }, [isOpen, account]);
 
   const isCC = type === 'credit_card';
+  // A Roth IRA or 401(k): the balance is what was put in, never market value.
+  const isCapital = type === 'capital';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!account) return;
     setLoading(true);
     try {
-      const updates: any = { name: name.trim(), type };
+      const updates: any = { name: name.trim(), type, investment_kind: isCapital ? kind : null };
       if (isCC) {
         const amount = Math.abs(parseFloat(balance) || 0);
         // Positive means the issuer owes the holder; negative means the usual
@@ -111,6 +117,15 @@ const EditAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, account
           )}
         </div>
 
+        {isCapital && (
+          <div>
+            <label className="label mb-2 block" htmlFor="edit-account-kind">Kind of account</label>
+            <select id="edit-account-kind" value={kind} onChange={e => setKind(e.target.value as InvestmentKind)} className="input-dark">
+              {KIND_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </div>
+        )}
+
         {/* Name */}
         <div>
           <p className="label mb-2">Account Name</p>
@@ -121,7 +136,7 @@ const EditAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, account
         {/* Balance */}
         <div>
           <p className="label mb-2">
-            {isCC ? (inCredit ? 'Credit Balance' : 'Balance Owed') : 'Balance'}
+            {isCC ? (inCredit ? 'Credit Balance' : 'Balance Owed') : isCapital ? 'Put in' : 'Balance'}
           </p>
           <div className="relative">
             <span className="absolute left-4 top-1/2 -translate-y-1/2 font-mono font-bold text-muted">$</span>
@@ -132,6 +147,11 @@ const EditAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, account
               onChange={e => setBalance(e.target.value)}
               className="input-dark pl-8" placeholder="0.00" />
           </div>
+          {isCapital && (
+            <p className="text-xs text-muted mt-1">
+              What you have put in, not market value. Deposits you add update it, so change it only to correct it.
+            </p>
+          )}
           {isCC && (
             <>
               <p className="text-xs text-muted mt-1">

@@ -1,13 +1,92 @@
+/** What kind of `capital` account it is. The IRA kinds share one yearly limit. */
+export type InvestmentKind = 'roth_ira' | 'traditional_ira' | '401k' | 'brokerage';
+
 export interface Account {
   id: number;
   user_id: number;
   name: string;
-  type: 'checking' | 'savings' | 'credit_card' | 'cash' | 'investment';
+  /**
+   * `capital`: a Roth IRA, 401(k) or similar, tracked by what was put in, not
+   * what it is worth. Counted in net worth, never spendable. `investment` is
+   * the older brokerage-cash type whose holdings live on Portfolio.
+   */
+  type: 'checking' | 'savings' | 'credit_card' | 'cash' | 'investment' | 'capital';
   balance: number;
   credit_limit: number | null;
   currency: string;
+  /** Set on `capital` accounts only. */
+  investment_kind?: InvestmentKind | null;
   created_at: string;
   updated_at: string;
+}
+
+// ── Investment (capital) accounts ────────────────────────────────────────────
+// See `backend/services/investment_accounts.py`. Money is strings from the API.
+export interface InvestmentPosition { symbol: string; amount: number | string; }
+
+export interface InvestmentPace {
+  per: 'paycheck' | 'month';
+  amount: number | string;
+  count: number;
+}
+
+/** One tax year's IRA contribution meter. */
+export interface InvestmentLimitYear {
+  year: number;
+  limit: number | string;
+  /** The limit for this year is not published in the app yet; the latest known one is used. */
+  limit_estimated: boolean;
+  contributed: number | string;
+  remaining: number | string;
+  over: number | string;
+  deadline: string;
+  days_left: number;
+  pace: InvestmentPace | null;
+}
+
+/** A deposit (positive) or withdrawal (negative). */
+export interface InvestmentMovement {
+  transfer_id: number;
+  date: string;
+  amount: number | string;
+  other_account_id: number;
+  other_account_name: string;
+  /** Deposits only: the tax year it counts for, and the years it may count for. */
+  year: number | null;
+  years: number[];
+  from_bank_row: boolean;
+  note: string | null;
+}
+
+export interface InvestmentTrade { id: number; symbol: string; amount: number | string; traded_on: string; }
+
+/** A bank withdrawal that looks like money sent to this account. */
+export interface InvestmentDepositCandidate {
+  transaction_id: number;
+  date: string;
+  amount: number | string;
+  account_id: number;
+  account_name: string;
+  description: string;
+  years: number[];
+}
+
+export interface InvestmentSummary {
+  account_id: number;
+  name: string;
+  kind: InvestmentKind | null;
+  kind_label: string;
+  put_in: number | string;
+  /** Typed in when the account was added: money put in before Fintrack knew. */
+  before_tracking: number | string;
+  positions: InvestmentPosition[];
+  invested: number | string;
+  cash: number | string;
+  idle_cash_since: string | null;
+  limit_years: InvestmentLimitYear[];
+  movements: InvestmentMovement[];
+  trades: InvestmentTrade[];
+  deposits_to_add: InvestmentDepositCandidate[];
 }
 
 export interface Category {
@@ -150,7 +229,8 @@ export interface PaycheckPlanInput {
 /** A row or pair the server thinks is a move between the user's own accounts. */
 export interface TransferSuggestion {
   transaction_ids: number[];
-  reason: 'pair' | 'card-payment' | 'bank-category';
+  /** `investment-deposit`: money sent to a Roth IRA or other capital account, named by `to_account_id`. */
+  reason: 'pair' | 'card-payment' | 'bank-category' | 'investment-deposit';
   detail: string;
   amount: number | string;
   date: string;

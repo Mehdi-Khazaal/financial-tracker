@@ -7,7 +7,7 @@ import { dollars, signedPercent } from '../../analytics/format';
 /** A balance can be negative; `dollars` drops the sign. */
 const signedDollars = (value: number) => (value < 0 ? '−' : '') + dollars(Math.abs(value));
 import type { MonthActivity, SpendingComparison } from '../types';
-import type { NetWorthTrend } from '../useOverviewModel';
+import type { NetWorthParts, NetWorthTrend } from '../useOverviewModel';
 
 /**
  * The net-worth hero.
@@ -22,7 +22,7 @@ import type { NetWorthTrend } from '../useOverviewModel';
  */
 
 export const NET_WORTH_DEFINITION =
-  'Your account balances (checking, savings, cash, with credit-card balances subtracting) plus everything you hold at its current value: a market price for stocks, funds and coins, and what you recorded for the rest. Buying an asset with cash leaves it unchanged. The same figure as Analytics, Portfolio, Accounts, the charts and Fin.';
+  'Your account balances (checking, savings, cash, with credit-card balances subtracting) plus everything you hold at its current value: a market price for stocks, funds and coins, and what you recorded for the rest. Retirement accounts such as a Roth IRA count at what you put in, not their market value. Buying an asset with cash, or moving money into a retirement account, leaves it unchanged. The same figure as Analytics, Portfolio, Accounts, the charts and Fin.';
 
 export const AVAILABLE_DEFINITION =
   'Money in checking and cash accounts that is not set aside for a goal, so you can spend it without breaking a promise to one. Savings balances, investments and credit are excluded.';
@@ -30,8 +30,8 @@ export const AVAILABLE_DEFINITION =
 interface Props {
   netWorth: NetWorthTrend;
   availableToSpend: number;
-  /** The two parts of net worth, or null when nothing is held. */
-  parts: { accounts: number; holdings: number } | null;
+  /** The parts of net worth, or null when it is all ordinary accounts. */
+  parts: NetWorthParts | null;
   activity: MonthActivity;
   comparison: SpendingComparison;
 }
@@ -99,7 +99,11 @@ const OverviewHero: React.FC<Props> = ({
               because then it is all accounts. */}
           {parts != null && (
             <p className="font-mono tabular-nums text-xs mt-1" style={{ color: 'var(--dim)' }}>
-              {signedDollars(parts.accounts)} in accounts · {dollars(parts.holdings)} in holdings
+              {[
+                `${signedDollars(parts.accounts)} in accounts`,
+                parts.holdings !== 0 ? `${dollars(parts.holdings)} in holdings` : null,
+                parts.retirement !== 0 ? `${dollars(parts.retirement)} ${parts.retirementLabel}` : null,
+              ].filter(Boolean).join(' · ')}
             </p>
           )}
         </div>

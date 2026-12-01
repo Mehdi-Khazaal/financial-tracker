@@ -8,6 +8,7 @@ import { linkToAccountTransactions } from '../../../lib/deepLinks';
 import { availableCredit, describeBalance } from '../calculations/cards';
 import { UTILIZATION_LABELS, utilizationBand } from '../calculations/cards';
 import { calculateBalanceChange } from '../calculations/history';
+import { kindLabel, linkToInvestment } from '../../investments/calculations';
 
 /**
  * One account card, for every account type.
@@ -72,6 +73,10 @@ const AccountCard: React.FC<Props> = ({
   const meta = ACCOUNT_TYPE_META[account.type] ?? ACCOUNT_TYPE_META.checking;
   const balance = describeBalance(account);
   const isCard = account.type === 'credit_card';
+  // A Roth IRA or 401(k): its balance is what was put in, and its own page
+  // (positions, the yearly limit) replaces the transaction list.
+  const isCapital = account.type === 'capital';
+  const typeLabel = isCapital ? kindLabel(account.investment_kind) : meta.label;
 
   const change = calculateBalanceChange(history, account.name, account.type);
   const incomplete = change.available && change.incomplete;
@@ -106,7 +111,7 @@ const AccountCard: React.FC<Props> = ({
             <p className="font-semibold text-sm leading-snug truncate" style={{ color: 'var(--fg)' }} title={account.name}>
               {account.name}
             </p>
-            <p className="text-xs truncate" style={{ color: 'var(--muted)' }}>{meta.label}</p>
+            <p className="text-xs truncate" style={{ color: 'var(--muted)' }}>{typeLabel}</p>
           </div>
         </div>
 
@@ -230,14 +235,25 @@ const AccountCard: React.FC<Props> = ({
 
       {/* Contextual navigation + card-specific action */}
       <div className="mt-3 pt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1" style={{ borderTop: '1px solid var(--line)' }}>
-        <Link
-          to={linkToAccountTransactions(account.id)}
-          className="text-xs font-medium flex items-center gap-1 whitespace-nowrap"
-          style={{ color: 'var(--accent)', minHeight: 40 }}
-          aria-label={`View transactions for ${account.name}`}
-        >
-          View transactions <span aria-hidden="true">→</span>
-        </Link>
+        {isCapital ? (
+          <Link
+            to={linkToInvestment(account.id)}
+            className="text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            style={{ color: 'var(--accent)', minHeight: 40 }}
+            aria-label={`Positions and yearly limit for ${account.name}`}
+          >
+            Positions and limit <span aria-hidden="true">→</span>
+          </Link>
+        ) : (
+          <Link
+            to={linkToAccountTransactions(account.id)}
+            className="text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            style={{ color: 'var(--accent)', minHeight: 40 }}
+            aria-label={`View transactions for ${account.name}`}
+          >
+            View transactions <span aria-hidden="true">→</span>
+          </Link>
+        )}
 
         {isCard && onRecordPayment && (
           // Deliberately a quiet secondary control. It writes a transfer between

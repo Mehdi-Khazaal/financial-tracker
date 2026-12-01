@@ -10,6 +10,9 @@ export const ACCOUNT_TYPE_META: Record<string, { iconPath: string; iconColor: st
   credit_card: { iconPath: 'M2 5a2 2 0 012-2h12a2 2 0 012 2v2H2V5zm0 4h16v7a2 2 0 01-2 2H4a2 2 0 01-2-2V9zm3 3a1 1 0 000 2h.01a1 1 0 000-2H5zm2 0a1 1 0 000 2h3a1 1 0 000-2H7z', iconColor: 'var(--neg)', label: 'Credit Card', group: 'Credit' },
   cash:        { iconPath: 'M4 4a2 2 0 00-2 2v4a2 2 0 002 2V6h10a2 2 0 00-2-2H4zm2 6a2 2 0 012-2h8a2 2 0 012 2v4a2 2 0 01-2 2H8a2 2 0 01-2-2v-4zm6 4a2 2 0 100-4 2 2 0 000 4z', iconColor: 'var(--warn)', label: 'Cash', group: 'Spending' },
   investment:  { iconPath: 'M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 4a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z', iconColor: 'var(--cat-4)', label: 'Brokerage', group: 'Other' },
+  // A Roth IRA, 401(k) and the like: tracked by what was put in. The card shows
+  // the account's kind in place of this label.
+  capital:     { iconPath: 'M3 15a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM4 11.6l3.3-3.3a1 1 0 011.4 0l2 2 3.6-3.6H13a1 1 0 110-2h3.5a.5.5 0 01.5.5V8.7a1 1 0 11-2 0v-.3l-4.3 4.3a1 1 0 01-1.4 0l-2-2-2.6 2.6A1 1 0 014 11.6z', iconColor: 'var(--pos)', label: 'Investment', group: 'Investments' },
 };
 
 export const AccountTypeIcon: React.FC<{ type: string; className?: string; iconClassName?: string }> = ({

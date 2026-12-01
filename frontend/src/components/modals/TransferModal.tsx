@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import BottomSheet from '../BottomSheet';
 import AmountInput from '../AmountInput';
 import { createTransfer, getAccounts } from '../../utils/api';
+import { yearsForDeposit } from '../../features/investments/calculations';
 import { Account } from '../../types';
 import { localDateStr } from '../../utils/date';
 import { useToast } from '../../context/ToastContext';
@@ -22,6 +23,7 @@ const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselecte
   const [toId, setToId] = useState('');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
+  const [year, setYear] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -38,6 +40,11 @@ const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselecte
 
   const fromAccount = accounts.find(a => a.id === parseInt(fromId));
   const toAccount   = accounts.find(a => a.id === parseInt(toId));
+  // Into a Roth IRA or other investment account the deposit counts toward a
+  // tax year; until April 15 that can be last year.
+  const intoInvestment = toAccount?.type === 'capital';
+  const depositYears = intoInvestment ? yearsForDeposit(localDateStr()) : [];
+  const chosenYear = year != null && depositYears.includes(year) ? year : depositYears[0];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,6 +58,7 @@ const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselecte
         amount: parseFloat(amount),
         note: note || null,
         transfer_date: localDateStr(),
+        ...(intoInvestment && chosenYear != null ? { contribution_year: chosenYear } : {}),
       });
       onSuccess(); onClose();
       setAmount(''); setNote('');
@@ -89,6 +97,22 @@ const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselecte
             ))}
           </select>
         </div>
+
+        {intoInvestment && (
+          <div>
+            {depositYears.length > 1 && (
+              <>
+                <label className="label mb-2 block" htmlFor="transfer-year">Counts for</label>
+                <select id="transfer-year" value={chosenYear} onChange={e => setYear(Number(e.target.value))} className="input-dark mb-2">
+                  {depositYears.map(y => <option key={y} value={y}>{y} tax year</option>)}
+                </select>
+              </>
+            )}
+            <p className="text-xs text-muted">
+              If your bank will show this move, skip this and add the bank's row from the account's page instead, so it is counted once and stays out of your spending.
+            </p>
+          </div>
+        )}
 
         {/* Flow summary */}
         {fromAccount && toAccount && amount && parseFloat(amount) > 0 && (

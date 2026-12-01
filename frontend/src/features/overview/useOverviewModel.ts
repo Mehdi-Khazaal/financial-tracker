@@ -40,7 +40,7 @@ import {
   RECENT_WINDOW_DAYS, buildMorningBrief, calculateSpendingPace,
   type BriefItem, type SpendingPace,
 } from './calculations/brief';
-import { calculateAccountTotals } from '../accounts/calculations/totals';
+import { calculateAccountTotals, sumByTypes } from '../accounts/calculations/totals';
 import { dashboardCollections, type DashboardCollection } from '../collections/calculations/periods';
 import { NO_VALUATIONS, valuePortfolio, type Valuations } from '../portfolio/calculations/investments';
 import { calculateNetWorth, withCurrentNetWorth } from '../portfolio/calculations/wealth';
@@ -79,6 +79,42 @@ export interface NetWorthTrend {
   timeframeLabel: string;
 }
 
+/**
+ * What net worth is made of, as printed under the hero number. Retirement
+ * accounts (a Roth IRA, a 401(k)) are named on their own because their money
+ * counts toward net worth but is not money to spend.
+ */
+export interface NetWorthParts {
+  /** Ordinary accounts: checking, savings, cash, less card debt. */
+  accounts: number;
+  holdings: number;
+  /** What was put into `capital` accounts, at cost. */
+  retirement: number;
+  /** "in retirement accounts", or "invested" when a brokerage is among them. */
+  retirementLabel: string;
+}
+
+const RETIREMENT_KINDS = new Set(['roth_ira', 'traditional_ira', '401k']);
+
+export function netWorthParts(
+  accounts: Account[],
+  accountPart: number,
+  holdings: number,
+  hasHoldings: boolean,
+): NetWorthParts | null {
+  const capital = accounts.filter(a => a.type === 'capital');
+  const retirement = sumByTypes(capital, ['capital']);
+  if (!hasHoldings && capital.length === 0) return null;
+  return {
+    accounts: accountPart - retirement,
+    holdings,
+    retirement,
+    retirementLabel: capital.every(a => RETIREMENT_KINDS.has(a.investment_kind ?? ''))
+      ? 'in retirement accounts'
+      : 'invested',
+  };
+}
+
 export interface OverviewModel {
   monthKey: string;
   metrics: PeriodMetrics;
@@ -96,8 +132,8 @@ export interface OverviewModel {
   /** Checking + cash. Money that can be spent without moving anything first. */
   availableToSpend: number;
   physicalAssets: number;
-  /** The two parts of net worth, or null when nothing is held. */
-  netWorthParts: { accounts: number; holdings: number } | null;
+  /** The parts of net worth, or null when it is all ordinary accounts. */
+  netWorthParts: NetWorthParts | null;
   investments: number;
   cardDebt: number;
   creditLimit: number;
@@ -328,9 +364,7 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       investments: valuePortfolio(
         assets.filter(a => a.asset_class === 'investment'), valuations,
       ).total,
-      netWorthParts: assets.length > 0
-        ? { accounts: worth.accounts, holdings: worth.holdings }
-        : null,
+      netWorthParts: netWorthParts(accounts, worth.accounts, worth.holdings, assets.length > 0),
       cardDebt: accountTotals.cardDebt,
       creditLimit: accountTotals.creditLimit,
       cardUtilization: accountTotals.utilization,

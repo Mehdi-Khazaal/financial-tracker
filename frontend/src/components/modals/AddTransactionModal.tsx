@@ -51,11 +51,13 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
   useEffect(() => {
     if (isOpen) {
       Promise.all([getAccounts(), getCategories()]).then(([aRes, cRes]) => {
-        setAccounts(aRes.data);
+        // A Roth IRA or 401(k) takes deposits and trades on its own page, never
+        // income or spending, so it is not offered here.
+        const list: Account[] = (aRes.data as Account[]).filter(a => a.type !== 'capital');
+        setAccounts(list);
         setCategories(cRes.data);
         // Keep the account used last time, if it still exists.
-        if (aRes.data.length > 0) {
-          const list: Account[] = aRes.data;
+        if (list.length > 0) {
           setAccountId(current => (list.some(a => String(a.id) === current) ? current : String(list[0].id)));
         }
       });
