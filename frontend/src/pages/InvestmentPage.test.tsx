@@ -5,8 +5,8 @@ import '@testing-library/jest-dom';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import InvestmentPage from './InvestmentPage';
 import {
-  addInvestmentDeposit, addInvestmentTrade, deleteInvestmentTrade, getInvestmentAccount, removeInvestmentMovement,
-  setContributionYear,
+  addInvestmentDeposit, addInvestmentTrade, deleteAccount, deleteInvestmentTrade, getInvestmentAccount,
+  removeInvestmentMovement, setContributionYear,
 } from '../utils/api';
 import type { InvestmentSummary } from '../types';
 
@@ -18,6 +18,7 @@ vi.mock('../utils/api', () => ({
   deleteInvestmentTrade: vi.fn(),
   removeInvestmentMovement: vi.fn(),
   setContributionYear: vi.fn(),
+  deleteAccount: vi.fn(),
   cleanDescription: (s: string) => s,
 }));
 
@@ -62,7 +63,10 @@ const invested: InvestmentSummary = {
 
 const renderPage = (path = '/investments/60') => render(
   <MemoryRouter initialEntries={[path]}>
-    <Routes><Route path="/investments/:id" element={<InvestmentPage />} /></Routes>
+    <Routes>
+      <Route path="/investments/:id" element={<InvestmentPage />} />
+      <Route path="/portfolio" element={<p>Portfolio page</p>} />
+    </Routes>
   </MemoryRouter>,
 );
 
@@ -158,6 +162,32 @@ describe('InvestmentPage', () => {
     const select = await screen.findByRole('combobox', { name: /tax year for the deposit/i });
     fireEvent.change(select, { target: { value: '2026' } });
     await waitFor(() => expect(setContributionYear).toHaveBeenCalledWith(60, 7, 2026));
+  });
+
+  it('lives under Portfolio: the back arrow goes to its Investments tab', async () => {
+    renderPage();
+    expect(await screen.findByRole('link', { name: 'Back to Portfolio' })).toHaveAttribute('href', '/portfolio?tab=investments');
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+  });
+
+  it('deletes the account after confirming, then returns to Portfolio', async () => {
+    toast.confirm.mockResolvedValue(true);
+    (deleteAccount as Mock).mockResolvedValue({});
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }));
+    await waitFor(() => expect(deleteAccount).toHaveBeenCalledWith(60));
+    expect(toast.confirm).toHaveBeenCalledWith(expect.stringMatching(/^Delete Fidelity Roth IRA?/), expect.objectContaining({ danger: true }));
+    expect(await screen.findByText('Portfolio page')).toBeInTheDocument();
+  });
+
+  it('explains why an account with deposits cannot be deleted', async () => {
+    toast.confirm.mockResolvedValue(true);
+    (deleteAccount as Mock).mockRejectedValue({ response: { status: 409 } });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/still has deposits/)));
   });
 
   it('says so when the account does not exist', async () => {

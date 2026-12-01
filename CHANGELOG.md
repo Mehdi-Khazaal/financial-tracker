@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased] — Roth IRA moves to Portfolio
+
+### Before deploying
+Nothing manual. Frontend only.
+
+### Changed
+- **The Roth IRA lives on Portfolio → Investments**, in a "Retirement" band above the holdings, so GLD, the gold and the Roth are in one place. It notes that it is counted at what you put in and is not part of the portfolio value below it.
+- **On the Dashboard it moved from under net worth to the right column, under Accounts.** It is reference, like the accounts above it, and no longer outranks this month's spending. The Dashboard's Accounts list and the Accounts page stop listing it, since it is not a bank account. Net worth still counts it.
+- The Roth's page goes back to Portfolio and belongs to Portfolio in the navigation. **Edit** and **Delete account** moved onto it; deleting one that still has deposits says to undo them first.
+- Adding a Retirement account from Accounts says where it went.
+
 ## [Unreleased] — Roth IRA (branch `feat/roth-ira`)
 
 ### Before deploying

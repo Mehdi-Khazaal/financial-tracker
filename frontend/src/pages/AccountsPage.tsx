@@ -203,9 +203,12 @@ const AccountsPage: React.FC = () => {
   const totalOwed    = totals.cardDebt;
   const totalLimit   = totals.creditLimit;
   const totalUtil    = totals.utilization;
-  const groups       = ['Spending', 'Savings', 'Credit', 'Investments', 'Other'];
+  const groups       = ['Spending', 'Savings', 'Credit', 'Other'];
+  // A Roth IRA or 401(k) lives on Portfolio → Investments with GLD and the
+  // rest of what is invested, not among the bank accounts. Net worth above
+  // still counts it.
   const grouped      = groups.reduce<Record<string, Account[]>>((acc, g) => {
-    acc[g] = accounts.filter(a => (ACCOUNT_TYPE_META[a.type]?.group ?? 'Other') === g);
+    acc[g] = accounts.filter(a => a.type !== 'capital' && (ACCOUNT_TYPE_META[a.type]?.group ?? 'Other') === g);
     return acc;
   }, {});
 

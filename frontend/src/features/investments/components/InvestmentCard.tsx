@@ -9,11 +9,17 @@ import {
 } from '../calculations';
 
 /**
- * A Roth IRA (or other capital account) on the Dashboard, under net worth.
- *
- * The owner asked for one number, the money they put in, plus what it is
+ * A Roth IRA (or other capital account): the money put in, what it is
  * invested in and how much of the year's limit is used. No market value
- * anywhere: Fidelity shows that, and the growth is money they won't touch.
+ * anywhere: Fidelity shows that, and the growth is money the owner won't touch.
+ *
+ * Two places, chosen by the owner after living with a louder version:
+ *
+ *   • `column` — the Dashboard's right column, under Accounts. Reference, not
+ *     headline: it used to sit right under net worth and outranked this
+ *     month's spending, which felt wrong for money put away for decades.
+ *   • `band` — the top of Portfolio → Investments, beside GLD and the gold,
+ *     so everything invested lives in one place.
  *
  * Loaded on its own (see `OverviewTab`) so the Dashboard's first download
  * does not grow for everyone without one.
@@ -21,6 +27,7 @@ import {
 
 interface Props {
   accounts: InvestmentSummary[];
+  layout?: 'column' | 'band';
 }
 
 const InvestmentAccountBlock: React.FC<{ summary: InvestmentSummary }> = ({ summary }) => {
@@ -91,15 +98,27 @@ const InvestmentAccountBlock: React.FC<{ summary: InvestmentSummary }> = ({ summ
   );
 };
 
-const InvestmentCard: React.FC<Props> = ({ accounts }) => {
+const RETIREMENT_KINDS = new Set(['roth_ira', 'traditional_ira', '401k']);
+
+const InvestmentCard: React.FC<Props> = ({ accounts, layout = 'column' }) => {
   if (accounts.length === 0) return null;
-  return (
-    <div className="py-7 grid gap-x-12 gap-y-8 md:grid-cols-2" style={{ borderBottom: '1px solid var(--line)' }}>
-      {accounts.map(summary => (
-        <InvestmentAccountBlock key={summary.account_id} summary={summary} />
-      ))}
-    </div>
-  );
+  const blocks = accounts.map(summary => (
+    <InvestmentAccountBlock key={summary.account_id} summary={summary} />
+  ));
+
+  if (layout === 'band') {
+    const label = accounts.every(a => RETIREMENT_KINDS.has(a.kind ?? '')) ? 'Retirement' : 'Investment accounts';
+    return (
+      <section aria-label={label} className="pb-6 mb-6" style={{ borderBottom: '1px solid var(--line)' }}>
+        <p className="label mb-3">{label}</p>
+        <div className="grid gap-x-12 gap-y-8 md:grid-cols-2">{blocks}</div>
+        <p className="text-[11px] mt-4" style={{ color: 'var(--dim)' }}>
+          Counted at what you put in, so it is not part of the portfolio value below.
+        </p>
+      </section>
+    );
+  }
+  return <div className="space-y-9">{blocks}</div>;
 };
 
 export default InvestmentCard;

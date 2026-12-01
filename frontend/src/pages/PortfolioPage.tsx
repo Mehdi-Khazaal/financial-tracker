@@ -2,11 +2,11 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useRouteTab } from '../context/TabContext';
 import { useDeepLinkParams } from '../hooks/useDeepLinkParams';
 import { DEEP_LINK_KEYS, parseIdParam } from '../lib/deepLinks';
-import { Account, Asset, Category, HoldingsValuation, MonthSnapshot, PaycheckPlan, SavingsGoal, Transaction } from '../types';
+import { Account, Asset, Category, HoldingsValuation, InvestmentSummary, MonthSnapshot, PaycheckPlan, SavingsGoal, Transaction } from '../types';
 import {
   getAssets, deleteAsset, getAccounts, getSavingsGoals, deleteSavingsGoal,
   fetchAllTransactions, getCategories, getNetWorthHistory,
-  getHoldingValuations, forgetHoldingValuations, getPaycheckPlan,
+  getHoldingValuations, forgetHoldingValuations, getPaycheckPlan, getInvestmentAccounts,
 } from '../utils/api';
 import PaycheckPlanCard from '../features/paycheck/components/PaycheckPlanCard';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
@@ -43,6 +43,7 @@ import { calculateNetWorth, withCurrentNetWorth } from '../features/portfolio/ca
 import { describeMetal, summariseMetal, type MetalSummary } from '../features/portfolio/calculations/metal';
 import MetalSummaryCard from '../features/portfolio/components/MetalSummaryCard';
 import { InfoHint } from '../features/analytics/components/AnalyticsPrimitives';
+import InvestmentCard from '../features/investments/components/InvestmentCard';
 
 type Tab = 'investments' | 'assets' | 'savings';
 
@@ -99,6 +100,8 @@ const PortfolioPage: React.FC = () => {
 
   // Investments
   const [investments, setInvestments] = useState<Asset[]>([]);
+  // Roth IRA and other capital accounts, shown above the holdings.
+  const [retirement, setRetirement] = useState<InvestmentSummary[]>([]);
   const [valuations, setValuations] = useState<Valuations>(NO_VALUATIONS);
   const [pricesAsOf, setPricesAsOf] = useState<string | null>(null);
   const [fetchingPrices, setFetchingPrices] = useState(false);
@@ -185,7 +188,17 @@ const PortfolioPage: React.FC = () => {
       }
       const accountsResult = results[2];
       if (accountsResult.status === 'fulfilled') {
-        setAccounts(Array.isArray(accountsResult.value.data) ? accountsResult.value.data : []);
+        const rows: Account[] = Array.isArray(accountsResult.value.data) ? accountsResult.value.data : [];
+        setAccounts(rows);
+        // Asked for only when there is one. Quiet on failure: the holdings
+        // below do not depend on it, and net worth already counts it.
+        if (rows.some(a => a.type === 'capital')) {
+          getInvestmentAccounts()
+            .then(res => setRetirement(Array.isArray(res.data) ? res.data : []))
+            .catch(() => setRetirement([]));
+        } else {
+          setRetirement([]);
+        }
       }
       const goalsResult = results[3];
       if (goalsResult.status === 'fulfilled') {
@@ -536,6 +549,9 @@ const PortfolioPage: React.FC = () => {
           {/* Investments tab */}
           {tab === 'investments' && !failedSources.includes('investments') && (
             <>
+              {/* Retirement accounts first: everything invested in one tab. */}
+              <InvestmentCard accounts={retirement} layout="band" />
+
               {/* Hero */}
               <div className="pb-6" style={{ borderBottom: '1px solid var(--line)' }}>
                 <div className="flex items-start justify-between">

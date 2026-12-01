@@ -51,6 +51,7 @@ const AddAccountModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
         currency: 'USD',
         investment_kind: isCapital ? kind : null,
       });
+      if (isCapital) toast.success(`${name.trim()} added. It lives on Portfolio → Investments.`);
       onSuccess(); onClose();
       setName(''); setType('checking'); setBalance(''); setCreditLimit(''); setInCredit(false); setKind('roth_ira');
     } catch { toast.error('Failed to create account'); }

@@ -45,6 +45,19 @@ describe('InvestmentCard', () => {
     expect(screen.getByText('$500.00 not invested since Nov 24')).toBeInTheDocument();
   });
 
+  it('heads the Portfolio band and says it is not in the portfolio value', () => {
+    render(<MemoryRouter><InvestmentCard accounts={[roth]} layout="band" /></MemoryRouter>);
+
+    expect(screen.getByRole('region', { name: 'Retirement' })).toBeInTheDocument();
+    expect(screen.getByText(/not part of the portfolio value below/)).toBeInTheDocument();
+    expect(screen.getByText('SPY $999.60 · Cash $0.40')).toBeInTheDocument();
+  });
+
+  it('calls the band "Investment accounts" once a brokerage is among them', () => {
+    render(<MemoryRouter><InvestmentCard accounts={[roth, { ...roth, account_id: 61, kind: 'brokerage', kind_label: 'Brokerage', name: 'Fidelity Brokerage' }]} layout="band" /></MemoryRouter>);
+    expect(screen.getByRole('region', { name: 'Investment accounts' })).toBeInTheDocument();
+  });
+
   it('renders nothing without an investment account', () => {
     const { container } = renderCard([]);
     expect(container).toBeEmptyDOMElement();

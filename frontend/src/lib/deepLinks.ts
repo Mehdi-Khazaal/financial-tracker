@@ -114,6 +114,10 @@ export const linkToAccount = (accountId: number, isCreditCard = false): string =
 export const linkToGoal = (goalId: number): string =>
   `/portfolio?${DEEP_LINK_KEYS.tab}=${ROUTE_TABS.portfolio.savings}&${DEEP_LINK_KEYS.focusGoal}=${goalId}`;
 
+/** Portfolio's Investments tab: holdings, and retirement accounts above them. */
+export const linkToInvestmentsTab = (): string =>
+  `/portfolio?${DEEP_LINK_KEYS.tab}=${ROUTE_TABS.portfolio.investments}`;
+
 /** The savings tab. */
 export const linkToSavings = (): string =>
   `/portfolio?${DEEP_LINK_KEYS.tab}=${ROUTE_TABS.portfolio.savings}`;

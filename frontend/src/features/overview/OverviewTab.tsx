@@ -122,12 +122,6 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
         comparison={model.comparison}
       />
 
-      {(props.investments?.length ?? 0) > 0 && (
-        <React.Suspense fallback={null}>
-          <InvestmentCard accounts={props.investments ?? []} />
-        </React.Suspense>
-      )}
-
       <MetricRow
         monthName={model.activity.monthName}
         income={model.metrics.income}
@@ -182,8 +176,15 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
                 View all →
               </Link>
             </div>
-            <AccountsGrid accounts={accounts} />
+            <AccountsGrid accounts={accounts.filter(a => a.type !== 'capital')} />
           </section>
+          {/* Reference, like the accounts above it: money put away for decades
+              should not outrank this month. */}
+          {(props.investments?.length ?? 0) > 0 && (
+            <React.Suspense fallback={null}>
+              <InvestmentCard accounts={props.investments ?? []} />
+            </React.Suspense>
+          )}
         </div>
       </div>
     </div>

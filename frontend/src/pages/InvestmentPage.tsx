@@ -1,21 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import type { InvestmentDepositCandidate, InvestmentMovement, InvestmentSummary } from '../types';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import type { Account, InvestmentDepositCandidate, InvestmentMovement, InvestmentSummary } from '../types';
 import {
-  addInvestmentDeposit, addInvestmentTrade, deleteInvestmentTrade, getInvestmentAccount,
+  addInvestmentDeposit, addInvestmentTrade, deleteAccount, deleteInvestmentTrade, getInvestmentAccount,
   removeInvestmentMovement, setContributionYear, cleanDescription,
 } from '../utils/api';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
 import LoadErrorBanner from '../components/LoadErrorBanner';
 import ProgressBar from '../components/ProgressBar';
 import { useToast } from '../context/ToastContext';
-import { linkToBanking } from '../lib/deepLinks';
+import { linkToInvestmentsTab } from '../lib/deepLinks';
 import { MINUS, dayLabel, dollars, percent } from '../features/analytics/format';
 import {
   ESTIMATE_NOTE, PUT_IN_NOTE, idleCashLabel, meterAmounts, meterDetail, meterPercent, negativeCashNote, num,
   yearChoiceLabel,
 } from '../features/investments/calculations';
 import TradeSheet from '../features/investments/components/TradeSheet';
+
+// Opened by a tap, so it loads on first open.
+const EditAccountModal = React.lazy(() => import('../components/modals/EditAccountModal'));
 
 /**
  * One investment account (a Roth IRA, a 401(k)): what was put in, how it is
@@ -57,11 +60,27 @@ const ConfirmButton: React.FC<{ label: string; confirmLabel: string; onConfirm: 
   );
 };
 
+/** What the Edit sheet needs, from the summary: the balance is what was put in. */
+const asAccount = (summary: InvestmentSummary): Account => ({
+  id: summary.account_id,
+  user_id: 0,
+  name: summary.name,
+  type: 'capital',
+  balance: num(summary.put_in),
+  credit_limit: null,
+  currency: 'USD',
+  investment_kind: summary.kind,
+  created_at: '',
+  updated_at: '',
+});
+
 const InvestmentPage: React.FC = () => {
   const { id } = useParams();
   const accountId = Number(id);
   const toast = useToast();
+  const navigate = useNavigate();
   const [summary, setSummary] = useState<InvestmentSummary | null>(null);
+  const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -103,6 +122,28 @@ const InvestmentPage: React.FC = () => {
     }
   };
 
+  const removeAccount = async () => {
+    if (!summary) return;
+    const ok = await toast.confirm(
+      `Delete ${summary.name}? Its buys and sales go with it. Your bank rows stay as they are.`,
+      { title: 'Delete account', danger: true, confirmLabel: 'Delete' },
+    );
+    if (!ok) return;
+    setBusy('delete');
+    try {
+      await deleteAccount(summary.account_id);
+      toast.success(`Deleted ${summary.name}`);
+      navigate(linkToInvestmentsTab());
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      toast.error(status === 409
+        ? 'It still has deposits. Undo them under "Deposits and withdrawals" first.'
+        : errorText(err, 'Could not delete this account'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const addDeposit = (candidate: InvestmentDepositCandidate, year?: number) => write(
     `add-${candidate.transaction_id}`,
     () => addInvestmentDeposit(accountId, candidate.transaction_id, year),
@@ -130,8 +171,8 @@ const InvestmentPage: React.FC = () => {
           <div className="max-w-xl mx-auto px-4 pt-16 text-center">
             <p className="text-sm font-semibold" style={{ color: 'var(--fg)' }}>This investment account doesn't exist</p>
             <p className="text-xs mt-1.5" style={{ color: 'var(--muted)' }}>It may have been deleted, or it is another kind of account.</p>
-            <Link to={linkToBanking()} className="inline-block mt-4 text-sm font-semibold" style={{ color: 'var(--accent)' }}>
-              ← Accounts
+            <Link to={linkToInvestmentsTab()} className="inline-block mt-4 text-sm font-semibold" style={{ color: 'var(--accent)' }}>
+              ← Portfolio
             </Link>
           </div>
         </PageLayout>
@@ -173,10 +214,10 @@ const InvestmentPage: React.FC = () => {
           <div className="product-page-header topbar-safe flex-wrap gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <Link
-                to={linkToBanking()}
+                to={linkToInvestmentsTab()}
                 className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 pressable"
                 style={{ backgroundColor: 'var(--elev-sub)', color: 'var(--muted)' }}
-                aria-label="Back to accounts"
+                aria-label="Back to Portfolio"
               >
                 <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
                   <path fillRule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clipRule="evenodd" />
@@ -188,6 +229,7 @@ const InvestmentPage: React.FC = () => {
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              <button type="button" onClick={() => setEditing(true)} className="header-action text-sm">Edit</button>
               {summary.positions.length > 0 && (
                 <button type="button" onClick={() => setTradeSide('sell')} className="header-action text-sm">Record a sale</button>
               )}
@@ -431,11 +473,33 @@ const InvestmentPage: React.FC = () => {
             )}
           </section>
 
-          <p className="text-xs" style={{ color: 'var(--dim)' }}>
-            Fintrack tracks what you put in. Your provider's balance also includes growth and dividends, so it will read higher over time.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4" style={{ borderTop: '1px solid var(--line)' }}>
+            <p className="text-xs min-w-0 flex-1" style={{ color: 'var(--dim)' }}>
+              Fintrack tracks what you put in. Your provider's balance also includes growth and dividends, so it will read higher over time.
+            </p>
+            <button
+              type="button"
+              onClick={() => void removeAccount()}
+              disabled={busy != null}
+              className="text-xs font-medium px-2.5 rounded-lg shrink-0 min-h-[36px]"
+              style={{ color: 'var(--muted)', border: '1px solid var(--line)' }}
+            >
+              Delete account
+            </button>
+          </div>
         </div>
       </PageLayout>
+
+      <React.Suspense fallback={null}>
+        {editing && (
+          <EditAccountModal
+            isOpen={editing}
+            onClose={() => setEditing(false)}
+            onSuccess={() => { void load(); }}
+            account={asAccount(summary)}
+          />
+        )}
+      </React.Suspense>
 
       <TradeSheet
         isOpen={tradeSide != null}

@@ -46,8 +46,6 @@ const navItems = [
     mobileLabel: 'Money',
     icon: 'M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4zM18 9H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM4 13a1 1 0 011-1h1a1 1 0 110 2H5a1 1 0 01-1-1zm5-1a1 1 0 100 2h1a1 1 0 100-2H9z',
     matchPaths: ['/accounts', '/wallet', '/cards', '/loans'],
-    // An investment account's page (a Roth IRA) belongs to Accounts.
-    matchPrefixes: ['/investments/'],
   },
   {
     path: '/portfolio',
@@ -55,6 +53,8 @@ const navItems = [
     mobileLabel: 'Wealth',
     icon: 'M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 4a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z',
     matchPaths: ['/portfolio', '/investments', '/assets', '/savings'],
+    // An investment account's page (a Roth IRA) belongs to Portfolio.
+    matchPrefixes: ['/investments/'],
   },
   {
     path: '/assistant',

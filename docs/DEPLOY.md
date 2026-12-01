@@ -132,6 +132,6 @@ Nothing is required for the release itself (migration `20261111_000035` is one n
 Nothing is required for the release itself. Migration `20261130_000036` adds four nullable columns (`accounts.investment_kind`, `accounts.idle_cash_notified_on`, `transfers.contribution_year`, `transfers.source_transaction_id`) and the `investment_trades` table, and runs at boot. No new environment variables or cron jobs: the cash reminder rides on `check-balances`. To get its value:
 
 1. Accounts → **+ Account** → **Retirement**, kind **Roth IRA**, name it (e.g. "Fidelity Roth IRA"), leave "Already put in" at zero.
-2. Transactions → Review: the Fidelity withdrawal now offers **Add to Fidelity Roth IRA**. If it was already marked as a transfer, open the Roth from the Dashboard or Accounts and tap **Add** under "Deposits to add".
+2. Transactions → Review: the Fidelity withdrawal now offers **Add to Fidelity Roth IRA**. If it was already marked as a transfer, open the Roth from Portfolio → Investments (or the Dashboard) and tap **Add** under "Deposits to add".
 3. On the Roth's page, **Record a buy** for each fund bought, in dollars.
 
