@@ -75,7 +75,7 @@ All are `POST https://<api>/cron/<name>` with header `X-Cron-Secret: $CRON_SECRE
 | `refresh-balance-snapshots` | nightly | month-end balance snapshots for the history charts |
 | `refresh-merchant-categories` | nightly | merchant category statistics |
 | `check-budgets` | nightly · **new** | over-budget push, once per budget per month |
-| `check-balances` | nightly · **new** | low-balance push for opted-in users, once per dip |
+| `check-balances` | nightly · **new** | low-balance push for opted-in users, once per dip; also "cash not invested yet" for Roth IRA and other capital accounts, once per deposit that sits a week |
 | `weekly-summary` | Sundays, 9:00 · **new** | the week's spending, bills due and the fullest budget, as one push; once per user per week, nothing in a quiet week |
 | `prune-idempotency-keys` | hourly | drops expired idempotency keys, pending assistant actions and old bookkeeping |
 
@@ -126,3 +126,12 @@ Nothing is required for the release itself (migration `20261111_000035` is one n
 1. Accounts: on an account marked "History incomplete", tap **Find them**. Untick anything you did not mean to delete, then restore; the rows come back as Transfers. This supersedes step 3 above: "Rebuild bank history" brings back every deleted row uncategorized, this brings back only transfer-like rows, already filed.
 2. Portfolio → Savings: the goal plan now lists the one-offs it leaves out of a usual month. Open any of them (or any other big charge) from Transactions to mark it routine or one-off.
 3. The emergency fund's old date is ignored; editing the goal clears it.
+
+## After deploying `feat/roth-ira`
+
+Nothing is required for the release itself. Migration `20261130_000036` adds four nullable columns (`accounts.investment_kind`, `accounts.idle_cash_notified_on`, `transfers.contribution_year`, `transfers.source_transaction_id`) and the `investment_trades` table, and runs at boot. No new environment variables or cron jobs: the cash reminder rides on `check-balances`. To get its value:
+
+1. Accounts → **+ Account** → **Retirement**, kind **Roth IRA**, name it (e.g. "Fidelity Roth IRA"), leave "Already put in" at zero.
+2. Transactions → Review: the Fidelity withdrawal now offers **Add to Fidelity Roth IRA**. If it was already marked as a transfer, open the Roth from the Dashboard or Accounts and tap **Add** under "Deposits to add".
+3. On the Roth's page, **Record a buy** for each fund bought, in dollars.
+

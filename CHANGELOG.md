@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased] — Roth IRA (branch `feat/roth-ira`)
+
+### Before deploying
+Nothing manual. Migration `20261130_000036` adds four nullable columns and the `investment_trades` table and runs at boot. See docs/DEPLOY.md, "After deploying `feat/roth-ira`", for the three steps that set the Roth up.
+
+### Added
+- **Retirement accounts** (Roth IRA, Traditional IRA, 401(k), brokerage) as a new account type, tracked by **what you put in, never market value**. The money counts in net worth, so a deposit moves money between accounts instead of reading as a loss, but it is never available to spend, emergency cover, or part of the goal and paycheck plans.
+- **A Roth card on the Dashboard**, under net worth: what you put in, how it is split across funds, cash not invested yet, and the year's contribution meter. The net-worth line now reads "… in accounts · … in retirement accounts".
+- **The account's own page** (Accounts → Positions and limit): positions, **Record a buy / sale** in dollars, deposits and withdrawals with undo, and the trade log.
+- **Adding bank withdrawals as deposits.** Review offers "Add to Fidelity Roth IRA" for a withdrawal that names the institution (or that the bank labels as a move to investments when there is one such account); it files the row as a transfer and counts it in the Roth in one tap. A withdrawal already marked as a transfer waits under "Deposits to add" on the Roth's page.
+- **The IRA yearly limit**: $7,500 for 2026, shared across IRAs, with days to the deadline and the pace per paycheck (from the paycheck plan) or per month, and a warning when a year goes over. Between January 1 and April 15 a deposit can count for the year before; Review, the Roth page and the Transfer sheet ask which.
+- **"Cash not invested yet" push** when $10 or more sits uninvested for a week, once per deposit.
+- **Fin** knows the Roth: `list_investment_accounts` (put in, positions, room left, deadline, pace), and treats the money as never spendable.
+
+### Changed
+- Undoing a transfer that was added from a bank row no longer refunds the bank account, whose balance is the bank's.
+- The Add Transaction sheet no longer offers retirement accounts.
+- `POST /cron/check-balances` answers with an extra `idle_cash_alerts` count.
+
 ## [Unreleased] — transaction sheet
 
 ### Before deploying
