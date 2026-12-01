@@ -149,10 +149,18 @@ class Account(Base):
     # Set while the balance sits below the user's low-balance threshold, so
     # the alert fires once per dip and re-arms when the balance recovers.
     low_balance_notified_on = Column(Date, nullable=True)
+    # `capital` accounts only (see `services.investment_accounts`): what kind
+    # of account it is — roth_ira, traditional_ira, 401k or brokerage. The
+    # IRA kinds share one yearly contribution limit.
+    investment_kind = Column(String(20), nullable=True)
+    # `capital` accounts only: set when the "cash not invested yet" push goes
+    # out, cleared once the cash is invested, so it is sent once per deposit.
+    idle_cash_notified_on = Column(Date, nullable=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     transactions = relationship("Transaction", back_populates="account", cascade="all, delete-orphan")
+    trades = relationship("InvestmentTrade", back_populates="account", cascade="all, delete-orphan")
     outgoing_transfers = relationship(
         "Transfer",
         foreign_keys="Transfer.from_account_id",
@@ -383,10 +391,42 @@ class Transfer(Base):
     amount = Column(Numeric(15, 2), nullable=False)
     note = Column(Text, nullable=True)
     transfer_date = Column(Date, nullable=False)
+    # Into a `capital` account: the tax year this deposit counts for. Null
+    # means the year it was made. Between January 1 and April 15 a deposit
+    # can count for the year before; see `services.investment_accounts`.
+    contribution_year = Column(Integer, nullable=True)
+    # The bank's own row for this move, when the transfer was made from one
+    # (adding a bank withdrawal to a Roth IRA). That row already moved the
+    # bank account's balance, so the transfer moves only the other side.
+    source_transaction_id = Column(
+        Integer, ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True, unique=True,
+    )
     created_at = Column(DateTime, default=utc_now)
 
     from_account = relationship("Account", foreign_keys=[from_account_id], back_populates="outgoing_transfers")
     to_account = relationship("Account", foreign_keys=[to_account_id], back_populates="incoming_transfers")
+
+
+class InvestmentTrade(Base):
+    """A buy or sale inside a `capital` account, in dollars of what was put in.
+
+    `amount` is positive for a buy and negative for a sale. A position is the
+    sum of its trades, and cash is the account's balance less every position:
+    money put in that has not gone into a fund yet. Market value is never
+    tracked; see `services.investment_accounts`.
+    """
+
+    __tablename__ = "investment_trades"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    symbol = Column(String(12), nullable=False)
+    amount = Column(Numeric(15, 2), nullable=False)
+    traded_on = Column(Date, nullable=False)
+    created_at = Column(DateTime, default=utc_now)
+
+    account = relationship("Account", back_populates="trades")
 
 
 class MarketPrice(Base):

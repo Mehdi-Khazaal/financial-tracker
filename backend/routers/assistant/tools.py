@@ -53,15 +53,18 @@ def _t_get_overview(db: Session, user: User, **_) -> dict:
     can never quote two different numbers.
 
     The parts are reported so the total can be checked: `liquid_balance` +
-    `credit_card_balance` + `holdings_value` = `net_worth`. Cash sitting in
-    investment-type accounts and money lent to other people are reported but
-    not added — the first is already counted through the holdings it bought,
-    the second may not come back.
+    `credit_card_balance` + `retirement_put_in` + `holdings_value` =
+    `net_worth`. `retirement_put_in` is what the user put into capital
+    accounts (a Roth IRA, a 401(k)): counted in net worth, never spendable.
+    Cash sitting in investment-type accounts and money lent to other people
+    are reported but not added — the first is already counted through the
+    holdings it bought, the second may not come back.
     """
     accounts = db.query(Account).filter(Account.user_id == user.id).all()
     worth = current_net_worth(db, user.id, refresh="never")
     liquid = sum((Decimal(str(a.balance)) for a in accounts if a.type in LIQUID_ACCOUNT_TYPES), Decimal("0"))
     credit = sum((Decimal(str(a.balance)) for a in accounts if a.type == "credit_card"), Decimal("0"))
+    retirement = sum((Decimal(str(a.balance)) for a in accounts if a.type == "capital"), Decimal("0"))
     investment_cash = sum((Decimal(str(a.balance)) for a in accounts if a.type == "investment"), Decimal("0"))
     loans_out = (
         db.query(func.coalesce(func.sum(Loan.amount - Loan.amount_repaid), 0))
@@ -75,6 +78,7 @@ def _t_get_overview(db: Session, user: User, **_) -> dict:
         "set_aside_for_goals": _jsonable(cash.set_aside),
         "liquid_balance": _jsonable(liquid),
         "credit_card_balance": _jsonable(credit),
+        "retirement_put_in": _jsonable(retirement),
         "holdings_value": _jsonable(worth.holdings),
         "investment_account_cash": _jsonable(investment_cash),
         "loans_owed_to_you": _jsonable(loans_out),
@@ -85,9 +89,54 @@ def _t_get_overview(db: Session, user: User, **_) -> dict:
 def _t_list_accounts(db: Session, user: User, **_) -> list:
     rows = db.query(Account).filter(Account.user_id == user.id).order_by(Account.created_at).all()
     return [
-        {"id": a.id, "name": a.name, "type": a.type, "balance": _jsonable(a.balance), "currency": a.currency}
+        {
+            "id": a.id, "name": a.name, "type": a.type, "balance": _jsonable(a.balance), "currency": a.currency,
+            **({"kind": a.investment_kind, "balance_is": "money put in, not market value"} if a.type == "capital" else {}),
+        }
         for a in rows
     ]
+
+
+def _t_list_investment_accounts(db: Session, user: User, **_) -> list:
+    """Capital accounts: what was put in, how it is split, and the yearly IRA limit.
+
+    Never market value: the user tracks contributions only, which they can
+    withdraw; growth is deliberately ignored.
+    """
+    from services import investment_accounts
+
+    today = _user_today(user)
+    out = []
+    for account in investment_accounts.capital_accounts(db, user.id):
+        s = investment_accounts.summarize(db, user, account, today=today)
+        out.append({
+            "id": account.id,
+            "name": account.name,
+            "kind": investment_accounts.kind_label(account),
+            "put_in": _jsonable(s.put_in),
+            "positions": [{"symbol": p.symbol, "put_in": _jsonable(p.amount)} for p in s.positions],
+            "cash_not_invested": _jsonable(s.cash),
+            "cash_idle_since": _jsonable(s.idle_cash_since) if s.idle_cash_since else None,
+            "contribution_limits": [
+                {
+                    "tax_year": m.year,
+                    "limit": _jsonable(m.limit),
+                    "limit_is_estimate": m.limit_estimated,
+                    "contributed": _jsonable(m.contributed),
+                    "room_left": _jsonable(m.remaining),
+                    "over_limit_by": _jsonable(m.over),
+                    "deadline": _jsonable(m.deadline),
+                    "pace": (
+                        {"per": m.pace.per, "amount": _jsonable(m.pace.amount), "count": m.pace.count}
+                        if m.pace else None
+                    ),
+                }
+                for m in s.limit_years
+            ],
+            "deposits_waiting_to_be_added": len(s.deposits_to_add),
+            "note": "Tracked by money put in, not market value. Counted in net worth; never available to spend or emergency cover.",
+        })
+    return out
 
 
 def _t_list_transactions(
@@ -1020,6 +1069,7 @@ def _t_get_alert_settings(db: Session, user: User, **_) -> dict:
 READ_TOOLS = {
     "get_overview": _t_get_overview,
     "list_accounts": _t_list_accounts,
+    "list_investment_accounts": _t_list_investment_accounts,
     "list_transactions": _t_list_transactions,
     "spending_by_category": _t_spending_by_category,
     "cashflow_trend": _t_cashflow_trend,

@@ -52,6 +52,12 @@ def update_account(account_id: int, update: AccountUpdate, db: Session = Depends
         raise HTTPException(status_code=404, detail="Account not found")
     for field, value in update.model_dump(exclude_unset=True).items():
         setattr(account, field, value)
+    # An account kind (Roth IRA, 401(k)) belongs to investment accounts only.
+    if account.type != "capital":
+        account.investment_kind = None
+    elif account.investment_kind is None:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Choose what kind of investment account this is")
     db.commit()
     db.refresh(account)
     return account

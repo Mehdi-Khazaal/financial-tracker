@@ -29,7 +29,7 @@ _QUICK_MAX_CHARS = 120
 
 # The quick tier gets plain readers only — no analytics, no writes, no search.
 QUICK_TOOL_NAMES = (
-    "get_overview", "list_accounts", "list_transactions", "spending_by_category",
+    "get_overview", "list_accounts", "list_investment_accounts", "list_transactions", "spending_by_category",
     "cashflow_trend", "list_savings_goals", "list_loans", "list_assets", "list_recurring",
     "list_budgets", "list_rules", "get_alert_settings", "list_collections",
 )

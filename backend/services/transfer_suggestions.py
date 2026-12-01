@@ -14,6 +14,12 @@ Three signals, strongest first:
 * **The bank says so.** Plaid's own category marks the row as a credit-card
   payment or a move to savings or investments.
 
+When the user has a capital account (a Roth IRA, a 401(k)), a bank withdrawal
+that names its institution, or that the bank marks as a move to investments
+when there is only one such account, is suggested as an `investment-deposit`
+into that account instead. Confirming it goes through
+`services.investment_accounts.add_bank_deposit`, which also files the row.
+
 Only uncategorized rows are considered, so a suggestion disappears as soon as
 the user files the row under anything, Transfer or not.
 """
@@ -27,7 +33,8 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from models.database import Account, Category, Transaction
+from models.database import Account, Category, Transaction, Transfer
+from services import investment_accounts
 from services.splits import split_parent_ids
 
 PAIR_WINDOW_DAYS = 4
@@ -124,13 +131,38 @@ def suggest(db: Session, user_id: int) -> list[TransferSuggestion]:
         ))
 
     tracks_cash = any(a.type == "cash" for a in accounts.values())
+    capital = [a for a in accounts.values() if investment_accounts.is_capital(a)]
+    already_added = {
+        row[0] for row in db.query(Transfer.source_transaction_id).filter(
+            Transfer.user_id == user_id, Transfer.source_transaction_id.isnot(None),
+        ).all()
+    } if capital else set()
+    typed = investment_accounts.TypedTransfers(db, user_id, [a.id for a in capital])
     for row in rows:
         if row.id in used:
             continue
         account = accounts.get(row.account_id)
         detailed = (row.personal_finance_category_detailed or "").upper()
         amount = abs(Decimal(str(row.amount)))
-        if account is not None and account.type == "credit_card" and row.amount > 0:
+        target = (
+            investment_accounts.target_for_row(row, capital)
+            if capital and row.amount < 0 and row.id not in already_added
+            and account is not None and account.plaid_account_id and not investment_accounts.is_capital(account)
+            else None
+        )
+        # Already counted through a transfer typed by hand: offering to add it
+        # would count it twice, so it falls through to a plain transfer.
+        if target is not None and typed.claims(row):
+            target = None
+        if target is not None:
+            found.append(TransferSuggestion(
+                transaction_ids=[row.id], reason="investment-deposit",
+                detail=f"Looks like money sent to {target.name}. Adding it counts it there instead of as spending.",
+                amount=amount, on=row.transaction_date,
+                from_account_id=row.account_id, to_account_id=target.id,
+                descriptions=[row.description or ""],
+            ))
+        elif account is not None and account.type == "credit_card" and row.amount > 0:
             found.append(TransferSuggestion(
                 transaction_ids=[row.id], reason="card-payment",
                 detail=f"A payment into {account.name}. The purchases it paid for are already counted as spending.",

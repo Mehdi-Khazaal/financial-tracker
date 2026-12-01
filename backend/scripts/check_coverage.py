@@ -52,6 +52,9 @@ FLOORS: dict[str, float] = {
     "services/goal_plan.py": 95.0,
     "routers/paycheck_plan.py": 90.0,
     "routers/history.py": 90.0,
+    # Capital accounts: Roth IRA, 401(k) (2026-11-30)
+    "services/investment_accounts.py": 90.0,
+    "routers/investments.py": 90.0,
     # Accounts and secrets
     "utils/totp.py": 95.0,
     "utils/secret_box.py": 95.0,

@@ -21,21 +21,44 @@ RecurringGroupKey = Literal[
 
 
 # ─── Account ─────────────────────────────────────────────────────────────────
+# `capital`: a Roth IRA, 401(k) or similar, tracked by what was put in rather
+# than what it is worth. Counted in net worth, never spendable; see
+# `services.investment_accounts`. `investment` is the older brokerage-cash type
+# whose holdings live on Portfolio, and is left out of net worth.
+AccountType = Literal["checking", "savings", "credit_card", "cash", "investment", "capital"]
+# Must stay in step with `services.investment_accounts.KIND_LABELS`.
+InvestmentKind = Literal["roth_ira", "traditional_ira", "401k", "brokerage"]
+
+
 class AccountBase(BaseModel):
     name: str
-    type: Literal["checking", "savings", "credit_card", "cash", "investment"]
+    type: AccountType
     balance: Decimal = Decimal("0")
     credit_limit: Optional[Decimal] = None
     currency: str = "USD"
+    investment_kind: Optional[InvestmentKind] = None
+
+    @model_validator(mode="after")
+    def _kind_belongs_to_capital(self):
+        # Response models validate stored rows too, so a capital row missing
+        # its kind still serializes; the create schema below insists on one.
+        if self.type != "capital" and self.investment_kind is not None:
+            raise ValueError("Only an investment account has an account kind")
+        return self
 
 class AccountCreate(AccountBase):
-    pass
+    @model_validator(mode="after")
+    def _capital_needs_a_kind(self):
+        if self.type == "capital" and self.investment_kind is None:
+            raise ValueError("Choose what kind of investment account this is")
+        return self
 
 class AccountUpdate(BaseModel):
     name: Optional[str] = None
     type: Optional[str] = None
     credit_limit: Optional[Decimal] = None
     currency: Optional[str] = None
+    investment_kind: Optional[InvestmentKind] = None
 
 class AccountResponse(AccountBase):
     model_config = ConfigDict(from_attributes=True)
@@ -219,7 +242,9 @@ class TransferBase(BaseModel):
     transfer_date: date
 
 class TransferCreate(TransferBase):
-    pass
+    # Into a capital account only: the tax year the deposit counts for. Left
+    # out, it is the year of `transfer_date`.
+    contribution_year: Optional[int] = None
 
 class TransferResponse(TransferBase):
     model_config = ConfigDict(from_attributes=True)
@@ -227,13 +252,17 @@ class TransferResponse(TransferBase):
     id: int
     user_id: int
     created_at: datetime
+    contribution_year: Optional[int] = None
+    source_transaction_id: Optional[int] = None
 
 
 
 # ─── Transfer suggestions ─────────────────────────────────────────────────────
 class TransferSuggestionResponse(BaseModel):
     transaction_ids: List[int]
-    reason: Literal["pair", "card-payment", "bank-category"]
+    # `investment-deposit`: a bank withdrawal that looks like money sent to one
+    # of the user's capital accounts; `to_account_id` names that account.
+    reason: Literal["pair", "card-payment", "bank-category", "investment-deposit"]
     detail: str
     amount: Decimal
     date: date

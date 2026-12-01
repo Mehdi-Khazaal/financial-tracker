@@ -166,7 +166,7 @@ def test_cron_check_balances_covers_only_opted_in_users(client, db_session, user
     assert client.post("/cron/check-balances").status_code == 403
     res = client.post("/cron/check-balances", headers={"X-Cron-Secret": "s"})
     assert res.status_code == 200
-    assert res.json() == {"users": 1, "alerts": 1}
+    assert res.json() == {"users": 1, "alerts": 1, "idle_cash_alerts": 0}
     assert {s["user_id"] for s in recorder.sent} == {user.id}
 
 

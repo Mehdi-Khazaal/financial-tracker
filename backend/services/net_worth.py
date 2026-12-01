@@ -6,6 +6,10 @@
   credit cards counting negative because that is how they are stored. Cash in
   an investment-type account is left out because the holdings it bought are
   already counted below, and counting both would count the same money twice.
+  A `capital` account (a Roth IRA, a 401(k)) counts at what was put in: its
+  funds are never recorded as holdings, so nothing is counted twice, and a
+  deposit moves money between two accounts instead of reading as a loss. It is
+  never spendable; see `services.investment_accounts`.
 * **Holdings** are every asset at its current value (see `services.valuation`):
   a market price where one is stored, otherwise what was recorded.
 

@@ -34,6 +34,16 @@ def _all_tool_schemas() -> list:
             "input_schema": {"type": "object", "properties": {}},
         },
         {
+            "name": "list_investment_accounts",
+            "description": (
+                "Retirement and investment accounts (Roth IRA, 401(k)) tracked by the money the user put "
+                "in, not market value: total put in, how it is split across funds, cash not invested yet, "
+                "and for IRAs the yearly contribution limit, room left, deadline and pace. This money "
+                "counts in net worth but is never available to spend or emergency cover."
+            ),
+            "input_schema": {"type": "object", "properties": {}},
+        },
+        {
             "name": "list_transactions",
             "description": "List recent transactions. Negative amounts are expenses, positive are income.",
             "input_schema": {

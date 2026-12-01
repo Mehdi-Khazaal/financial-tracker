@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import get_db, RecurringTransaction, Account, Category
 from services import alerts as alert_service
-from services import merchants, recurring_bills, user_preferences
+from services import investment_accounts, merchants, recurring_bills, user_preferences
 from services import weekly_summary as weekly_summary_service
 from services.balance_snapshots import prune_snapshots_older_than, refresh_snapshots_for_user
 from services.ledger import LedgerResourceNotFound, LedgerService
@@ -270,9 +270,14 @@ def cron_weekly_summary(request: Request, db: Session = Depends(get_db)):
 def cron_check_balances(request: Request, db: Session = Depends(get_db)):
     """Low-balance pushes for every user who asked for them. Nightly backstop
     for the check that also runs after each bank import; manual entries move
-    balances without a sync. Once per dip per account, so re-running is safe."""
+    balances without a sync. Once per dip per account, so re-running is safe.
+
+    Also the "cash not invested yet" push for investment accounts (Roth IRA,
+    401(k)), which is once per deposit that sits, by the same rule."""
     _require_cron_secret(request)
-    return alert_service.check_all_low_balances(db, send_push_to_user)
+    result = alert_service.check_all_low_balances(db, send_push_to_user)
+    idle = investment_accounts.check_all_idle_cash(db, send_push_to_user)
+    return {**result, "idle_cash_alerts": idle["alerts"]}
 
 
 @router.post("/prune-idempotency-keys")
