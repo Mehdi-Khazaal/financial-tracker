@@ -2,7 +2,7 @@ import React from 'react';
 import type { Account, Transaction } from '../../../types';
 import type { CategoryDetail, ClassificationContext, ResolvedPeriod } from '../types';
 import { dayLabel, dollars, percent, plural } from '../format';
-import { comparisonLabel } from '../period';
+import { comparisonLabel, typicalSpan } from '../period';
 import { cleanDescription } from '../../../utils/api';
 import BottomSheet from '../../../components/BottomSheet';
 import Sparkline from '../../../components/Sparkline';
@@ -44,7 +44,7 @@ const CategoryDetailDrawer: React.FC<Props> = ({
   const against = comparisonLabel(period);
   const againstPhrase = against == null
     ? 'the previous period'
-    : period.previous?.partial ? against : `the ${against}`;
+    : against.startsWith('previous') ? `the ${against}` : against;
 
   // A trend needs at least two months that actually had spending — otherwise
   // it is a flat line with one spike, which looks broken rather than empty.
@@ -114,7 +114,7 @@ const CategoryDetailDrawer: React.FC<Props> = ({
                   <DeltaBadge value={detail.deltaVsAverage} polarity="down-good" size="md" />
                 )}
                 <p className="font-mono tabular-nums text-[11px] mt-2" style={{ color: 'var(--dim)' }}>
-                  usually {dollars(detail.average)}{period.isIncomplete ? ` in a full ${period.isSingleMonth ? 'month' : 'period'}` : ''}
+                  usually {dollars(detail.average)}{period.isIncomplete ? ` in ${typicalSpan(period).replace(/^full/, 'a full')}` : ''}
                 </p>
               </>
             ) : (

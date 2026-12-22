@@ -89,6 +89,9 @@ describe('generateDeterministicInsights', () => {
     expect(ids(base({ period: finished, savings: savings({ saved: 300, averageMonths: 2 }) }))).toEqual([]);
     // Part of a month is always below a whole one: not news.
     expect(ids(base({ savings: savings({ saved: 300 }) }))).toEqual([]);
+    // A year is not measured against a monthly average.
+    const lastYear: ResolvedPeriod = { ...finished, id: 'last-year', isSingleMonth: false };
+    expect(ids(base({ period: lastYear, savings: savings({ saved: 9000 }), categories: [category({ deltaVsAverage: -600, pctVsAverage: -0.5 })] }))).toEqual([]);
   });
 
   it('points out one category dominating spending only when spending is material', () => {

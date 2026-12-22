@@ -17,7 +17,7 @@
  */
 
 import type { Transaction } from '../../../types';
-import type { ClassificationContext } from '../types';
+import type { ClassificationContext, TrendMonth } from '../types';
 import { classifyTransaction, merchantKeyOf } from './transactions';
 import { monthlyMetrics } from './metrics';
 
@@ -91,6 +91,30 @@ export function automaticOneOff(
   if (classifyTransaction(tx, ctx) !== 'expense') return null;
   const { byMerchant } = spendingByMerchant(transactions, ctx);
   return ruleSaysOneOff(tx, Math.abs(Number(tx.amount)), byMerchant);
+}
+
+/**
+ * Money in, money out and what was kept for each of `months`, the figures the
+ * month-by-month chart draws. `inPeriod` marks the months the page is about.
+ */
+export function monthTrend(
+  transactions: Transaction[],
+  ctx: ClassificationContext,
+  months: string[],
+  currentMonth: string,
+  inPeriod: string[],
+): TrendMonth[] {
+  const oneOffs = new Map<string, number>();
+  findOneOffs(transactions, ctx).forEach(o => oneOffs.set(o.month, (oneOffs.get(o.month) ?? 0) + o.amount));
+  return monthlyMetrics(transactions, months, ctx).map(({ month, metrics: m }) => ({
+    month,
+    income: m.income,
+    expenses: m.expenses,
+    net: m.net,
+    oneOffs: oneOffs.get(month) ?? 0,
+    partial: month === currentMonth,
+    inPeriod: inPeriod.includes(month),
+  }));
 }
 
 export interface UsualMonth {

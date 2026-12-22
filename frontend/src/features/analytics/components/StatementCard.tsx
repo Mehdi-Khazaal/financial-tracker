@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { CashFlowData, CategoryComparison, PeriodMetrics, ResolvedPeriod, TypicalPeriod } from '../types';
 import { dollars, percent } from '../format';
+import { periodUnit, typicalSpan } from '../period';
 import { DeltaBadge, SectionHeader } from './AnalyticsPrimitives';
 
 interface Props {
@@ -50,8 +51,7 @@ const StatementCard: React.FC<Props> = ({
   // While a period runs, a typical one is a whole one, so the difference is
   // taken against the same stretch of the previous period instead.
   const running = period.isIncomplete;
-  const wholeUnit = period.isSingleMonth ? 'month' : 'period';
-  const typicalLabel = running ? `Typical full ${wholeUnit}` : 'Typical';
+  const typicalLabel = running ? `Typical ${typicalSpan(period)}` : 'Typical';
   const deltaLabel = !running ? 'vs typical' : period.previous ? `vs ${prevLabel}` : 'Change';
 
   // ── Where the income went ───────────────────────────────────────────────────
@@ -104,7 +104,7 @@ const StatementCard: React.FC<Props> = ({
         eyebrow="Statement"
         title="Statement"
         description={running && period.previous
-          ? `${period.label} so far, against ${prevLabel}, the same stretch of the ${wholeUnit} before.${typical ? ` Typical is a whole ${wholeUnit}.` : ''}`
+          ? `${period.label} so far, against ${prevLabel}, the same stretch of the ${periodUnit(period)} before.${typical ? ` Typical is ${typicalSpan(period).replace(/^full/, 'a full')}.` : ''}`
           : typical
           ? `${period.label}${soFar}, against ${period.previous ? period.previous.label : 'nothing earlier'} and a typical period of the same length.`
           : `${period.label}${soFar}. A typical period appears once there are three completed months.`}

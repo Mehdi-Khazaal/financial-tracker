@@ -18,6 +18,8 @@ export const PERIOD_OPTIONS: { id: PeriodId; label: string }[] = [
   { id: 'this-month', label: 'This month' },
   { id: 'last-3', label: 'Last 3 months' },
   { id: 'last-6', label: 'Last 6 months' },
+  { id: 'this-year', label: 'This year' },
+  { id: 'last-year', label: 'Last year' },
   { id: 'all-time', label: 'All time' },
   { id: 'custom', label: 'Custom' },
 ];
@@ -104,10 +106,59 @@ const sameStretch = (range: PeriodRange, todayKey: string): PeriodRange => {
   return { ...range, end, label, partial: true };
 };
 
+/** A calendar year, chosen as "This year" or "Last year" or on its own page. */
+const isYear = (id: PeriodId): boolean => id === 'this-year' || id === 'last-year';
+
+/**
+ * One calendar year: up to this month while it runs, whole once it is over.
+ *
+ * It starts where the records start, and says so ("Since March 2026"): months
+ * nobody recorded are not months with nothing in them. It is compared with the
+ * year before only when the records cover all of that stretch, because nine
+ * recorded months against four is not a comparison.
+ */
+export function resolveYear(
+  year: number,
+  { today, earliestMonth }: { today: Date; earliestMonth?: string | null },
+): ResolvedPeriod {
+  const running = year >= today.getFullYear();
+  const january = `${year}-01`;
+  const last = running ? (monthKeyOf(today) > january ? monthKeyOf(today) : january) : `${year}-12`;
+  const partial = !!earliestMonth && earliestMonth > january && earliestMonth <= last;
+  const months = monthRange(partial ? earliestMonth : january, last);
+  const base = buildRange(months);
+  const label = !partial ? String(year)
+    : running ? `Since ${monthLabel(earliestMonth)}`
+      : `${year}, since ${monthLabel(earliestMonth).split(' ')[0]}`;
+
+  const todayKey = dateKey(today);
+  const before = earliestMonth && earliestMonth <= `${year - 1}-01`
+    ? buildRange(monthRange(`${year - 1}-01`, addMonths(last, -12)))
+    : null;
+  const daysTotal = daysBetween(base.start, base.end) + 1;
+  const daysElapsed = todayKey < base.start ? 0 : Math.min(daysBetween(base.start, todayKey) + 1, daysTotal);
+
+  return {
+    ...base,
+    label,
+    shortLabel: label,
+    id: running ? 'this-year' : 'last-year',
+    isSingleMonth: false,
+    // On June 30 the months so far are whole, but the year is not over.
+    isIncomplete: running && todayKey < `${year}-12-31`,
+    elapsed: daysElapsed / daysTotal,
+    daysElapsed,
+    daysTotal,
+    previous: before && (running && todayKey < base.end
+      ? sameStretch(before, todayKey)
+      : { ...before, label: running && last !== `${year}-12` ? before.label : String(year - 1) }),
+  };
+}
+
 /**
  * Resolve a period selection into concrete dates plus its comparison range.
  *
- * `earliestMonth` is only consulted for `all-time`; pass the earliest month
+ * `earliestMonth` is only consulted for `all-time` and the years; pass the earliest month
  * that has transactions so the range doesn't stretch over empty history.
  */
 export function resolvePeriod(
@@ -116,6 +167,7 @@ export function resolvePeriod(
 ): ResolvedPeriod {
   const { today, customMonth } = options;
   const currentMonth = monthKeyOf(today);
+  if (isYear(id)) return resolveYear(today.getFullYear() - (id === 'last-year' ? 1 : 0), options);
 
   let months: string[];
   if (id === 'this-month') {
@@ -171,9 +223,22 @@ export function resolvePeriod(
 /** What a comparison is against, in the words used beside a figure. */
 export const comparisonLabel = (period: ResolvedPeriod): string | null => {
   if (!period.previous) return null;
-  if (period.previous.partial) return period.previous.label;
+  if (period.previous.partial || isYear(period.id)) return period.previous.label;
   return period.previous.months.length === 1 ? 'previous month' : 'previous period';
 };
+
+/**
+ * What a typical figure beside this period covers. A typical year to date is
+ * that many average months, not a whole year.
+ */
+export const typicalSpan = (period: ResolvedPeriod): string =>
+  isYear(period.id)
+    ? `${period.months.length} full month${period.months.length === 1 ? '' : 's'}`
+    : `full ${period.isSingleMonth ? 'month' : 'period'}`;
+
+/** What to call the period itself: "the month before", "a whole year". */
+export const periodUnit = (period: ResolvedPeriod): string =>
+  isYear(period.id) ? 'year' : period.isSingleMonth ? 'month' : 'period';
 
 /** Days into a period before its comparisons say anything. */
 const EARLY_DAYS = 5;

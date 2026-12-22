@@ -124,8 +124,10 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
   }
 
   // ── Savings rate vs the recent norm ─────────────────────────────────────────
-  // Only for a finished period: part of a month against a whole one is not news.
-  if (!period.isIncomplete && savings.savingsRate != null && savings.averageMonthlySaved != null && savings.averageMonths >= 3) {
+  // Only for one finished month: part of a month against a whole one is not
+  // news, and neither is a year against a monthly average.
+  const wholeMonth = period.isSingleMonth && !period.isIncomplete;
+  if (wholeMonth && savings.savingsRate != null && savings.averageMonthlySaved != null && savings.averageMonths >= 3) {
     const avgRateProxy = savings.averageMonthlySaved;
     if (savings.saved > avgRateProxy * 1.2 && savings.saved - avgRateProxy >= MATERIAL_DOLLARS) {
       candidates.push({
@@ -174,7 +176,7 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
 
   // ── A category that genuinely came down ─────────────────────────────────────
   // The same goes here: every category is below its monthly average on the 3rd.
-  const improved = (period.isIncomplete ? [] : [...trustworthy])
+  const improved = (wholeMonth ? [...trustworthy] : [])
     .filter(c => c.deltaVsAverage <= -MATERIAL_DOLLARS && (c.pctVsAverage ?? 0) <= -0.25)
     .sort((a, b) => a.deltaVsAverage - b.deltaVsAverage)[0];
   if (improved) {

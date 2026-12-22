@@ -23,7 +23,7 @@ import type {
 import {
   dollars, monthLabel, percent, rateTransition, signedPercent,
 } from '../format';
-import { isEarly } from '../period';
+import { isEarly, periodUnit } from '../period';
 import { pctChange } from './transactions';
 
 const MATERIAL_DOLLARS = 25;
@@ -94,7 +94,7 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
 
   // "May – Jul 2026 was a strong month" would be wrong, so the noun follows
   // the shape of the range.
-  const unit = period.isSingleMonth ? 'month' : 'period';
+  const unit = periodUnit(period);
   const finished = verdict === 'stronger'
     ? `${name} was a strong ${unit}.`
     : verdict === 'weaker'

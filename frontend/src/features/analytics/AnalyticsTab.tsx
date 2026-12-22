@@ -5,7 +5,7 @@ import type { CategoryDetail, PeriodId } from './types';
 import { TabContext } from '../../context/TabContext';
 import { cleanDescription, getBudgetProgress } from '../../utils/api';
 import { downloadCSV, printPDF } from '../../utils/export';
-import { monthKeyOf } from './period';
+import { PERIOD_OPTIONS, monthKeyOf } from './period';
 import { classifyTransaction } from './calculations/transactions';
 import { buildCategoryDetail } from './calculations/categories';
 import { calculatePeriodMetrics, transactionsInRange } from './calculations/metrics';
@@ -59,8 +59,8 @@ const MONTH_STORAGE_KEY = 'ft_analytics_month';
 const readStoredPeriod = (): PeriodId => {
   try {
     const stored = localStorage.getItem(PERIOD_STORAGE_KEY);
-    const valid: PeriodId[] = ['this-month', 'last-3', 'last-6', 'all-time', 'custom'];
-    if (stored && (valid as string[]).includes(stored)) return stored as PeriodId;
+    const valid = PERIOD_OPTIONS.find(o => o.id === stored);
+    if (valid) return valid.id;
   } catch {
     /* localStorage unavailable — fall through to the default. */
   }

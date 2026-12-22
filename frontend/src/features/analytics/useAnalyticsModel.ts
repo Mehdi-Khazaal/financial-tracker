@@ -36,14 +36,14 @@ import type {
   TypicalPeriod,
 } from './types';
 import type { CashFlowData } from './types';
-import { baselineDescription, baselineMonths, dateKey, monthKeyOf, resolvePeriod } from './period';
+import { addMonths, baselineDescription, baselineMonths, dateKey, monthKeyOf, monthRange, resolvePeriod } from './period';
 import { buildClassificationContext } from './calculations/transactions';
 import {
   calculatePeriodMetrics, investedInYear, monthlyMetrics, transactionsInRange,
 } from './calculations/metrics';
 import { calculateCategoryComparisons, spendingBreakdown } from './calculations/categories';
 import { calculateSavingsMetrics } from './calculations/savings';
-import { findOneOffs } from './calculations/oneOffs';
+import { monthTrend } from './calculations/oneOffs';
 import { calculateNetWorthChange } from './calculations/netWorth';
 import { buildCashFlow } from './calculations/cashflow';
 import { buildRecurringOutlook } from './calculations/recurring';
@@ -91,7 +91,7 @@ export interface AnalyticsModel {
   summary: PeriodSummaryData;
   health: FinancialHealth;
   forecast: Forecast;
-  /** Up to the last 12 calendar months with activity, oldest first. */
+  /** Up to the last 12 calendar months with activity (or all of last year), oldest first. */
   trend: TrendMonth[];
   /** A typical period of the same length, or null without three completed months. */
   typical: TypicalPeriod | null;
@@ -263,28 +263,15 @@ export function useAnalyticsModel(
       today,
     });
 
-    // The trend always covers the last year, whatever period is selected, so
+    // The trend covers the last twelve months, whatever period is selected, so
     // the selected months can be read against what came before them. It starts
     // at the first month with any activity rather than padding with empties.
-    const trendMonths: string[] = [];
-    for (let back = 11; back >= 0; back--) {
-      const d = new Date(today.getFullYear(), today.getMonth() - back, 1);
-      trendMonths.push(monthKeyOf(d));
-    }
+    // "Last year" is drawn as that year: most of it is already out of the window.
     const firstActive = ascendingMonths[0] ?? currentMonth;
-    const periodMonths = new Set(period.months);
-    const oneOffsByMonth = new Map<string, number>();
-    findOneOffs(transactions, ctx).forEach(o => oneOffsByMonth.set(o.month, (oneOffsByMonth.get(o.month) ?? 0) + o.amount));
-    const trend: TrendMonth[] = monthlyMetrics(transactions, trendMonths.filter(m => m >= firstActive), ctx)
-      .map(({ month, metrics: m }) => ({
-        month,
-        income: m.income,
-        expenses: m.expenses,
-        net: m.net,
-        oneOffs: oneOffsByMonth.get(month) ?? 0,
-        partial: month === currentMonth,
-        inPeriod: periodMonths.has(month),
-      }));
+    const trendMonths = period.id === 'last-year'
+      ? period.months
+      : monthRange(addMonths(currentMonth, -11), currentMonth);
+    const trend = monthTrend(transactions, ctx, trendMonths.filter(m => m >= firstActive), currentMonth, period.months);
 
     const scale = Math.max(1, period.months.length);
     const typical: TypicalPeriod | null = baselineMetrics.length > 0

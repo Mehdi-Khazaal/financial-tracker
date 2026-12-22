@@ -18,7 +18,7 @@ import type {
 
 // ── Period ────────────────────────────────────────────────────────────────────
 
-export type PeriodId = 'this-month' | 'last-3' | 'last-6' | 'all-time' | 'custom';
+export type PeriodId = 'this-month' | 'last-3' | 'last-6' | 'this-year' | 'last-year' | 'all-time' | 'custom';
 
 export interface PeriodRange {
   /** Inclusive `YYYY-MM-DD`. */
@@ -37,7 +37,7 @@ export interface PeriodRange {
 
 export interface ResolvedPeriod extends PeriodRange {
   id: PeriodId;
-  /** True when the range is exactly one calendar month. */
+  /** The range is one calendar month, chosen as a month: January of "This year" is not. */
   isSingleMonth: boolean;
   /** True when the range extends past today — the period is still running. */
   isIncomplete: boolean;
@@ -50,7 +50,8 @@ export interface ResolvedPeriod extends PeriodRange {
   shortLabel: string;
   /**
    * The range just before, to compare against: whole months for a finished
-   * period, the same stretch of them for one in progress. Null for all-time.
+   * period, the same stretch of them for one in progress. Null for all-time, and
+   * for a year when the records do not reach back over the whole year before.
    */
   previous: PeriodRange | null;
 }
