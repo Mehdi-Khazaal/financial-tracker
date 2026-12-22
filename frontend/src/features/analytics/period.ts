@@ -240,6 +240,11 @@ export const typicalSpan = (period: ResolvedPeriod): string =>
 export const periodUnit = (period: ResolvedPeriod): string =>
   isYear(period.id) ? 'year' : period.isSingleMonth ? 'month' : 'period';
 
+/** The period inside a sentence: "2026", never "how Since March 2026 looks". */
+export const periodName = (period: ResolvedPeriod): string =>
+  isYear(period.id) ? period.start.slice(0, 4)
+    : period.isSingleMonth ? monthLabel(period.months[0]) : period.label;
+
 /** Days into a period before its comparisons say anything. */
 const EARLY_DAYS = 5;
 

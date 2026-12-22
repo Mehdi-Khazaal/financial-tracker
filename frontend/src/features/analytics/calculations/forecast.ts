@@ -36,8 +36,8 @@ import type {
   PeriodMetrics,
   ResolvedPeriod,
 } from '../types';
-import { monthLabel, plural } from '../format';
-import { dateKey } from '../period';
+import { plural } from '../format';
+import { dateKey, periodName } from '../period';
 import { fixedCostKeys } from './cashflow';
 import { calculatePeriodMetrics, transactionsInRange } from './metrics';
 import {
@@ -126,7 +126,7 @@ const unavailable = (reason: string, period: ResolvedPeriod): Forecast => ({
   reason,
   confidence: 'none',
   basis: '',
-  monthLabel: period.isSingleMonth ? monthLabel(period.months[0]) : period.label,
+  monthLabel: periodName(period),
   daysElapsed: period.daysElapsed,
   daysTotal: period.daysTotal,
   expenses: null,
@@ -264,7 +264,7 @@ export function calculateForecast(inputs: ForecastInputs): Forecast {
     // `period.daysElapsed` is the single source for "how far in are we" — the
     // progress bar and this sentence must never quote different numbers.
     basis: `Based on spending through ${asOf}, ${plural(period.daysElapsed, 'day')} into the period, and your previous ${plural(monthly.length, 'month')}.${incomeBasis(paychecks.length, rhythms.length, incomeIsRegular)}`,
-    monthLabel: period.isSingleMonth ? monthLabel(period.months[0]) : period.label,
+    monthLabel: periodName(period),
     daysElapsed: period.daysElapsed,
     daysTotal: period.daysTotal,
     expenses: {

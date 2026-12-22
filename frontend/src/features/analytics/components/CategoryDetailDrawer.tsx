@@ -2,7 +2,7 @@ import React from 'react';
 import type { Account, Transaction } from '../../../types';
 import type { CategoryDetail, ClassificationContext, ResolvedPeriod } from '../types';
 import { dayLabel, dollars, percent, plural } from '../format';
-import { comparisonLabel, typicalSpan } from '../period';
+import { comparisonLabel, periodName, typicalSpan } from '../period';
 import { cleanDescription } from '../../../utils/api';
 import BottomSheet from '../../../components/BottomSheet';
 import Sparkline from '../../../components/Sparkline';
@@ -67,7 +67,7 @@ const CategoryDetailDrawer: React.FC<Props> = ({
         <div className="flex items-start gap-3.5">
           <CategoryIcon name={detail.name} color={detail.color} size={44} />
           <div className="min-w-0 flex-1">
-            <p className="label mb-1.5">Spent in {period.label}</p>
+            <p className="label mb-1.5">Spent in {periodName(period)}</p>
             <p
               className="font-mono tabular-nums text-2xl sm:text-[28px] font-bold leading-none"
               style={{ color: 'var(--fg)' }}
@@ -251,7 +251,7 @@ const CategoryDetailDrawer: React.FC<Props> = ({
         {/* ── Transactions ── */}
         <div>
           <p className="label mb-2">
-            {plural(detail.transactions.length, 'transaction')} in {period.label}
+            {plural(detail.transactions.length, 'transaction')} in {periodName(period)}
           </p>
           {detail.transactions.length === 0 ? (
             <p className="text-xs leading-relaxed" style={{ color: 'var(--muted)' }}>

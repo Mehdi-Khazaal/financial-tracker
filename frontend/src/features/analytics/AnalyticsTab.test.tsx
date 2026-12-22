@@ -194,6 +194,9 @@ describe('AnalyticsTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'This year' }));
     expect(screen.getByRole('heading', { name: 'Statement' }).parentElement?.parentElement)
       .toHaveTextContent('Since July 2026 so far');
+    expect(screen.getByText('Here is how 2026 looks so far.')).toBeInTheDocument();
+    // Nothing to compare with, so nothing "changed".
+    expect(screen.queryByText(/biggest single change/)).not.toBeInTheDocument();
     expect(screen.getByRole('row', { name: /^Income/ })).toHaveTextContent('$20,000.00');
     fireEvent.click(screen.getByRole('button', { name: 'Last year' }));
     expect(screen.getByText('No activity recorded for 2025')).toBeInTheDocument();

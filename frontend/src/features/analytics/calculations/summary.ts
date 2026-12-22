@@ -23,7 +23,7 @@ import type {
 import {
   dollars, monthLabel, percent, rateTransition, signedPercent,
 } from '../format';
-import { isEarly, periodUnit } from '../period';
+import { isEarly, periodName, periodUnit } from '../period';
 import { pctChange } from './transactions';
 
 const MATERIAL_DOLLARS = 25;
@@ -45,9 +45,6 @@ export interface SummaryContext {
    */
   spareCash?: number | null;
 }
-
-const periodName = (period: ResolvedPeriod): string =>
-  period.isSingleMonth ? monthLabel(period.months[0]) : period.label;
 
 const comparisonName = (period: ResolvedPeriod): string | null => {
   if (!period.previous) return null;
@@ -138,7 +135,7 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
   }
 
   // ── What moved the most, and why, when a single category explains it ────────
-  const movers = (early ? [] : [...categories])
+  const movers = (early || !hasComparison ? [] : [...categories])
     .filter(c => Math.abs(c.deltaVsPrevious) >= MATERIAL_DOLLARS)
     .sort((a, b) => Math.abs(b.deltaVsPrevious) - Math.abs(a.deltaVsPrevious));
   const topDrop = movers.filter(c => c.deltaVsPrevious < 0)[0];

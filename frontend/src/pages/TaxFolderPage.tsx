@@ -64,7 +64,7 @@ const Group: React.FC<{ section: TaxSection; group: TaxGroup; actions: Actions }
   const count = plural(group.items.filter(i => off || i.included).length, section.id === 'w2' ? 'take-home deposit' : 'line');
   return (
     <li>
-      <div className="flex flex-wrap items-center gap-x-1">
+      <div className="flex flex-wrap items-center gap-x-2">
         <Check
           checked={group.included === 'all'}
           mixed={group.included === 'some'}
@@ -106,7 +106,7 @@ const Group: React.FC<{ section: TaxSection; group: TaxGroup; actions: Actions }
 const AddAnother: React.FC<{ section: TaxSection; folder: TaxFolder; actions: Actions }> = ({ section, folder, actions }) => {
   const [query, setQuery] = useState<string | null>(null);
   if (query == null) {
-    return <button type="button" className="section-link min-h-[44px]" onClick={() => setQuery('')}>Add another</button>;
+    return <button type="button" className="section-link w-full text-left min-h-[44px]" onClick={() => setQuery('')}>Add another</button>;
   }
   const found = folder.candidates(section.id, query);
   return (

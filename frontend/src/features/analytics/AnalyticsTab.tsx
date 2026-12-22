@@ -5,7 +5,7 @@ import type { CategoryDetail, PeriodId } from './types';
 import { TabContext } from '../../context/TabContext';
 import { cleanDescription, getBudgetProgress } from '../../utils/api';
 import { downloadCSV, printPDF } from '../../utils/export';
-import { PERIOD_OPTIONS, monthKeyOf } from './period';
+import { PERIOD_OPTIONS, monthKeyOf, periodName } from './period';
 import { classifyTransaction } from './calculations/transactions';
 import { buildCategoryDetail } from './calculations/categories';
 import { calculatePeriodMetrics, transactionsInRange } from './calculations/metrics';
@@ -257,11 +257,12 @@ const AnalyticsTab: React.FC<Props> = ({
         year={model.year}
       />
 
-      <PeriodSummary summary={model.summary} />
+      <div>
+        <PeriodSummary summary={model.summary} />
+        <Link to={linkToYear(reportYear)} className="section-link inline-flex items-center min-h-[44px]">Your {reportYear} on one page →</Link>
+      </div>
 
-      <Link to={linkToYear(reportYear)} className="section-link inline-flex items-center min-h-[44px]">Your {reportYear} on one page →</Link>
-
-      <CashFlowTrendCard trend={model.trend} periodLabel={model.period.label} />
+      <CashFlowTrendCard trend={model.trend} periodLabel={periodName(model.period)} />
 
       <StatementCard
         period={model.period}
@@ -290,7 +291,7 @@ const AnalyticsTab: React.FC<Props> = ({
           periodExpenses={collectionView.expenses}
           inCollections={collectionView.inCollections}
           received={collectionView.received}
-          periodLabel={model.period.label}
+          periodLabel={periodName(model.period)}
           excluded={leaveOutCollections}
           onToggle={() => setLeaveOutCollections(v => !v)}
         />
