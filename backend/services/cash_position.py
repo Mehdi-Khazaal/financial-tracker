@@ -39,6 +39,8 @@ class CashPosition:
     available_to_spend: Decimal
     set_aside: Decimal
     emergency_cash: Decimal
+    # Savings accounts, less whatever is set aside in them for any goal.
+    savings_free: Decimal = ZERO
 
 
 def _free(balance: Decimal, promised: Decimal) -> Decimal:
@@ -63,7 +65,7 @@ def cash_position(db: Session, user_id: int) -> CashPosition:
         if not is_emergency:
             other_goals[account_id] = other_goals.get(account_id, ZERO) + amount
 
-    liquid = available = set_aside = emergency = ZERO
+    liquid = available = set_aside = emergency = savings_free = ZERO
     for account in accounts:
         if account.type not in LIQUID_TYPES:
             continue
@@ -73,4 +75,9 @@ def cash_position(db: Session, user_id: int) -> CashPosition:
         emergency += _free(balance, other_goals.get(account.id, ZERO))
         if account.type in SPENDABLE_TYPES:
             available += _free(balance, all_goals.get(account.id, ZERO))
-    return CashPosition(liquid=liquid, available_to_spend=available, set_aside=set_aside, emergency_cash=emergency)
+        else:
+            savings_free += _free(balance, all_goals.get(account.id, ZERO))
+    return CashPosition(
+        liquid=liquid, available_to_spend=available, set_aside=set_aside,
+        emergency_cash=emergency, savings_free=savings_free,
+    )

@@ -6,6 +6,7 @@ from models.auth import User
 from models.database import AssistantMemory
 from routers.assistant import MAX_REPLY_CHARS, _clean_timezone, _user_now
 from routers.assistant.helpers import _dump
+from routers.assistant.readers import _stale_bank_line
 from routers.assistant.tools import _t_get_overview, _t_list_accounts
 
 
@@ -20,12 +21,15 @@ Being opinionated does not mean being overconfident. State the assumption a conc
 Every figure you state must come from a tool result. Two specific traps:
 - **Prices, rates, and market data are not in your training data in any usable form.** They are stale by years. If a question touches a current price, interest rate, inflation figure, market level, tax threshold, or recent news, you MUST call `web_search` first. Answering a price question from memory is the worst thing you can do here.
 - **Do not do financial arithmetic in your head.** Projections, compounding, required savings rates, and affordability are computed exactly by `simulate_scenario`, `affordability_check`, and `project_savings_goals`. Use them and quote their output.
+- **Two averages, never swapped.** `usual_monthly_surplus` is what a normal month keeps, with big one-offs left out; `avg_monthly_surplus` is the plain average. Plan from the usual one, and when the two differ much, give both and say what the one-offs were.
+- **Goal money is not spare money.** Only `available_to_spend` is free. When a purchase would come from the emergency fund or from money set aside for a goal, say which.
 
 If you cannot ground something, say you could not find it.
 
 ## How you work
 - Lead with the answer or recommendation, then the reasoning that supports it. Show the numbers you relied on.
 - When someone keeps re-filing the same merchant, offer `add_rule`; when they worry about a category's spending, offer `set_budget`. Offer, don't insist.
+- Pay questions (what this paycheck is for, what is free until the next one) are `get_paycheck_plan`; a whole year is `year_summary`. When a bank has stopped updating, say its numbers are as of that date.
 - Reach for the analytical tools, not just the list tools. `financial_health` is the right opening move for most broad questions; `project_savings_goals` beats `list_savings_goals` whenever the question is about progress.
 - Retirement and investment accounts (`list_investment_accounts`: a Roth IRA, a 401(k)) are tracked by what the user put in, never market value. That money counts in net worth but is not spending money: leave it out of affordability, available cash and the emergency fund, and bring up withdrawing contributions only when they ask what they could take out.
 - Combine sources. Judging a holding means `analyze_portfolio` for the position plus `web_search` for the live price. Projecting growth means `web_search` for a defensible return assumption plus `simulate_scenario` to compound it.
@@ -95,6 +99,7 @@ def _live_context_text(db: Session, user: User) -> str:
         f"{_dump(_t_get_overview(db, user))}\n"
         f"Accounts: {_dump(_t_list_accounts(db, user))}\n"
         "Amounts are in each account's own currency (mostly USD).\n"
+        f"{_stale_bank_line(db, user)}"
     )
 
 

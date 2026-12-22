@@ -45,7 +45,11 @@ def _all_tool_schemas() -> list:
         },
         {
             "name": "list_transactions",
-            "description": "List recent transactions. Negative amounts are expenses, positive are income.",
+            "description": (
+                "Find transactions, newest first, with account and category names. Negative is money out, "
+                "positive is money in; counts_as marks refunds, transfers, card payments and investments. "
+                "All filters combine. For a total use spending_by_category, not addition."
+            ),
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -53,18 +57,24 @@ def _all_tool_schemas() -> list:
                     "date_to": {"type": "string", "description": "ISO date YYYY-MM-DD (inclusive)"},
                     "type": {"type": "string", "enum": ["income", "expense"]},
                     "search": {"type": "string", "description": "Text to match in the description or merchant name (case-insensitive)"},
+                    "account": {"type": "string", "description": "Account name, or part of it"},
+                    "category": {"type": "string", "description": "Exact category name, or 'uncategorized'"},
+                    "min_amount": {"type": "number", "description": "Smallest size, ignoring the sign"},
+                    "max_amount": {"type": "number", "description": "Largest size, ignoring the sign"},
                     "limit": {"type": "integer", "description": "Max rows (default 25, max 100)"},
                 },
             },
         },
         {
             "name": "spending_by_category",
-            "description": "Total expenses grouped by category over an optional date range.",
+            "description": "Total spending per category, refunds taken off and splits counted line by line. Narrow it by dates, account or merchant text ('how much at Costco this year').",
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "date_from": {"type": "string"},
                     "date_to": {"type": "string"},
+                    "search": {"type": "string", "description": "Merchant or description text"},
+                    "account": {"type": "string", "description": "Account name, or part of it"},
                 },
             },
         },
@@ -84,7 +94,7 @@ def _all_tool_schemas() -> list:
             "name": "financial_health",
             "description": (
                 "Headline financial ratios computed from the last 6 complete months: average "
-                "income, spending and surplus, savings rate, emergency-fund runway in months, "
+                "income, spending and surplus, the usual month without one-offs, savings rate, emergency-fund runway, "
                 "credit card debt, and net worth, plus the month-by-month history. Start here "
                 "for any broad question about how the user is doing or whether they can afford "
                 "a change in direction."
@@ -115,7 +125,9 @@ def _all_tool_schemas() -> list:
             "name": "simulate_scenario",
             "description": (
                 "Compound a monthly contribution forward and check it against the user's real "
-                "surplus. Use for 'what if I invest X per month', retirement or growth "
+                "surplus. Also answers a change in pay ('from June I take home $5,000'): set "
+                "new_monthly_income and income_from, and leave monthly_contribution out to save "
+                "whatever is left each month. Use for 'what if I invest X per month', retirement or growth "
                 "projections, and comparing investment options. Returns the balance schedule, "
                 "total contributed, growth from returns, and whether the contribution actually "
                 "fits the user's cash flow. Look up a realistic annual_return_pct with "
@@ -132,18 +144,21 @@ def _all_tool_schemas() -> list:
                     },
                     "initial_amount": {
                         "type": "number",
-                        "description": "Starting balance. Omit to use the user's current liquid balance.",
+                        "description": "Starting balance. Omit to use the user's cash that is not set aside for goals.",
                     },
+                    "new_monthly_income": {"type": "number", "description": "New take-home pay a month, all income included."},
+                    "income_from": {"type": "string", "description": "First month of the new pay, YYYY-MM (default next month)."},
                 },
-                "required": ["monthly_contribution", "months"],
+                "required": ["months"],
             },
         },
         {
             "name": "affordability_check",
             "description": (
                 "Decide whether a one-off purchase is affordable now or after saving for a "
-                "number of months. Returns liquid balance before and after, the emergency-fund "
-                "runway left afterwards, and how many months of surplus it would take to cover."
+                "number of months. Says what it would be paid from, in order: what is available to "
+                "spend, savings not set aside, the emergency fund, money set aside for goals. Also "
+                "the emergency-fund months left and the months of surplus it takes."
             ),
             "input_schema": {
                 "type": "object",
@@ -223,6 +238,33 @@ def _all_tool_schemas() -> list:
             "input_schema": {
                 "type": "object",
                 "properties": {"name": {"type": "string", "description": "Part of a collection's name, to narrow the list."}},
+            },
+        },
+        {
+            "name": "list_categories",
+            "description": "Every category name, by type. Call it before naming a category in a proposal.",
+            "input_schema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "get_paycheck_plan",
+            "description": (
+                "What the latest paycheck is for: bills until the next payday, the fixed amounts for goals "
+                "and retirement accounts and which are done, and what is free. Also payers that look new or "
+                "went quiet, and room left in retirement accounts."
+            ),
+            "input_schema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "get_bank_status",
+            "description": "Whether each connected bank is still sending data, the date its data is from, and what needs doing.",
+            "input_schema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "year_summary",
+            "description": "One calendar year so far or complete: income, spending, kept, top categories, biggest one-offs, money into retirement.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"year": {"type": "integer", "description": "Default: this year"}},
             },
         },
         {

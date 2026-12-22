@@ -8,7 +8,7 @@ is the one write in this module and it runs only from a confirmed `/execute`.
 
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Optional
+from typing import Iterable, NamedTuple, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_
@@ -27,7 +27,7 @@ from models.database import (
 )
 from routers.assistant import _user_today
 from services.cash_position import cash_position
-from services.classification import NOT_SPENDING_CATEGORY_TYPES, Lookups, classify, load_lookups
+from services.classification import Lookups, classify, classify_values, load_lookups
 from services.net_worth import current_net_worth
 from services.valuation import value_holdings
 from routers.assistant.helpers import _clean_text, _jsonable, _num, _parse_date
@@ -134,21 +134,77 @@ def _t_list_investment_accounts(db: Session, user: User, **_) -> list:
                 for m in s.limit_years
             ],
             "deposits_waiting_to_be_added": len(s.deposits_to_add),
+            # A 401(k)'s money from pay, which never passes through a bank.
+            **({
+                "from_pay_this_year": {
+                    kind: _jsonable(sum(
+                        (Decimal(str(c.amount)) for c in s.payroll if c.kind == kind and c.contributed_on.year == today.year),
+                        Decimal("0"),
+                    ))
+                    for kind in ("own", "employer")
+                },
+                "recent_from_pay": [
+                    {"date": _jsonable(c.contributed_on), "amount": _jsonable(c.amount), "from": c.kind} for c in s.payroll[:6]
+                ],
+            } if s.payroll else {}),
             "note": "Tracked by money put in, not market value. Counted in net worth; never available to spend or emergency cover.",
         })
     return out
 
 
-def _t_list_transactions(
-    db: Session,
-    user: User,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
-    type: Optional[str] = None,
-    search: Optional[str] = None,
-    limit: int = 25,
-    **_,
-) -> list:
+def _category_names(db: Session, user: User) -> dict[int, str]:
+    return dict(
+        db.query(Category.id, Category.name)
+        .filter((Category.user_id == user.id) | (Category.user_id.is_(None)))
+        .all()
+    )
+
+
+def _account_named(db: Session, user: User, name) -> Account:
+    """The one account a name (or part of one) means; an error that lists them otherwise."""
+    wanted = _clean_text(str(name) if isinstance(name, int) else name, "account", 100).lower()
+    accounts = db.query(Account).filter(Account.user_id == user.id).order_by(Account.id).all()
+    exact = [a for a in accounts if a.name.strip().lower() == wanted or str(a.id) == wanted]
+    found = exact or [a for a in accounts if wanted in a.name.lower()]
+    if len(found) == 1:
+        return found[0]
+    problem = "More than one account matches" if found else "No account is called"
+    names = ", ".join(a.name for a in (found or accounts)) or "none yet"
+    raise HTTPException(status_code=404, detail=f"{problem} \"{str(name).strip()}\". Accounts: {names}")
+
+
+UNCATEGORIZED = "uncategorized"
+
+
+def _category_ids_named(db: Session, user: User, name) -> Optional[list[int]]:
+    """Ids of the categories with this name, or None for "uncategorized"."""
+    wanted = _clean_text(name, "category", 100).lower()
+    if wanted == UNCATEGORIZED:
+        return None
+    names = _category_names(db, user)
+    ids = [cid for cid, label in names.items() if label.strip().lower() == wanted]
+    if not ids:
+        raise HTTPException(status_code=404, detail=_unknown_category(name, names.values()))
+    return ids
+
+
+def _unknown_category(name, known: Iterable[str]) -> str:
+    import difflib
+
+    known = sorted(set(known))
+    lowered = {label.lower(): label for label in known}
+    close = [lowered[m] for m in difflib.get_close_matches(str(name).strip().lower(), list(lowered), n=3, cutoff=0.5)]
+    hint = f" Closest: {', '.join(close)}." if close else " Use list_categories to see them."
+    return f"No category called \"{str(name).strip()[:100]}\".{hint}"
+
+
+def _filtered_transactions(
+    db: Session, user: User, *, date_from=None, date_to=None, account=None, category=None,
+    search=None, min_amount=None, max_amount=None, type=None,
+):
+    """The user's transactions narrowed by what a person would say. Sizes ignore the sign."""
+    from models.database import TransactionSplit
+
     q = db.query(Transaction).filter(Transaction.user_id == user.id)
     if date_from:
         q = q.filter(Transaction.transaction_date >= _parse_date(date_from))
@@ -161,54 +217,121 @@ def _t_list_transactions(
     if search:
         from routers.transactions import search_clause
         q = q.filter(search_clause(str(search)[:100]))
-    rows = q.order_by(Transaction.transaction_date.desc(), Transaction.id.desc()).limit(min(int(limit), 100)).all()
-    return [
-        {
+    if account:
+        q = q.filter(Transaction.account_id == _account_named(db, user, account).id)
+    if category:
+        ids = _category_ids_named(db, user, category)
+        if ids is None:
+            q = q.filter(Transaction.category_id.is_(None))
+        else:
+            lines = db.query(TransactionSplit.transaction_id).filter(
+                TransactionSplit.user_id == user.id, TransactionSplit.category_id.in_(ids)
+            )
+            q = q.filter(or_(Transaction.category_id.in_(ids), Transaction.id.in_(lines)))
+    if min_amount is not None:
+        q = q.filter(func.abs(Transaction.amount) >= _num(min_amount))
+    if max_amount is not None:
+        q = q.filter(func.abs(Transaction.amount) <= _num(max_amount))
+    return q
+
+
+def _t_list_transactions(
+    db: Session,
+    user: User,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    type: Optional[str] = None,
+    search: Optional[str] = None,
+    account=None,
+    category: Optional[str] = None,
+    min_amount=None,
+    max_amount=None,
+    limit: int = 25,
+    **_,
+) -> list:
+    q = _filtered_transactions(
+        db, user, date_from=date_from, date_to=date_to, type=type, search=search,
+        account=account, category=category, min_amount=min_amount, max_amount=max_amount,
+    )
+    limit = max(1, min(int(limit), 100))
+    rows = q.order_by(Transaction.transaction_date.desc(), Transaction.id.desc()).limit(limit).all()
+    names = _category_names(db, user)
+    accounts = dict(db.query(Account.id, Account.name).filter(Account.user_id == user.id).all())
+    lookups = load_lookups(db, user.id)
+
+    def described(t: Transaction) -> dict:
+        kind = classify(t, lookups)
+        return {
             "id": t.id,
             "date": _jsonable(t.transaction_date),
             "amount": _jsonable(t.amount),
             "description": t.description,
-            "account_id": t.account_id,
-            "category_id": t.category_id,
-            **({"split": [{"category_id": s.category_id, "amount": _jsonable(s.amount)} for s in t.splits]} if t.splits else {}),
+            "account": accounts.get(t.account_id),
+            "category": names.get(t.category_id),
+            # Said only when the sign alone would mislead: a refund is not income.
+            **({"counts_as": kind} if kind not in ("income", "expense") else {}),
+            **({"one_off": bool(t.one_off)} if t.one_off is not None else {}),
+            **({"split": [{"category": names.get(s.category_id), "amount": _jsonable(s.amount)} for s in t.splits]} if t.splits else {}),
         }
-        for t in rows
-    ]
+
+    out = [described(t) for t in rows]
+    if len(rows) == limit:
+        total = q.count()
+        if total > limit:
+            out.append({"more": f"{total} transactions match; only the newest {limit} are listed. Narrow the filters, or use spending_by_category for a total."})
+    return out
 
 
-def _is_spending_category():
-    """SQL filter for rows whose category can be spending (or that have none)."""
-    return or_(Category.id.is_(None), Category.type.notin_(NOT_SPENDING_CATEGORY_TYPES))
+class Piece(NamedTuple):
+    """One transaction, or one line of a split one, with what it counts as."""
+    transaction: Transaction
+    category_id: Optional[int]
+    amount: Decimal
+    kind: str
+
+    @property
+    def spent(self) -> Decimal:
+        """What it adds to its category's spending: a refund takes off."""
+        if self.kind == "expense":
+            return abs(self.amount)
+        return -abs(self.amount) if self.kind == "refund" else Decimal("0")
 
 
-def _t_spending_by_category(db: Session, user: User, date_from: Optional[str] = None, date_to: Optional[str] = None, **_) -> list:
-    from models.database import TransactionSplit
-    from services.splits import split_parent_ids
+def _pieces(transactions: Iterable[Transaction], lookups: Lookups) -> list[Piece]:
+    """Split lines in place of their transaction, each classified by the shared rule."""
+    out = []
+    for tx in transactions:
+        for part in tx.splits or [tx]:
+            amount = Decimal(str(part.amount))
+            out.append(Piece(tx, part.category_id, amount, classify_values(amount, part.category_id, tx.account_id, lookups)))
+    return out
 
-    whole = (
-        db.query(Category.name, Transaction.amount)
-        .join(Category, Category.id == Transaction.category_id, isouter=True)
-        .filter(Transaction.user_id == user.id, Transaction.amount < 0, ~Transaction.id.in_(split_parent_ids(user.id)))
-        .filter(_is_spending_category())
-    )
-    lines = (
-        db.query(Category.name, TransactionSplit.amount)
-        .join(Transaction, Transaction.id == TransactionSplit.transaction_id)
-        .join(Category, Category.id == TransactionSplit.category_id, isouter=True)
-        .filter(TransactionSplit.user_id == user.id, TransactionSplit.amount < 0)
-        .filter(_is_spending_category())
-    )
-    if date_from:
-        whole = whole.filter(Transaction.transaction_date >= _parse_date(date_from))
-        lines = lines.filter(Transaction.transaction_date >= _parse_date(date_from))
-    if date_to:
-        whole = whole.filter(Transaction.transaction_date <= _parse_date(date_to))
-        lines = lines.filter(Transaction.transaction_date <= _parse_date(date_to))
+
+def _t_spending_by_category(
+    db: Session, user: User, date_from: Optional[str] = None, date_to: Optional[str] = None,
+    search: Optional[str] = None, account=None, **_,
+) -> list:
+    """Spending per category net of refunds, as Analytics and the budgets count it."""
+    rows = _filtered_transactions(db, user, date_from=date_from, date_to=date_to, search=search, account=account).all()
+    names = _category_names(db, user)
     totals: dict[Optional[str], Decimal] = {}
-    for name, amount in whole.union_all(lines).all():
-        totals[name] = totals.get(name, Decimal("0")) + abs(Decimal(str(amount)))
-    ordered = sorted(totals.items(), key=lambda item: item[1], reverse=True)
-    return [{"category": name or "Uncategorized", "total_spent": _jsonable(total)} for name, total in ordered]
+    refunds: dict[Optional[str], Decimal] = {}
+    for piece in _pieces(rows, load_lookups(db, user.id)):
+        if not piece.spent:
+            continue
+        name = names.get(piece.category_id)
+        totals[name] = totals.get(name, Decimal("0")) + piece.spent
+        if piece.kind == "refund":
+            refunds[name] = refunds.get(name, Decimal("0")) + abs(piece.amount)
+    ordered = sorted(((n, t) for n, t in totals.items() if t), key=lambda item: item[1], reverse=True)
+    return [
+        {
+            "category": name or "Uncategorized",
+            "total_spent": _jsonable(total),
+            **({"after_refunds_of": _jsonable(refunds[name])} if name in refunds else {}),
+        }
+        for name, total in ordered
+    ]
 
 
 def _t_cashflow_trend(db: Session, user: User, months: int = 6, **_) -> list:
@@ -402,30 +525,70 @@ def _average_monthly(flows: list[dict]) -> dict:
     }
 
 
+class MonthlyAverages(NamedTuple):
+    """Six complete months: the plain average, and a usual month beside it."""
+    months: int
+    income: Decimal
+    spending: Decimal
+    surplus: Decimal
+    one_off: Decimal
+    usual_surplus: Decimal
+
+    @property
+    def usual_spending(self) -> Decimal:
+        return max(Decimal("0"), self.spending - self.one_off)
+
+    @property
+    def cover_spending(self) -> Decimal:
+        """What a month of emergency cover costs: usual spending, when there is any."""
+        return self.usual_spending or self.spending
+
+    def quoted(self) -> dict:
+        """Both surpluses, always together, so neither is quoted as the other."""
+        return {
+            "usual_monthly_surplus": _cents(self.usual_surplus),
+            "avg_monthly_surplus": _cents(self.surplus),
+            "one_off_spending_monthly": _cents(self.one_off),
+        }
+
+
+def _cents(value: Decimal):
+    return _jsonable(value.quantize(Decimal("0.01")))
+
+
+def _averages(db: Session, user: User, flows: list[dict], today: date) -> MonthlyAverages:
+    plain = _average_monthly(flows)
+    usual, one_off = _usual_monthly_surplus(db, user, flows, today)
+    return MonthlyAverages(plain["months"], plain["income"], plain["spending"], plain["net"], one_off, usual)
+
+
 def _t_financial_health(db: Session, user: User, **_) -> dict:
     """Headline ratios: savings rate, emergency runway, debt load, net worth."""
     today = _user_today(user)
     overview = _t_get_overview(db, user)
     flows = _monthly_flows(db, user, months=6, today=today)
-    averages = _average_monthly(flows)
+    averages = _averages(db, user, flows, today)
 
     cash = cash_position(db, user.id)
     credit_debt = abs(Decimal(str(overview["credit_card_balance"])))
-    avg_spending = averages["spending"]
-    avg_income = averages["income"]
+    avg_income = averages.income
 
-    savings_rate = (averages["net"] / avg_income * 100) if avg_income else None
+    savings_rate = (averages.surplus / avg_income * 100) if avg_income else None
+    usual_rate = (averages.usual_surplus / avg_income * 100) if avg_income else None
     # Cover is cash not promised to another goal: the app's emergency-fund
-    # figure. Liquid balance alone counted a summer-trip fund as cover.
-    runway_months = (cash.emergency_cash / avg_spending) if avg_spending else None
+    # figure. Liquid balance alone counted a summer-trip fund as cover. It is
+    # measured in usual months, as on the Savings page.
+    runway_months = (cash.emergency_cash / averages.cover_spending) if averages.cover_spending else None
 
     return {
         "as_of": today.isoformat(),
-        "months_of_data": averages["months"],
-        "avg_monthly_income": _jsonable(avg_income.quantize(Decimal("0.01"))),
-        "avg_monthly_spending": _jsonable(avg_spending.quantize(Decimal("0.01"))),
-        "avg_monthly_surplus": _jsonable(averages["net"].quantize(Decimal("0.01"))),
+        "months_of_data": averages.months,
+        "avg_monthly_income": _cents(avg_income),
+        "avg_monthly_spending": _cents(averages.spending),
+        "usual_monthly_spending": _cents(averages.usual_spending),
+        **averages.quoted(),
         "savings_rate_pct": _jsonable(savings_rate.quantize(Decimal("0.1"))) if savings_rate is not None else None,
+        "usual_savings_rate_pct": _jsonable(usual_rate.quantize(Decimal("0.1"))) if usual_rate is not None else None,
         "emergency_fund_months": _jsonable(runway_months.quantize(Decimal("0.1"))) if runway_months is not None else None,
         "emergency_cash": _jsonable(cash.emergency_cash),
         "available_to_spend": _jsonable(cash.available_to_spend),
@@ -494,7 +657,8 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
 
     today = _user_today(user)
     flows = _monthly_flows(db, user, months=6, today=today)
-    surplus, one_off_monthly = _usual_monthly_surplus(db, user, flows, today)
+    averages = _averages(db, user, flows, today)
+    surplus = averages.usual_surplus
     goals = (
         db.query(SavingsGoal)
         .filter(SavingsGoal.user_id == user.id)
@@ -507,7 +671,9 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
     if plan_row is not None and plan_row.lines:
         days = paycheck_plan.paydays(db, user.id, [s.merchant_key for s in plan_row.sources], today)
         per_month = paycheck_plan.paydays_per_month(paycheck_plan.usual_gap_days(days))
-        committed = {line.goal_id: Decimal(str(line.amount)) * per_month for line in plan_row.lines}
+        committed = {
+            line.goal_id: Decimal(str(line.amount)) * per_month for line in plan_row.lines if line.goal_id is not None
+        }
 
     saved_by_goal = {g.id: sum((Decimal(str(a.amount)) for a in g.allocations), Decimal("0")) for g in goals}
     # An emergency fund is never due: it is measured by the months it covers,
@@ -558,8 +724,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
             "deadline": _jsonable(deadline_of(goal)),
             # A usual month: big one-offs (a vehicle, tuition) are left out and
             # reported beside it, since goals are how those get paid for.
-            "avg_monthly_surplus": _jsonable(surplus.quantize(Decimal("0.01"))),
-            "one_off_spending_monthly": _jsonable(one_off_monthly.quantize(Decimal("0.01"))),
+            **averages.quoted(),
             "from_paycheck_plan_monthly": _jsonable(committed[goal.id].quantize(Decimal("0.01"))) if goal.id in committed else None,
             "required_monthly": _jsonable(result.needed_monthly),
             "shortfall_monthly": _jsonable(max(result.needed_monthly - surplus, Decimal("0")).quantize(Decimal("0.01")))
@@ -642,32 +807,65 @@ def _t_analyze_portfolio(db: Session, user: User, **_) -> dict:
     }
 
 
+def _month_of(value, today: date) -> date:
+    """`2027-06`, `2027-06-15` or `06` (the next June) as the first of that month."""
+    text = str(value).strip()
+    try:
+        if text.isdigit() and 1 <= int(text) <= 12:
+            first = date(today.year, int(text), 1)
+            return first if first > today else date(today.year + 1, int(text), 1)
+        return date(int(text[:4]), int(text[5:7]), 1)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="income_from must look like YYYY-MM")
+
+
 def _t_simulate_scenario(
     db: Session,
     user: User,
-    monthly_contribution=0,
+    monthly_contribution=None,
     months: int = 60,
     annual_return_pct=0,
     initial_amount=None,
+    new_monthly_income=None,
+    income_from=None,
     **_,
 ) -> dict:
-    """Compound a monthly contribution and check it against real surplus."""
+    """Compound a monthly contribution and check it against real surplus.
+
+    `new_monthly_income` answers "from June I take home $X": the surplus before
+    that month is the usual one, and from it the new income less usual
+    spending. With no contribution given, the whole surplus of each month is
+    what gets saved.
+    """
     try:
         months = max(1, min(int(months), 600))
     except (TypeError, ValueError):
         months = 60
-    contribution = _num(monthly_contribution if monthly_contribution is not None else 0)
     annual_return = _num(annual_return_pct if annual_return_pct is not None else 0)
     if annual_return < -100 or annual_return > 100:
         raise HTTPException(status_code=400, detail="annual_return_pct must be between -100 and 100")
 
     today = _user_today(user)
-    averages = _average_monthly(_monthly_flows(db, user, months=6, today=today))
-    surplus = averages["net"]
+    averages = _averages(db, user, _monthly_flows(db, user, months=6, today=today), today)
+    surplus = averages.usual_surplus
+
+    new_income = None if new_monthly_income is None else _num(new_monthly_income)
+    if new_income is not None and new_income < 0:
+        raise HTTPException(status_code=400, detail="new_monthly_income cannot be negative")
+    this_month = _month_floor(today)
+    changes_on = _month_of(income_from, today) if income_from else _add_months(this_month, 1)
+    surplus_after = surplus if new_income is None else new_income - averages.usual_spending
+
+    saves_surplus = monthly_contribution is None and new_income is not None
+    contribution = _num(monthly_contribution if monthly_contribution is not None else 0)
+
+    def surplus_in(month: date) -> Decimal:
+        return surplus_after if month >= changes_on else surplus
 
     if initial_amount is None:
-        overview = _t_get_overview(db, user)
-        balance = Decimal(str(overview["liquid_balance"]))
+        cash = cash_position(db, user.id)
+        # Money set aside for goals already has a job.
+        balance = cash.available_to_spend + cash.savings_free
     else:
         balance = _num(initial_amount)
     starting = balance
@@ -675,43 +873,64 @@ def _t_simulate_scenario(
     monthly_rate = annual_return / Decimal("1200")
     milestones = {12, 24, 36, 60, 120, months}
     schedule = []
+    contributed = Decimal("0")
     for month in range(1, months + 1):
-        balance = balance * (Decimal("1") + monthly_rate) + contribution
+        on = _add_months(this_month, month)
+        added = surplus_in(on) if saves_surplus else contribution
+        contributed += added
+        balance = balance * (Decimal("1") + monthly_rate) + added
         if month in milestones:
             schedule.append(
                 {
                     "month": month,
+                    "ends": on.strftime("%Y-%m"),
                     "years": _jsonable((Decimal(month) / 12).quantize(Decimal("0.1"))),
-                    "balance": _jsonable(balance.quantize(Decimal("0.01"))),
+                    "balance": _cents(balance),
                 }
             )
 
-    contributed = contribution * months
-    return {
+    result = {
         "assumptions": {
-            "starting_amount": _jsonable(starting.quantize(Decimal("0.01"))),
-            "monthly_contribution": _jsonable(contribution),
+            "starting_amount": _cents(starting),
+            "monthly_contribution": "everything left over each month" if saves_surplus else _jsonable(contribution),
             "months": months,
             "annual_return_pct": _jsonable(annual_return),
-            "starting_amount_source": "current liquid balance" if initial_amount is None else "caller supplied",
+            "starting_amount_source": "cash not set aside for goals" if initial_amount is None else "caller supplied",
         },
-        "final_balance": _jsonable(balance.quantize(Decimal("0.01"))),
-        "total_contributed": _jsonable(contributed.quantize(Decimal("0.01"))),
-        "growth_from_returns": _jsonable((balance - starting - contributed).quantize(Decimal("0.01"))),
+        "final_balance": _cents(balance),
+        "total_contributed": _cents(contributed),
+        "growth_from_returns": _cents(balance - starting - contributed),
         "schedule": schedule,
         "feasibility": {
-            "avg_monthly_surplus": _jsonable(surplus.quantize(Decimal("0.01"))),
-            "months_of_data": averages["months"],
+            **averages.quoted(),
+            "months_of_data": averages.months,
+            # Judged on a usual month, as the goal plan is.
             "contribution_fits_surplus": bool(contribution <= surplus),
-            "surplus_shortfall": _jsonable((contribution - surplus).quantize(Decimal("0.01")))
-            if contribution > surplus
-            else None,
+            "surplus_shortfall": _cents(contribution - surplus) if contribution > surplus else None,
         },
     }
+    if new_income is not None:
+        result["income_change"] = {
+            "from": changes_on.strftime("%Y-%m"),
+            "current_avg_monthly_income": _cents(averages.income),
+            "new_monthly_income": _cents(new_income),
+            "usual_monthly_spending": _cents(averages.usual_spending),
+            "surplus_before": _cents(surplus),
+            "surplus_after": _cents(surplus_after),
+            "surplus_changes_by": _cents(surplus_after - surplus),
+            "contribution_fits_after": bool(contribution <= surplus_after),
+        }
+    return result
 
 
 def _t_affordability_check(db: Session, user: User, amount=0, in_months: int = 0, **_) -> dict:
-    """Can this purchase be absorbed now (or after saving), and what breaks."""
+    """Can this purchase be absorbed now (or after saving), and what it eats into.
+
+    Cash is not one pot. The purchase is taken from what is available to spend
+    first, then savings nobody has claimed, then the emergency fund, then money
+    set aside for other goals (`services.cash_position`). The raw balance used
+    to answer yes to a purchase only the trip fund could pay for.
+    """
     cost = _num(amount)
     if cost <= 0:
         raise HTTPException(status_code=400, detail="amount must be greater than zero")
@@ -721,30 +940,66 @@ def _t_affordability_check(db: Session, user: User, amount=0, in_months: int = 0
         in_months = 0
 
     today = _user_today(user)
-    overview = _t_get_overview(db, user)
-    liquid = Decimal(str(overview["liquid_balance"]))
-    averages = _average_monthly(_monthly_flows(db, user, months=6, today=today))
-    surplus, avg_spending = averages["net"], averages["spending"]
+    zero = Decimal("0")
+    cash = cash_position(db, user.id)
+    averages = _averages(db, user, _monthly_flows(db, user, months=6, today=today), today)
+    surplus = averages.usual_surplus
 
-    projected = liquid + (surplus * in_months)
-    after = projected - cost
-    runway_after = (after / avg_spending) if avg_spending else None
+    saved_first = surplus * in_months
+    available = cash.available_to_spend + saved_first
+    free = available + cash.savings_free
+    # The four pots add up to the liquid balance.
+    emergency_fund = max(zero, cash.emergency_cash - cash.available_to_spend - cash.savings_free)
+    goal_money = max(zero, cash.liquid - cash.emergency_cash)
+
+    left = cost
+    takes = {}
+    for name, pot in (
+        ("available_to_spend", available), ("savings_not_set_aside", cash.savings_free),
+        ("emergency_fund", emergency_fund), ("money_set_aside_for_other_goals", goal_money),
+    ):
+        taken = min(left, max(zero, pot))
+        left -= taken
+        if taken:
+            takes[name] = _cents(taken)
+
+    if left > 0:
+        verdict = "costs more than all the cash there is"
+    elif "money_set_aside_for_other_goals" in takes:
+        verdict = "only by taking money set aside for other goals"
+    elif "emergency_fund" in takes:
+        verdict = "only by using the emergency fund"
+    elif "savings_not_set_aside" in takes:
+        verdict = "yes, using savings that are not set aside for anything"
+    else:
+        verdict = "yes, from what is available to spend"
+
+    cover_after = max(zero, cash.emergency_cash + saved_first - cost)
+    runway_after = (cover_after / averages.cover_spending) if averages.cover_spending else None
+    free_now = cash.available_to_spend + cash.savings_free
+    short_now = max(zero, cost - free_now)
 
     return {
         "cost": _jsonable(cost),
         "in_months": in_months,
-        "liquid_now": _jsonable(liquid),
-        "avg_monthly_surplus": _jsonable(surplus.quantize(Decimal("0.01"))),
-        "avg_monthly_spending": _jsonable(avg_spending.quantize(Decimal("0.01"))),
-        "projected_liquid_before_purchase": _jsonable(projected.quantize(Decimal("0.01"))),
-        "liquid_after_purchase": _jsonable(after.quantize(Decimal("0.01"))),
-        "emergency_fund_months_after": _jsonable(runway_after.quantize(Decimal("0.1")))
-        if runway_after is not None
-        else None,
-        "months_to_afford_from_surplus": _jsonable((max(cost - liquid, Decimal("0")) / surplus).quantize(Decimal("0.1")))
-        if surplus > 0 and cost > liquid
-        else (0 if cost <= liquid else None),
-        "covers_cost": bool(after >= 0),
+        "verdict": verdict,
+        # Without touching the emergency fund or money promised to a goal.
+        "covers_cost": bool(cost <= free),
+        "would_use": takes,
+        "short_by": _cents(left) if left else None,
+        "available_to_spend_now": _jsonable(cash.available_to_spend),
+        "savings_not_set_aside_now": _jsonable(cash.savings_free),
+        "set_aside_for_goals_now": _jsonable(cash.set_aside),
+        "liquid_now": _jsonable(cash.liquid),
+        "saved_before_buying": _cents(saved_first),
+        "available_to_spend_after": _cents(available - cost),
+        **averages.quoted(),
+        "avg_monthly_spending": _cents(averages.spending),
+        "usual_monthly_spending": _cents(averages.usual_spending),
+        "emergency_fund_months_after": _jsonable(runway_after.quantize(Decimal("0.1"))) if runway_after is not None else None,
+        "months_to_afford_from_surplus": (
+            0 if not short_now else _jsonable((short_now / surplus).quantize(Decimal("0.1"))) if surplus > 0 else None
+        ),
     }
 
 
@@ -758,66 +1013,71 @@ def _t_analyze_spending_trends(db: Session, user: User, months: int = 6, **_) ->
     today = _user_today(user)
     start = _add_months(_month_floor(today), -months)
     rows = (
-        db.query(Transaction, Category.name)
-        .join(Category, Category.id == Transaction.category_id, isouter=True)
+        db.query(Transaction)
         .filter(
             Transaction.user_id == user.id,
-            Transaction.amount < 0,
             Transaction.transaction_date >= start,
             Transaction.transaction_date < _month_floor(today),
         )
-        .filter(_is_spending_category())
         .all()
     )
+    names = _category_names(db, user)
+    pieces = [p for p in _pieces(rows, load_lookups(db, user.id)) if p.spent]
+
+    def label(piece: Piece) -> str:
+        return names.get(piece.category_id) or "Uncategorized"
 
     per_category: dict[str, dict[str, Decimal]] = {}
-    for transaction, category_name in rows:
-        category = category_name or "Uncategorized"
-        key = transaction.transaction_date.strftime("%Y-%m")
-        per_category.setdefault(category, {})
-        bucket = per_category[category]
-        bucket[key] = bucket.get(key, Decimal("0")) + abs(transaction.amount)
+    for piece in pieces:
+        key = piece.transaction.transaction_date.strftime("%Y-%m")
+        bucket = per_category.setdefault(label(piece), {})
+        bucket[key] = bucket.get(key, Decimal("0")) + piece.spent
 
     latest_key = _add_months(_month_floor(today), -1).strftime("%Y-%m")
+    # Averaged over every earlier month on record, a month with none of this
+    # spending included. Dividing by the months that had some called a yearly
+    # bill's category cheap in the month it did not fall.
+    recorded = [_month_floor(t.transaction_date) for t in rows]
+    first = min(recorded, default=start)
+    prior_months = max(0, (today.year - first.year) * 12 + today.month - first.month - 1)
     trends = []
     for category, by_month in per_category.items():
         latest = by_month.get(latest_key, Decimal("0"))
-        prior = [v for k, v in by_month.items() if k != latest_key]
-        baseline = (sum(prior, Decimal("0")) / Decimal(len(prior))) if prior else Decimal("0")
-        change = ((latest - baseline) / baseline * 100) if baseline else None
+        prior = sum((v for k, v in by_month.items() if k != latest_key), Decimal("0"))
+        baseline = prior / Decimal(prior_months) if prior_months else Decimal("0")
+        change = ((latest - baseline) / baseline * 100) if baseline > 0 else None
         trends.append(
             {
                 "category": category,
                 "latest_month": latest_key,
-                "latest_month_spend": _jsonable(latest.quantize(Decimal("0.01"))),
-                "prior_months_average": _jsonable(baseline.quantize(Decimal("0.01"))),
+                "latest_month_spend": _cents(latest),
+                "prior_months_average": _cents(baseline),
                 "change_pct": _jsonable(change.quantize(Decimal("0.1"))) if change is not None else None,
-                "total_over_period": _jsonable(sum(by_month.values(), Decimal("0")).quantize(Decimal("0.01"))),
+                "total_over_period": _cents(sum(by_month.values(), Decimal("0"))),
             }
         )
     trends.sort(key=lambda row: row["change_pct"] if row["change_pct"] is not None else -999, reverse=True)
 
     # Outliers: a single charge far above its own category's typical size.
+    charges = [p for p in pieces if p.kind == "expense"]
     category_totals: dict[str, list[Decimal]] = {}
-    for transaction, category_name in rows:
-        category_totals.setdefault(category_name or "Uncategorized", []).append(abs(transaction.amount))
+    for piece in charges:
+        category_totals.setdefault(label(piece), []).append(piece.spent)
     outliers = []
-    for transaction, category_name in rows:
-        category = category_name or "Uncategorized"
-        amounts = category_totals[category]
+    for piece in charges:
+        amounts = category_totals[label(piece)]
         if len(amounts) < 4:
             continue
         mean = sum(amounts, Decimal("0")) / Decimal(len(amounts))
-        value = abs(transaction.amount)
-        if mean > 0 and value >= mean * 3:
+        if mean > 0 and piece.spent >= mean * 3:
             outliers.append(
                 {
-                    "id": transaction.id,
-                    "date": _jsonable(transaction.transaction_date),
-                    "description": transaction.description,
-                    "amount": _jsonable(value),
-                    "category": category,
-                    "category_average": _jsonable(mean.quantize(Decimal("0.01"))),
+                    "id": piece.transaction.id,
+                    "date": _jsonable(piece.transaction.transaction_date),
+                    "description": piece.transaction.description,
+                    "amount": _jsonable(piece.spent),
+                    "category": label(piece),
+                    "category_average": _cents(mean),
                 }
             )
     outliers.sort(key=lambda row: row["amount"], reverse=True)
@@ -825,6 +1085,7 @@ def _t_analyze_spending_trends(db: Session, user: User, months: int = 6, **_) ->
     return {
         "period": f"{start.isoformat()} to {latest_key}",
         "complete_months_analyzed": months,
+        "note": "Refunds are taken off and split purchases count in each of their categories.",
         "category_trends": trends[:15],
         "unusually_large_charges": outliers[:10],
     }
@@ -1066,6 +1327,13 @@ def _t_get_alert_settings(db: Session, user: User, **_) -> dict:
     }
 
 
+from routers.assistant.readers import (  # noqa: E402
+    _t_get_bank_status,
+    _t_get_paycheck_plan,
+    _t_list_categories,
+    _t_year_summary,
+)
+
 READ_TOOLS = {
     "get_overview": _t_get_overview,
     "list_accounts": _t_list_accounts,
@@ -1088,6 +1356,10 @@ READ_TOOLS = {
     "list_rules": _t_list_rules,
     "get_alert_settings": _t_get_alert_settings,
     "list_collections": _t_list_collections,
+    "list_categories": _t_list_categories,
+    "get_paycheck_plan": _t_get_paycheck_plan,
+    "get_bank_status": _t_get_bank_status,
+    "year_summary": _t_year_summary,
 }
 
 # Every tool that changes stored state, including memory. None of these run

@@ -60,7 +60,7 @@ def _visual_block_for_tool(name: str, tool_input: dict, result, *, as_of: Option
             {
                 "label": str(row.get("category") or "Uncategorized"),
                 "value": float(row.get("total_spent") or 0),
-                "share": (float(row.get("total_spent") or 0) / total) if total else 0,
+                "share": max(0.0, float(row.get("total_spent") or 0) / total) if total else 0,
             }
             for row in result[:8]
         ]
@@ -75,6 +75,7 @@ def _visual_block_for_tool(name: str, tool_input: dict, result, *, as_of: Option
                 "value": float(row.get("amount") or 0),
             }
             for row in result[:10]
+            if row.get("id") is not None
         ]
         return {"type": "transaction_list", "title": "Transactions", "scope": scope, "source": source, "rows": rows}
 
