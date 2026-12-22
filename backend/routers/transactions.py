@@ -136,6 +136,7 @@ def list_transfer_suggestions(db: Session = Depends(get_db), current_user: User 
             from_account_id=s.from_account_id,
             to_account_id=s.to_account_id,
             descriptions=s.descriptions,
+            years=s.years,
         )
         for s in transfer_suggestions.suggest(db, current_user.id)
     ]

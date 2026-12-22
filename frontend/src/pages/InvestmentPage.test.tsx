@@ -74,6 +74,10 @@ beforeEach(() => {
   (getInvestmentAccount as Mock).mockResolvedValue({ data: waiting });
 });
 
+// Labels leave the year out only in the current one, so the clock is held still.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 30, 12) }); });
+afterEach(() => { vi.useRealTimers(); });
+
 describe('InvestmentPage', () => {
   it('adds the waiting bank withdrawal as a deposit', async () => {
     (addInvestmentDeposit as Mock).mockResolvedValue({ data: { ...invested, positions: [], invested: '0', cash: '1000.00', trades: [] } });

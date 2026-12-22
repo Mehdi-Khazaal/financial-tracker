@@ -25,7 +25,9 @@ Where the money counts:
 
 IRA kinds share one yearly contribution limit. A deposit counts for the year
 it was made, except that between January 1 and April 15 it may count for the
-year before; `Transfer.contribution_year` records that choice.
+year before; `Transfer.contribution_year` records that choice. What matters is
+the day the money was sent: a bank row can post up to a week later, so one sent
+by April 15 and posted after it still has the choice.
 """
 
 from __future__ import annotations
@@ -69,10 +71,14 @@ IRA_LIMITS = {
     2024: Decimal("7000"),
     2025: Decimal("7000"),
     2026: Decimal("7500"),
+    2027: Decimal("7500"),
 }
 # A year's contributions can be made until the tax filing deadline, which is
 # usually April 15 of the next year.
 DEADLINE_MONTH, DEADLINE_DAY = 4, 15
+# A bank can post a withdrawal this long after it was sent. Used only for bank
+# rows that do not say when they were authorized.
+POSTING_GRACE_DAYS = 7
 
 # "Cash not invested yet": announced once cash of at least this much has sat
 # for this many days. Small leftovers from buying whole dollars are not news.
@@ -117,23 +123,45 @@ def deadline_for(year: int) -> date:
     return date(year + 1, DEADLINE_MONTH, DEADLINE_DAY)
 
 
-def years_for_deposit(made_on: date) -> list[int]:
-    """The tax years a deposit made on `made_on` may count for, newest first."""
-    if made_on <= date(made_on.year, DEADLINE_MONTH, DEADLINE_DAY):
-        return [made_on.year, made_on.year - 1]
-    return [made_on.year]
+def years_for_deposit(
+    made_on: date, *, from_bank: bool = False, authorized_on: Optional[date] = None,
+) -> list[int]:
+    """The tax years a deposit dated `made_on` may count for, newest first.
+
+    A bank row is dated the day it posted. The deadline is judged on the day it
+    was authorized when the bank says, and otherwise with a week's grace. A
+    deposit typed by hand is dated the day it was made, so it gets no grace.
+    """
+    deadline = date(made_on.year, DEADLINE_MONTH, DEADLINE_DAY)
+    if from_bank and authorized_on is not None:
+        in_time = authorized_on <= deadline
+    elif from_bank:
+        in_time = made_on <= deadline + timedelta(days=POSTING_GRACE_DAYS)
+    else:
+        in_time = made_on <= deadline
+    return [made_on.year, made_on.year - 1] if in_time else [made_on.year]
+
+
+def years_for_row(row: Transaction) -> list[int]:
+    """The tax years a bank withdrawal may count for."""
+    return years_for_deposit(row.transaction_date, from_bank=True, authorized_on=row.authorized_date)
 
 
 def open_years(today: date) -> list[int]:
-    """Tax years still taking contributions today, oldest first."""
-    return sorted(years_for_deposit(today))
+    """Tax years a deposit could still be recorded for today, oldest first.
+
+    The year before stays through the posting grace, so a deposit sent on the
+    last day and posted after it lands on a meter that is still on screen.
+    """
+    return sorted(years_for_deposit(today, from_bank=True))
 
 
-def check_year(made_on: date, year: Optional[int]) -> int:
+def check_year(made_on: date, year: Optional[int], allowed: Optional[list[int]] = None) -> int:
     """The tax year a deposit counts for: `year` if it is allowed, else an error."""
     if year is None:
         return made_on.year
-    allowed = years_for_deposit(made_on)
+    if allowed is None:
+        allowed = years_for_deposit(made_on)
     if year not in allowed:
         choices = " or ".join(str(y) for y in sorted(allowed))
         raise InvestmentError(f"A deposit made on {made_on:%b %d, %Y} can only count for {choices}.")
@@ -412,7 +440,7 @@ def limit_years(db: Session, user: User, account: Account, today: date) -> list[
             limit_estimated=estimated,
             contributed=contributed,
             deadline=deadline,
-            days_left=(deadline - today).days,
+            days_left=max(0, (deadline - today).days),
             pace=pace_until(max(ZERO, limit - contributed), deadline, today, last_payday, gap),
         ))
     return meters
@@ -482,7 +510,7 @@ def deposits_to_add(db: Session, user: User, account: Account, today: date) -> l
             account_id=row.account_id,
             account_name=banks[row.account_id].name,
             description=row.description or "",
-            years=years_for_deposit(row.transaction_date),
+            years=years_for_row(row),
         ))
     return found
 
@@ -513,6 +541,18 @@ def summarize(db: Session, user: User, account: Account, *, today: Optional[date
         ZERO,
     )
 
+    # The bank rows behind deposits, for the date the money was sent.
+    source_ids = [t.source_transaction_id for t in transfers_in if t.source_transaction_id is not None]
+    source_rows = {
+        row.id: row for row in db.query(Transaction).filter(
+            Transaction.user_id == user.id, Transaction.id.in_(source_ids),
+        ).all()
+    } if source_ids else {}
+
+    def years_of(transfer: Transfer) -> list[int]:
+        row = source_rows.get(transfer.source_transaction_id)
+        return years_for_row(row) if row is not None else years_for_deposit(transfer.transfer_date)
+
     put_in = _money(account.balance)
     moved = sum((_money(t.amount) for t in transfers_in), ZERO) - sum((_money(t.amount) for t in transfers_out), ZERO)
     # Whatever the balance holds beyond recorded movements: the amount typed in
@@ -527,7 +567,7 @@ def summarize(db: Session, user: User, account: Account, *, today: Optional[date
         Movement(
             transfer_id=t.id, on=t.transfer_date, amount=_money(t.amount),
             other_account_id=t.from_account_id, other_account_name=names.get(t.from_account_id, "Another account"),
-            year=contribution_year(t), years=years_for_deposit(t.transfer_date),
+            year=contribution_year(t), years=years_of(t),
             from_bank_row=t.source_transaction_id is not None, note=t.note,
         )
         for t in transfers_in
@@ -591,7 +631,7 @@ def add_bank_deposit(
         raise InvestmentError("A split transaction cannot be added as a deposit. Remove the split first.")
     if db.query(Transfer.id).filter(Transfer.source_transaction_id == row.id).first() is not None:
         raise InvestmentError("This withdrawal has already been added to an account.")
-    chosen = check_year(row.transaction_date, year)
+    chosen = check_year(row.transaction_date, year, years_for_row(row))
 
     amount = -_money(row.amount)
     transfer = Transfer(
@@ -625,7 +665,13 @@ def set_contribution_year(db: Session, user: User, account: Account, transfer_id
     )
     if transfer is None:
         raise LookupError("Deposit not found")
-    chosen = check_year(transfer.transfer_date, year)
+    row = (
+        db.query(Transaction)
+        .filter(Transaction.id == transfer.source_transaction_id, Transaction.user_id == user.id)
+        .first()
+        if transfer.source_transaction_id is not None else None
+    )
+    chosen = check_year(transfer.transfer_date, year, years_for_row(row) if row is not None else None)
     transfer.contribution_year = chosen if chosen != transfer.transfer_date.year else None
     db.commit()
     db.refresh(transfer)

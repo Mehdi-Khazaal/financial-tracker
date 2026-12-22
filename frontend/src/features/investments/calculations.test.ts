@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import type { InvestmentLimitYear, InvestmentSummary } from '../../types';
 import {
   depositsToAddLabel, idleCashLabel, kindLabel, meterAmounts, meterDetail, meterPercent, negativeCashNote,
@@ -18,6 +19,10 @@ const meter = (over: Partial<InvestmentLimitYear> = {}): InvestmentLimitYear => 
   deadline: '2027-04-15', days_left: 136, pace: { per: 'month', amount: '1300.00', count: 5 },
   ...over,
 });
+
+// Labels leave the year out only in the current one, so the clock is held still.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 30, 12) }); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('positions', () => {
   it('lists each fund and the cash left over', () => {
@@ -40,23 +45,33 @@ describe('positions', () => {
   });
 });
 
+const TODAY = '2026-11-30';
+
 describe('the yearly limit', () => {
   it('measures what was put in against the limit', () => {
     expect(meterPercent(meter())).toBeCloseTo(13.33, 1);
     expect(meterAmounts(meter())).toBe('$1,000.00 of $7,500');
-    expect(meterDetail(meter())).toBe('136 days left · about $1,300 a month to max it');
+    expect(meterDetail(meter(), TODAY)).toBe('136 days left · about $1,300 a month to max it');
   });
 
   it('paces per paycheck when the paycheck plan knows the paydays', () => {
-    expect(meterDetail(meter({ pace: { per: 'paycheck', amount: '722.22', count: 9 } })))
+    expect(meterDetail(meter({ pace: { per: 'paycheck', amount: '722.22', count: 9 } }), TODAY))
       .toBe('136 days left · about $722 a paycheck to max it');
   });
 
   it('says when the year is maxed out, and warns when it is over', () => {
-    expect(meterDetail(meter({ contributed: '7500', remaining: '0', pace: null }))).toBe('2026 is maxed out.');
+    expect(meterDetail(meter({ contributed: '7500', remaining: '0', pace: null }), TODAY)).toBe('2026 is maxed out.');
     const over = meter({ contributed: '8000', remaining: '0', over: '500', pace: null });
     expect(meterPercent(over)).toBe(100);
-    expect(meterDetail(over)).toMatch(/^\$500\.00 over the limit\. .*taxed 6% a year.*before Apr 15/);
+    expect(meterDetail(over, TODAY)).toMatch(/^\$500\.00 over the limit\. .*taxed 6% a year.*before Apr 15, 2027\.$/);
+  });
+
+  it('names the year of the deadline, and stops counting once it passes', () => {
+    const plain = meter({ pace: null });
+    expect(meterDetail(plain, TODAY)).toBe('136 days left · until Apr 15, 2027');
+    expect(meterDetail(meter({ pace: null, days_left: 0 }), '2027-04-15')).toBe('Last day · until Apr 15, 2027');
+    expect(meterDetail(meter({ pace: null, days_left: 0 }), '2027-04-16'))
+      .toBe('Closed Apr 15, 2027 · a deposit sent by then can still be added');
   });
 
   it('marks a limit that is only an estimate', () => {
@@ -70,6 +85,11 @@ describe('tax years', () => {
     expect(yearsForDeposit('2027-04-15')).toEqual([2027, 2026]);
     expect(yearsForDeposit('2027-04-16')).toEqual([2027]);
     expect(yearsForDeposit('2026-11-24')).toEqual([2026]);
+    // Sent in time but posted days later: the bank's own date decides, or a week's grace.
+    expect(yearsForDeposit('2027-04-20', { fromBank: true, authorizedDate: '2027-04-15' })).toEqual([2027, 2026]);
+    expect(yearsForDeposit('2027-04-20', { fromBank: true, authorizedDate: '2027-04-16' })).toEqual([2027]);
+    expect(yearsForDeposit('2027-04-22', { fromBank: true })).toEqual([2027, 2026]);
+    expect(yearsForDeposit('2027-04-23', { fromBank: true })).toEqual([2027]);
     expect(yearChoiceLabel([2026, 2027])).toBe('For 2027 or 2026');
   });
 });

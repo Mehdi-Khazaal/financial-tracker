@@ -66,6 +66,8 @@ class TransferSuggestion:
     from_account_id: Optional[int] = None
     to_account_id: Optional[int] = None
     descriptions: list[str] = field(default_factory=list)
+    # `investment-deposit` only: the tax years it may count for, newest first.
+    years: list[int] = field(default_factory=list)
 
 
 def _name(accounts: dict[int, Account], account_id: Optional[int]) -> str:
@@ -161,6 +163,7 @@ def suggest(db: Session, user_id: int) -> list[TransferSuggestion]:
                 amount=amount, on=row.transaction_date,
                 from_account_id=row.account_id, to_account_id=target.id,
                 descriptions=[row.description or ""],
+                years=investment_accounts.years_for_row(row),
             ))
         elif account is not None and account.type == "credit_card" and row.amount > 0:
             found.append(TransferSuggestion(

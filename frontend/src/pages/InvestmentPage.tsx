@@ -12,7 +12,7 @@ import { useToast } from '../context/ToastContext';
 import { linkToInvestmentsTab } from '../lib/deepLinks';
 import { MINUS, dayLabel, dollars, percent } from '../features/analytics/format';
 import {
-  ESTIMATE_NOTE, PUT_IN_NOTE, idleCashLabel, meterAmounts, meterDetail, meterPercent, negativeCashNote, num,
+  ESTIMATE_NOTE, PUT_IN_NOTE, idleCashLabel, meterAmounts, meterClosed, meterDetail, meterPercent, negativeCashNote, num,
   yearChoiceLabel,
 } from '../features/investments/calculations';
 import TradeSheet from '../features/investments/components/TradeSheet';
@@ -350,7 +350,7 @@ const InvestmentPage: React.FC = () => {
                     />
                     <p className="text-xs mt-1.5 tabular-nums" style={{ color: num(meter.over) > 0 ? 'var(--neg)' : 'var(--dim)' }}>
                       {meterDetail(meter)}
-                      {num(meter.remaining) > 0 && ` · ${dollars(num(meter.remaining))} of room left`}
+                      {num(meter.remaining) > 0 && !meterClosed(meter) && ` · ${dollars(num(meter.remaining))} of room left`}
                     </p>
                   </div>
                 ))}

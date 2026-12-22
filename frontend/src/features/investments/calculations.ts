@@ -8,7 +8,8 @@
  */
 
 import type { Account, InvestmentKind, InvestmentLimitYear, InvestmentSummary } from '../../types';
-import { dayLabel, dollars, plural } from '../analytics/format';
+import { localDateStr } from '../../utils/date';
+import { dayLabel, dollars, fullDayLabel, plural } from '../analytics/format';
 
 export const KIND_LABELS: Record<InvestmentKind, string> = {
   roth_ira: 'Roth IRA',
@@ -45,17 +46,28 @@ export const meterAmounts = (meter: InvestmentLimitYear): string =>
   `${dollars(num(meter.contributed))} of ${dollars(num(meter.limit), 0)}${meter.limit_estimated ? '*' : ''}`;
 
 /**
- * The line under a meter: time left and the pace that would use the room, or
- * what went wrong.
+ * Past the deadline: the meter stays a week longer only so a deposit already
+ * sent, which the bank posts late, can still be added to it.
  */
-export function meterDetail(meter: InvestmentLimitYear): string {
+export const meterClosed = (meter: InvestmentLimitYear, today = localDateStr()): boolean =>
+  meter.deadline.slice(0, 10) < today;
+
+/**
+ * The line under a meter: time left and the pace that would use the room, or
+ * what went wrong. The deadline always carries its year, because it falls in
+ * the year after the one on the meter.
+ */
+export function meterDetail(meter: InvestmentLimitYear, today = localDateStr()): string {
   const over = num(meter.over);
+  const closed = meterClosed(meter, today);
+  const deadline = fullDayLabel(meter.deadline);
   if (over > 0) {
-    return `${dollars(over)} over the limit. An excess contribution is taxed 6% a year until it is removed, so ask your provider to take it out before ${dayLabel(meter.deadline)}.`;
+    return `${dollars(over)} over the limit. An excess contribution is taxed 6% a year until it is removed, so ask your provider to take it out${closed ? '' : ` before ${deadline}`}.`;
   }
   if (num(meter.remaining) <= 0) return `${meter.year} is maxed out.`;
-  const days = meter.days_left === 1 ? '1 day left' : `${meter.days_left} days left`;
-  if (!meter.pace) return `${days} · until ${dayLabel(meter.deadline)}`;
+  if (closed) return `Closed ${deadline} · a deposit sent by then can still be added`;
+  const days = meter.days_left <= 0 ? 'Last day' : meter.days_left === 1 ? '1 day left' : `${meter.days_left} days left`;
+  if (!meter.pace) return `${days} · until ${deadline}`;
   const per = meter.pace.per === 'paycheck' ? 'a paycheck' : 'a month';
   return `${days} · about ${dollars(num(meter.pace.amount), 0)} ${per} to max it`;
 }
@@ -90,14 +102,21 @@ export const negativeCashNote = (summary: InvestmentSummary): string | null =>
     : null;
 
 /**
- * The tax years a deposit made on `isoDate` may count for, newest first: the
- * year it was made, plus the year before until April 15. Mirrors
- * `years_for_deposit` on the server, which has the final say.
+ * The tax years a deposit dated `isoDate` may count for, newest first: that
+ * year, plus the year before when it was sent by April 15. A bank row is dated
+ * the day it posted, so it is judged by the day it was authorized, or with a
+ * week's grace when the bank does not say. Mirrors `years_for_deposit` on the
+ * server, which has the final say.
  */
-export function yearsForDeposit(isoDate: string): number[] {
+export function yearsForDeposit(
+  isoDate: string,
+  options: { fromBank?: boolean; authorizedDate?: string | null } = {},
+): number[] {
   const year = Number(isoDate.slice(0, 4));
-  const monthDay = isoDate.slice(5, 10);
-  return monthDay <= '04-15' ? [year, year - 1] : [year];
+  const inTime = options.fromBank && options.authorizedDate
+    ? options.authorizedDate.slice(0, 10) <= `${year}-04-15`
+    : isoDate.slice(5, 10) <= (options.fromBank ? '04-22' : '04-15');
+  return inTime ? [year, year - 1] : [year];
 }
 
 /** "For 2026" / "For 2026 or 2025" — the years a deposit on this date may count for. */

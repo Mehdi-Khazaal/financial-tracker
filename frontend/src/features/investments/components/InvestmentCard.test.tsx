@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
@@ -18,6 +19,10 @@ const roth: InvestmentSummary = {
 
 const renderCard = (accounts: InvestmentSummary[]) =>
   render(<MemoryRouter><InvestmentCard accounts={accounts} /></MemoryRouter>);
+
+// Labels leave the year out only in the current one, so the clock is held still.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 30, 12) }); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('InvestmentCard', () => {
   it('shows what was put in, the positions and the 2026 limit', () => {

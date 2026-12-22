@@ -299,8 +299,54 @@ def test_early_in_the_year_a_deposit_can_count_for_the_year_before(db_session, u
     assert set(by_year) == {2026, 2027}
     assert by_year[2026].contributed == Decimal("500.00")
     assert by_year[2027].contributed == Decimal("0")
-    # 2027's limit is not in the table yet, so it is shown as an estimate.
-    assert by_year[2027].limit_estimated is True
+    assert (by_year[2027].limit, by_year[2027].limit_estimated) == (Decimal("7500"), False)
+
+
+def test_a_year_without_a_published_limit_uses_the_last_one_as_an_estimate():
+    assert service.ira_limit(2028) == (Decimal("7500"), True)
+
+
+@pytest.mark.parametrize("posted, authorized, years", [
+    (date(2027, 4, 15), None, [2027, 2026]),
+    (date(2027, 4, 22), None, [2027, 2026]),  # up to a week to post
+    (date(2027, 4, 23), None, [2027]),
+    (date(2027, 4, 17), date(2027, 4, 14), [2027, 2026]),
+    (date(2027, 4, 26), date(2027, 4, 15), [2027, 2026]),  # the bank says when it was sent
+    (date(2027, 4, 17), date(2027, 4, 16), [2027]),  # and that it was too late
+    (date(2027, 1, 2), date(2026, 12, 31), [2027, 2026]),
+])
+def test_a_bank_deposit_is_judged_by_the_day_it_was_sent(posted, authorized, years):
+    assert service.years_for_deposit(posted, from_bank=True, authorized_on=authorized) == years
+
+
+def test_a_deposit_sent_by_april_15_and_posted_after_counts_for_the_year_before(db_session, user, reserve, roth):
+    row = _withdrawal(db_session, user, reserve, "500", on=date(2027, 4, 19))
+    [candidate] = service.deposits_to_add(db_session, user, roth, date(2027, 4, 20))
+    assert candidate.years == [2027, 2026]
+
+    transfer = service.add_bank_deposit(db_session, user, roth, row.id, 2026)
+    assert transfer.contribution_year == 2026
+    summary = service.summarize(db_session, user, roth, today=date(2027, 4, 20))
+    assert summary.movements[0].years == [2027, 2026]
+    [prior, _] = summary.limit_years  # still there to receive it
+    assert (prior.year, prior.contributed, prior.days_left, prior.pace) == (2026, Decimal("500.00"), 0, None)
+
+    # It can be changed both ways afterwards.
+    assert service.set_contribution_year(db_session, user, roth, transfer.id, 2027).contribution_year is None
+    assert service.set_contribution_year(db_session, user, roth, transfer.id, 2026).contribution_year == 2026
+
+    late = _withdrawal(db_session, user, reserve, "500", on=date(2027, 4, 19), authorized_date=date(2027, 4, 18))
+    with pytest.raises(service.InvestmentError):
+        service.add_bank_deposit(db_session, user, roth, late.id, 2026)
+    assert service.open_years(date(2027, 4, 23)) == [2027]
+
+
+def test_a_transfer_typed_after_the_deadline_gets_no_grace(client, auth_headers, account, roth):
+    res = client.post("/transfers/", headers=auth_headers, json={
+        "from_account_id": account.id, "to_account_id": roth.id, "amount": "100",
+        "transfer_date": "2027-04-16", "contribution_year": 2026,
+    })
+    assert res.status_code == 400
 
 
 def test_the_tax_year_of_a_deposit_can_be_changed_within_the_rules(client, db_session, user, auth_headers, reserve, roth):

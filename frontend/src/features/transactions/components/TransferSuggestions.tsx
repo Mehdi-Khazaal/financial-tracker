@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { Account, TransferSuggestion } from '../../../types';
 import { addInvestmentDeposit, getTransferSuggestions, markTransfers, cleanDescription } from '../../../utils/api';
+import { shortDay } from '../../../utils/date';
 import { yearsForDeposit } from '../../investments/calculations';
 import { useToast } from '../../../context/ToastContext';
 import { dollars } from '../../analytics/format';
@@ -34,8 +35,6 @@ interface Props {
 const accountName = (accounts: Account[], id: number | null | undefined) =>
   accounts.find(a => a.id === id)?.name ?? null;
 
-const shortDate = (value: string) =>
-  new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export function describeMove(s: TransferSuggestion, accounts: Account[]): string {
   const from = accountName(accounts, s.from_account_id);
@@ -139,13 +138,13 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
                   <span className="font-mono tabular-nums ml-2" style={{ color: 'var(--fg)' }}>{dollars(Number(s.amount))}</span>
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--dim)' }}>
-                  {shortDate(s.date)} · {s.detail}
+                  {shortDay(s.date)} · {s.detail}
                 </p>
               </div>
               {s.reason === 'investment-deposit' && s.to_account_id != null ? (
                 <div className="flex gap-2 shrink-0">
                   {(() => {
-                    const years = yearsForDeposit(s.date);
+                    const years = s.years?.length ? s.years : yearsForDeposit(s.date, { fromBank: true });
                     const target = accountName(accounts, s.to_account_id) ?? 'account';
                     if (years.length === 1) {
                       return (
