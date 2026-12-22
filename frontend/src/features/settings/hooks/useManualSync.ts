@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { plaidRebuildHistory, plaidSyncAll, plaidSyncStatus } from '../../../utils/api';
+import { invalidateReads } from '../../../utils/readCache';
 import type { PlaidSyncStatusRow } from '../types';
 import {
   evaluateSync,
@@ -106,6 +107,9 @@ export function useManualSync(
     setPhase(phaseFor(outcome));
     setMessage(summarise(outcome, kind));
     setPerItem(perItemSummary(outcome));
+    // The POST invalidated before the background job ran. Invalidate again at
+    // the observed finish so mounted money screens fetch the settled state.
+    invalidateReads();
     onSettledRef.current?.();
   }, [kind]);
 
