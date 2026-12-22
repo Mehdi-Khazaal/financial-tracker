@@ -3,6 +3,8 @@ import BottomSheet from '../../../components/BottomSheet';
 import type { RecurringBill, RecurringGroupKey, RecurringPeriod } from '../../../types';
 import { GroupIcon } from './GroupIcon';
 import { PERIOD_LABEL, num } from '../calculations';
+import { isMonthBased, isShortMonthEnd } from '../schedule';
+import MonthEndToggle from './MonthEndToggle';
 import { shouldAutoFocus } from '../../../utils/device';
 
 type GroupOption = { key: RecurringGroupKey; label: string };
@@ -56,6 +58,8 @@ export interface BillEdits {
   amount: number;
   period: RecurringPeriod;
   next_date: string;
+  /** Sent only when the person says which day a short month's last day means. */
+  anchor_day?: number;
   is_variable: boolean;
 }
 
@@ -70,6 +74,8 @@ export const EditBillSheet: React.FC<{
   const [period, setPeriod] = useState<RecurringPeriod>('monthly');
   const [nextDate, setNextDate] = useState('');
   const [isVariable, setIsVariable] = useState(false);
+  // Null until it is touched: an untouched bill keeps the day it has.
+  const [monthEnd, setMonthEnd] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -79,6 +85,7 @@ export const EditBillSheet: React.FC<{
     setPeriod(bill.period);
     setNextDate(bill.next_date.slice(0, 10));
     setIsVariable(bill.is_variable);
+    setMonthEnd(null);
   }, [bill]);
 
   if (!bill) return null;
@@ -95,6 +102,9 @@ export const EditBillSheet: React.FC<{
         amount: isIncome ? value : -value,
         period,
         next_date: nextDate,
+        ...(monthEnd != null && isMonthBased(period) && isShortMonthEnd(nextDate)
+          ? { anchor_day: monthEnd ? 31 : Number(nextDate.slice(8, 10)) }
+          : {}),
         is_variable: isVariable,
       });
     } finally {
@@ -141,6 +151,8 @@ export const EditBillSheet: React.FC<{
         <div>
           <label className="label mb-2 block" htmlFor="edit-bill-date">Next due</label>
           <input id="edit-bill-date" className="input-dark" type="date" value={nextDate} onChange={e => setNextDate(e.target.value)} required />
+          <MonthEndToggle date={nextDate} period={period} checked={monthEnd ?? bill.anchor_day === 31}
+            anchorDay={monthEnd == null ? bill.anchor_day : null} onChange={setMonthEnd} />
         </div>
         <button type="submit" disabled={saving} className="btn-gradient w-full py-3 text-sm disabled:opacity-50">
           {saving ? 'Saving…' : 'Save changes'}

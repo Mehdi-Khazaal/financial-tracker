@@ -3,6 +3,9 @@ import BottomSheet from '../BottomSheet';
 import { createRecurring, getAccounts, getCategories } from '../../utils/api';
 import { Account, Category, RecurringPeriod } from '../../types';
 import { useToast } from '../../context/ToastContext';
+import MonthEndToggle from '../../features/recurring/components/MonthEndToggle';
+import { isMonthBased, isShortMonthEnd } from '../../features/recurring/schedule';
+import { useDateField } from '../../hooks/useToday';
 import { localDateStr } from '../../utils/date';
 import { dollars } from '../../features/analytics/format';
 
@@ -30,8 +33,9 @@ const AddRecurringModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   const [categoryId, setCategoryId] = useState('');
   const [description, setDescription] = useState('');
   const [period, setPeriod] = useState<RecurringPeriod>('monthly');
-  const [nextDate, setNextDate] = useState(localDateStr());
+  const [nextDate, setNextDate] = useDateField();
   const [isVariable, setIsVariable] = useState(false);
+  const [monthEnd, setMonthEnd] = useState(false);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -63,10 +67,11 @@ const AddRecurringModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
         description: description || null,
         period,
         next_date: nextDate,
+        ...(monthEnd && isMonthBased(period) && isShortMonthEnd(nextDate) ? { anchor_day: 31 } : {}),
         is_variable: isVariable,
       });
       onSuccess(); onClose();
-      setAmount(''); setDescription(''); setIsVariable(false);
+      setAmount(''); setDescription(''); setIsVariable(false); setMonthEnd(false);
       setNextDate(localDateStr());
     } catch { toast.error('Failed to create recurring transaction'); }
     finally { setLoading(false); }
@@ -189,6 +194,7 @@ const AddRecurringModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
           <p className="label mb-2">First / Next Date</p>
           <input type="date" value={nextDate} onChange={e => setNextDate(e.target.value)}
             className="input-dark" required />
+          <MonthEndToggle date={nextDate} period={period} checked={monthEnd} onChange={setMonthEnd} />
         </div>
 
         <button type="submit" disabled={loading || !amount || !accountId}

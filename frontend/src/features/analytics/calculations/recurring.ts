@@ -21,6 +21,7 @@ import type {
   UpcomingBill,
 } from '../types';
 import { dateKey, daysBetween } from '../period';
+import { addDays, dueDates } from '../../recurring/schedule';
 import { classifyTransaction, merchantKeyOf, normalizeMerchantName } from './transactions';
 
 /** How many times a period fires per month, for normalising to a monthly cost. */
@@ -49,18 +50,6 @@ export const monthlyRecurringExpense = (recurring: RecurringTransaction[]): numb
   activeRecurringExpenses(recurring)
     .reduce((sum, r) => sum + monthlyEquivalent(Number(r.amount), r.period), 0);
 
-/** Advance a recurring date by one cycle, matching the backend's `_next_date`. */
-function nextOccurrence(iso: string, period: RecurringTransaction['period']): string {
-  const d = new Date(`${iso}T00:00:00`);
-  if (period === 'weekly') d.setDate(d.getDate() + 7);
-  else if (period === 'biweekly') d.setDate(d.getDate() + 14);
-  else if (period === 'monthly') d.setMonth(d.getMonth() + 1);
-  else if (period === 'quarterly') d.setMonth(d.getMonth() + 3);
-  else if (period === 'yearly') d.setFullYear(d.getFullYear() + 1);
-  else return iso;
-  return dateKey(d);
-}
-
 /**
  * Every charge expected between today and `horizonDays` out, including repeat
  * firings of short-period bills (a weekly bill appears four times in 30 days).
@@ -85,18 +74,15 @@ export function upcomingBills(
     if (Number(rec.amount) >= 0) return; // income schedules aren't bills
 
     const category = rec.category_id != null ? categoryById.get(rec.category_id) : undefined;
-    let cursor = rec.next_date.slice(0, 10);
-
     // An overdue bill is still owed — surface it rather than skipping ahead.
-    for (let i = 0; i < 12; i += 1) {
-      const daysUntil = daysBetween(todayKey, cursor);
-      if (daysUntil > horizon) break;
+    dueDates(rec.next_date, rec.period, rec.anchor_day, addDays(todayKey, horizon)).forEach(dueDate => {
+      const daysUntil = daysBetween(todayKey, dueDate);
       if (daysUntil >= -14) {
         bills.push({
           id: rec.id,
           name: rec.description || category?.name || 'Recurring charge',
           amount: Math.abs(Number(rec.amount)),
-          dueDate: cursor,
+          dueDate,
           daysUntil,
           period: rec.period,
           isVariable: rec.is_variable,
@@ -105,8 +91,7 @@ export function upcomingBills(
           accountName: accountName.get(rec.account_id) ?? null,
         });
       }
-      cursor = nextOccurrence(cursor, rec.period);
-    }
+    });
   });
 
   return bills.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
