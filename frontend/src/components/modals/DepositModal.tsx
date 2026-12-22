@@ -1,7 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import BottomSheet from '../BottomSheet';
 import AmountInput from '../AmountInput';
-import { createTransfer, getAccounts } from '../../utils/api';
+import { createTransfer } from '../../utils/api';
+import { SOURCES } from '../../utils/sources';
+import { useSources } from '../../hooks/useSources';
+import FormNeeds from './FormNeeds';
 import { Account } from '../../types';
 import { localDateStr } from '../../utils/date';
 import { useToast } from '../../context/ToastContext';
@@ -14,10 +17,18 @@ interface Props {
   onSuccess: () => void;
 }
 
+const NEEDS = { accounts: SOURCES.accounts };
+const NONE: Account[] = [];
+
 const DepositModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   const toast = useToast();
-  const [cashAccounts, setCashAccounts] = useState<Account[]>([]);
-  const [bankAccounts, setBankAccounts] = useState<Account[]>([]);
+  const live = useSources(NEEDS, isOpen);
+  const accounts = live.data.accounts ?? NONE;
+  const cashAccounts = useMemo(() => accounts.filter(a => a.type === 'cash'), [accounts]);
+  const bankAccounts = useMemo(
+    () => accounts.filter(a => a.type === 'checking' || a.type === 'savings' || a.type === 'investment'),
+    [accounts],
+  );
   const [fromId, setFromId] = useState('');
   const [toId, setToId] = useState('');
   const [amount, setAmount] = useState('');
@@ -25,18 +36,13 @@ const DepositModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
-      getAccounts().then(res => {
-        const all: Account[] = res.data;
-        const cash  = all.filter(a => a.type === 'cash');
-        const banks = all.filter(a => a.type === 'checking' || a.type === 'savings' || a.type === 'investment');
-        setCashAccounts(cash);
-        setBankAccounts(banks);
-        if (cash.length  > 0) setFromId(String(cash[0].id));
-        if (banks.length > 0) setToId(String(banks[0].id));
-      });
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    // Only fill what is empty or gone: the list may refresh while the form is open.
+    const keep = (list: Account[]) => (current: string) =>
+      (list.length === 0 || list.some(a => String(a.id) === current) ? current : String(list[0].id));
+    setFromId(keep(cashAccounts));
+    setToId(keep(bankAccounts));
+  }, [isOpen, cashAccounts, bankAccounts]);
 
   const fromAccount = cashAccounts.find(a => a.id === parseInt(fromId));
   const toAccount   = bankAccounts.find(a => a.id === parseInt(toId));
@@ -74,7 +80,7 @@ const DepositModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
       <div className="px-5 pb-6">
         <div className="h-0.5 w-12 rounded-full mb-5 mx-auto" style={{ backgroundColor: 'var(--pos)' }} />
 
-        {noCash || noBank ? (
+        {!live.data.accounts ? <FormNeeds live={live} /> : noCash || noBank ? (
           <div className="py-8 text-center space-y-2">
             <div className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto"
               style={{ backgroundColor: 'color-mix(in oklab, var(--pos) 10%, transparent)' }}>

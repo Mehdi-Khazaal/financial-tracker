@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import BottomSheet from '../BottomSheet';
 import AmountInput from '../AmountInput';
-import { createTransfer, getAccounts } from '../../utils/api';
+import { createTransfer } from '../../utils/api';
+import { SOURCES } from '../../utils/sources';
+import { useSources } from '../../hooks/useSources';
+import FormNeeds from './FormNeeds';
 import { yearsForDeposit } from '../../features/investments/calculations';
 import { Account } from '../../types';
 import { localDateStr } from '../../utils/date';
@@ -16,9 +19,13 @@ interface Props {
   preselectedToId?: number;
 }
 
+const NEEDS = { accounts: SOURCES.accounts };
+const NONE: Account[] = [];
+
 const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselectedFromId, preselectedToId }) => {
   const toast = useToast();
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const live = useSources(NEEDS, isOpen);
+  const accounts = live.data.accounts ?? NONE;
   const [fromId, setFromId] = useState('');
   const [toId, setToId] = useState('');
   const [amount, setAmount] = useState('');
@@ -28,15 +35,15 @@ const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselecte
 
   useEffect(() => {
     if (isOpen) {
-      getAccounts().then(res => {
-        setAccounts(res.data);
-        if (!preselectedFromId && res.data.length > 0) setFromId(String(res.data[0].id));
-        if (!preselectedToId && res.data.length > 1) setToId(String(res.data[1].id));
-      });
       if (preselectedFromId) setFromId(String(preselectedFromId));
       if (preselectedToId)   setToId(String(preselectedToId));
+      // Only fill what is empty or gone: the list may refresh while the form is open.
+      const keep = (current: string, fallback?: Account) =>
+        (accounts.some(a => String(a.id) === current) || !fallback ? current : String(fallback.id));
+      if (!preselectedFromId) setFromId(current => keep(current, accounts[0]));
+      if (!preselectedToId) setToId(current => keep(current, accounts[1]));
     }
-  }, [isOpen, preselectedFromId, preselectedToId]);
+  }, [isOpen, accounts, preselectedFromId, preselectedToId]);
 
   const fromAccount = accounts.find(a => a.id === parseInt(fromId));
   const toAccount   = accounts.find(a => a.id === parseInt(toId));
@@ -71,7 +78,7 @@ const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselecte
 
   return (
     <BottomSheet isOpen={isOpen} onClose={onClose} title={isPayCard ? 'Pay Credit Card' : 'Transfer Money'}>
-      <form onSubmit={handleSubmit} className="px-5 pb-6 space-y-4">
+      {!live.data.accounts ? <div className="px-5 pb-6"><FormNeeds live={live} /></div> : <form onSubmit={handleSubmit} className="px-5 pb-6 space-y-4">
         <AmountInput value={amount} onChange={setAmount} />
 
         {/* From */}
@@ -138,7 +145,7 @@ const TransferModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, preselecte
               account card was relabelled for the same reason. */}
           {loading ? 'Processing…' : isPayCard ? 'Record payment' : 'Transfer'}
         </button>
-      </form>
+      </form>}
     </BottomSheet>
   );
 };

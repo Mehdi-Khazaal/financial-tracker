@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import BottomSheet from '../BottomSheet';
-import { createRecurring, getAccounts, getCategories } from '../../utils/api';
-import { Account, Category, RecurringPeriod } from '../../types';
+import { createRecurring } from '../../utils/api';
+import { SOURCES } from '../../utils/sources';
+import { useSources } from '../../hooks/useSources';
+import FormNeeds from './FormNeeds';
+import { RecurringPeriod } from '../../types';
 import { useToast } from '../../context/ToastContext';
 import MonthEndToggle from '../../features/recurring/components/MonthEndToggle';
 import { isMonthBased, isShortMonthEnd } from '../../features/recurring/schedule';
@@ -23,10 +26,11 @@ const PERIODS: { value: RecurringPeriod; label: string }[] = [
   { value: 'yearly',    label: 'Yearly' },
 ];
 
+const NEEDS = { accounts: SOURCES.accounts, categories: SOURCES.categories };
+const NONE: never[] = [];
+
 const AddRecurringModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   const toast = useToast();
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
   const [type, setType] = useState<'income' | 'expense'>('expense');
   const [amount, setAmount] = useState('');
   const [accountId, setAccountId] = useState('');
@@ -38,15 +42,14 @@ const AddRecurringModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   const [monthEnd, setMonthEnd] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const live = useSources(NEEDS, isOpen);
+  const accounts = live.data.accounts ?? NONE;
+  const categories = live.data.categories ?? NONE;
+
   useEffect(() => {
-    if (isOpen) {
-      Promise.all([getAccounts(), getCategories()]).then(([aRes, cRes]) => {
-        setAccounts(aRes.data);
-        setCategories(cRes.data);
-        if (aRes.data.length > 0) setAccountId(String(aRes.data[0].id));
-      });
-    }
-  }, [isOpen]);
+    if (accounts.length === 0) return;
+    setAccountId(current => (accounts.some(a => String(a.id) === current) ? current : String(accounts[0].id)));
+  }, [accounts]);
 
   useEffect(() => {
     // Start on "None" rather than whichever category sorts first ("Education").
@@ -82,7 +85,9 @@ const AddRecurringModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
 
   return (
     <BottomSheet isOpen={isOpen} onClose={onClose} title="New Recurring">
-      <form onSubmit={handleSubmit} className="px-5 pb-6 space-y-4">
+      {!live.data.accounts || !live.data.categories ? <div className="px-5 pb-6"><FormNeeds live={live} /></div> : accounts.length === 0 ? (
+        <p className="text-sm text-center px-5 py-8" style={{ color: 'var(--muted)' }}>Add an account first before recording bills.</p>
+      ) : <form onSubmit={handleSubmit} className="px-5 pb-6 space-y-4">
         {/* Type toggle */}
         <div className="flex p-1 rounded-xl" style={{ backgroundColor: 'var(--bg)' }}>
           {(['expense', 'income'] as const).map(t => (
@@ -202,7 +207,7 @@ const AddRecurringModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
           style={{ backgroundColor: accentColor, color: 'var(--ink-on-fill)' }}>
           {loading ? 'Saving…' : `Create Recurring · ${dollars(parseFloat(amount || '0'))}`}
         </button>
-      </form>
+      </form>}
     </BottomSheet>
   );
 };

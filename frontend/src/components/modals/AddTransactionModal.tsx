@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, useMemo } from 'react';
 import BottomSheet from '../BottomSheet';
 import AmountInput from '../AmountInput';
-import { getAccounts, getCategories, createCategory, getCollections } from '../../utils/api';
-import { enqueue } from '../../utils/mutationQueue';
-import { Account, Category, Collection } from '../../types';
+import { createCategory } from '../../utils/api';
+import { discard, enqueue, type QueuedMutation } from '../../utils/mutationQueue';
+import { SOURCES } from '../../utils/sources';
+import { useSources } from '../../hooks/useSources';
+import FormNeeds from './FormNeeds';
 import CollectionPicker from '../../features/collections/components/CollectionPicker';
 import { CategoryChips, DirectionToggle } from '../../features/transactions/components/TransactionFormFields';
 import { useDateField } from '../../hooks/useToday';
@@ -20,7 +22,15 @@ interface Props {
   defaultType?: 'income' | 'expense';
   /** Collections to start ticked, e.g. when adding from a collection's page. */
   defaultCollectionIds?: number[];
+  /** An entry the server refused, to correct and send again. */
+  entry?: QueuedMutation;
 }
+
+const NEEDS = { accounts: SOURCES.accounts };
+/** Optional: the form works the same without them. */
+const EXTRAS = { categories: SOURCES.categories, collections: SOURCES.collections };
+/** How long a save may take before the form says it is still going. */
+const SLOW_SAVE_MS = 1200;
 
 const SWATCHES = ['#f59e0b', '#a855f7', '#ff9f43', '#38bdf8', '#fb7185', '#34d399', '#a3e635', '#e879f9'];
 
@@ -28,11 +38,16 @@ const SWATCHES = ['#f59e0b', '#a855f7', '#ff9f43', '#38bdf8', '#fb7185', '#34d39
  * Record a transaction by hand. Same fields and controls as editing one, with
  * the save button pinned under the form so it is always in reach.
  */
-const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defaultType = 'expense', defaultCollectionIds }) => {
+const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defaultType = 'expense', defaultCollectionIds, entry }) => {
   const toast = useToast();
   const formId = useId();
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
+  const needs = useSources(NEEDS, isOpen);
+  const extras = useSources(EXTRAS, isOpen);
+  // A Roth IRA or 401(k) takes deposits and trades on its own page, never
+  // income or spending, so it is not offered here.
+  const accounts = useMemo(() => needs.data.accounts?.filter(a => a.type !== 'capital'), [needs.data.accounts]);
+  const categories = extras.data.categories;
+  const collections = useMemo(() => extras.data.collections?.filter(c => !c.is_archived) ?? [], [extras.data.collections]);
   const [type, setType] = useState<'income' | 'expense'>(defaultType);
   const [amount, setAmount] = useState('');
   const [accountId, setAccountId] = useState('');
@@ -44,38 +59,38 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
   const [newCatName, setNewCatName] = useState('');
   const [newCatColor, setNewCatColor] = useState(SWATCHES[0]);
   const [addingCat, setAddingCat] = useState(false);
-  const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionIds, setCollectionIds] = useState<number[]>([]);
 
-  useEffect(() => { setType(defaultType); }, [defaultType, isOpen]);
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!entry) {
+      setType(defaultType);
+      setCollectionIds(defaultCollectionIds ?? []);
+      return;
+    }
+    const { amount: signed, account_id, category_id, description: note, transaction_date, collection_ids } = entry.payload;
+    setType(Number(signed) > 0 ? 'income' : 'expense');
+    setAmount(String(Math.abs(Number(signed))));
+    setAccountId(String(account_id));
+    setCategoryId(category_id ? String(category_id) : '');
+    setDescription(note ?? '');
+    setDate(transaction_date);
+    setCollectionIds(collection_ids ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, defaultType, entry]);
 
   useEffect(() => {
-    if (isOpen) {
-      Promise.all([getAccounts(), getCategories()]).then(([aRes, cRes]) => {
-        // A Roth IRA or 401(k) takes deposits and trades on its own page, never
-        // income or spending, so it is not offered here.
-        const list: Account[] = (aRes.data as Account[]).filter(a => a.type !== 'capital');
-        setAccounts(list);
-        setCategories(cRes.data);
-        // Keep the account used last time, if it still exists.
-        if (list.length > 0) {
-          setAccountId(current => (list.some(a => String(a.id) === current) ? current : String(list[0].id)));
-        }
-      });
-      // Optional: the form works the same without collections.
-      setCollectionIds(defaultCollectionIds ?? []);
-      getCollections()
-        .then(res => setCollections(Array.isArray(res.data) ? res.data.filter(c => !c.is_archived) : []))
-        .catch(() => setCollections([]));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+    // Keep the account used last time, if it still exists.
+    if (!accounts || accounts.length === 0) return;
+    setAccountId(current => (accounts.some(a => String(a.id) === current) ? current : String(accounts[0].id)));
+  }, [accounts]);
 
   useEffect(() => {
     // Start on "Uncategorized", and drop a pick that does not exist for the
     // new type. Preselecting the first category alphabetically filed every
     // expense the user forgot to categorize under "Education"; an
     // uncategorized one lands in the Review inbox instead, where it gets noticed.
+    if (!categories) return;
     const filtered = selectableCategories(categories, type);
     setCategoryId(current => (filtered.some(c => String(c.id) === current) ? current : ''));
   }, [type, categories]);
@@ -85,7 +100,7 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
     setAddingCat(true);
     try {
       const res = await createCategory({ name: newCatName.trim(), type, color: newCatColor });
-      setCategories(p => [...p, res.data]);
+      extras.update('categories', list => [...list, res.data]);
       setCategoryId(String(res.data.id));
       setNewCatName(''); setShowNewCat(false);
     } catch {
@@ -108,9 +123,8 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
       ...(collectionIds.length > 0 ? { collection_ids: collectionIds } : {}),
     };
 
-    // Optimistic snapshot rendered in the transaction list until the server
-    // confirms. Uses a negative id so it never collides with server ids;
-    // pages can filter it out by `id < 0` and add a "syncing" indicator.
+    // What the entry looks like until the server has it. The negative id never
+    // collides with a real one.
     const snapshot = {
       id: -Date.now(),
       user_id: 0,
@@ -119,6 +133,9 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
       _pending: true as const,
     };
 
+    // "Saved" is only said once the server has it. Until then: "Saving", or
+    // "Waiting to send" when there is no connection.
+    let settled = false;
     try {
       await enqueue({
         kind: 'transaction.create',
@@ -127,41 +144,48 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
         payload,
         snapshot,
         onSuccess: () => {
-          // Server confirmed — pull fresh data so the pending row is replaced
-          // by the real one (with the true id, category defaults, etc).
+          settled = true;
+          toast.success('Saved');
           onSuccess();
         },
-        onError: (message) => {
-          toast.error(`Save failed: ${message}`);
+        onError: message => {
+          settled = true;
+          toast.error(`Not saved: ${message} It is kept on your transactions page to correct.`);
         },
       });
-      // Close immediately; the pending row shows in the list via the queue.
-      toast.success(navigator.onLine ? 'Saved' : 'Queued — will sync when back online');
-      onClose();
-      setAmount(''); setDescription(''); setDate(localDateStr());
     } catch {
-      toast.error('Could not queue transaction');
+      toast.error('This entry could not be kept on this device, so it was not saved. Try again.');
+      setLoading(false);
+      return;
     }
-    finally { setLoading(false); }
+    if (entry) await discard(entry.id).catch(() => {});
+    if (navigator.onLine === false) toast.info('Waiting to send. It goes out when you are back online.');
+    else window.setTimeout(() => { if (!settled) toast.info('Saving. The server is slow, and your entry is safe on this device.'); }, SLOW_SAVE_MS);
+    setLoading(false);
+    onClose();
+    setAmount(''); setDescription(''); setDate(localDateStr());
   };
 
-  const filteredCats = selectableCategories(categories, type);
+  const filteredCats = selectableCategories(categories ?? [], type);
   const noun = type === 'expense' ? 'expense' : 'income';
   const valid = !!amount && parseFloat(amount) > 0 && !!accountId && !!date;
 
-  const footer = accounts.length > 0 ? (
+  const footer = accounts && accounts.length > 0 ? (
     <button type="submit" form={formId} disabled={loading || !valid} className="btn-gradient pressable flex-1">
-      {loading ? 'Saving…' : `Save ${noun}${valid ? ` · ${dollars(parseFloat(amount))}` : ''}`}
+      {loading ? 'Saving…' : `${entry ? 'Send' : 'Save'} ${noun}${valid ? ` · ${dollars(parseFloat(amount))}` : ''}`}
     </button>
   ) : undefined;
 
   return (
-    <BottomSheet isOpen={isOpen} onClose={onClose} title={type === 'expense' ? 'Add expense' : 'Add income'} footer={footer}>
+    <BottomSheet isOpen={isOpen} onClose={onClose} title={entry ? 'Correct entry' : type === 'expense' ? 'Add expense' : 'Add income'} footer={footer}>
       <div className="px-5 pb-6">
-        {accounts.length === 0 ? (
+        {!accounts ? <FormNeeds live={needs} /> : accounts.length === 0 ? (
           <p className="text-sm text-center py-8" style={{ color: 'var(--muted)' }}>Add an account first before recording transactions.</p>
         ) : (
           <form id={formId} onSubmit={handleSubmit} className="space-y-5">
+            {entry?.lastError && (
+              <p className="text-sm" style={{ color: 'var(--neg)' }} role="note">Not saved: {entry.lastError}</p>
+            )}
             <DirectionToggle value={type} onChange={setType} />
 
             <AmountInput id="transaction-amount" value={amount} onChange={setAmount} />
@@ -172,7 +196,9 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
                 className="input-dark" placeholder="What was this for?" autoComplete="off" />
             </div>
 
-            {showNewCat ? (
+            {extras.missing.includes('categories') ? (
+              <p className="text-sm" style={{ color: 'var(--muted)' }}>Categories could not be loaded. You can still save this and pick one later in Review.</p>
+            ) : showNewCat ? (
               <div>
                 <div className="flex items-center justify-between gap-3 mb-1.5">
                   <span className="form-label mb-0">New category</span>
