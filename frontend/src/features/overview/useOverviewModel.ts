@@ -15,6 +15,7 @@ import type {
   Category,
   Collection,
   MonthSnapshot,
+  PaycheckPlan,
   RecurringOverview,
   RecurringTransaction,
   SavingsGoal,
@@ -62,6 +63,10 @@ export interface OverviewSources {
   failedSources: string[];
   /** Trips, holidays, moves; empty when there are none or they failed to load. */
   collections?: Collection[];
+  /** Null until it loads. */
+  paycheckPlan?: PaycheckPlan | null;
+  /** The payday card is on screen, so the brief leaves that money out. */
+  paydayShown?: boolean;
 }
 
 export interface NetWorthTrend {
@@ -165,7 +170,7 @@ const monthLabelOf = (month: string): string => {
 };
 
 export function useOverviewModel(sources: OverviewSources, today: Date): OverviewModel {
-  const { accounts, transactions, categories, goals, recurring, recurringOverview = null, snapshots, assets, failedSources } = sources;
+  const { accounts, transactions, categories, goals, recurring, recurringOverview = null, snapshots, assets, failedSources, paycheckPlan, paydayShown } = sources;
   const valuations = sources.valuations ?? NO_VALUATIONS;
   const collections = sources.collections ?? EMPTY_COLLECTIONS;
 
@@ -339,6 +344,8 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       undeclaredRecurringCount,
       heroShowsActivityContext: activity.headline != null,
       collections,
+      offerPaycheckPlan: paycheckPlan?.configured === false,
+      paydayDeposits: paydayShown ? paycheckPlan?.latest?.deposits.map(d => Number(d.amount)) : undefined,
     });
 
     return {
@@ -372,5 +379,5 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       recurringCount: recurringOverview?.bill_count ?? 0,
       collections: dashboardCollections(collections, transactions, ctx, monthKey),
     };
-  }, [accounts, transactions, categories, goals, recurring, recurringOverview, snapshots, assets, valuations, failedSources, collections, ctx, today]);
+  }, [accounts, transactions, categories, goals, recurring, recurringOverview, snapshots, assets, valuations, failedSources, collections, paycheckPlan, paydayShown, ctx, today]);
 }

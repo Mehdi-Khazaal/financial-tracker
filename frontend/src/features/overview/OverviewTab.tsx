@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   Account,
@@ -8,6 +8,7 @@ import type {
   Collection,
   InvestmentSummary,
   MonthSnapshot,
+  PaycheckPlan,
   RecurringOverview,
   RecurringTransaction,
   SavingsGoal,
@@ -24,7 +25,7 @@ import ImportReviewCard from './components/ImportReviewCard';
 import AccountsGrid from './components/AccountsGrid';
 import GoalsList from './components/GoalsList';
 import BudgetsCard from './components/BudgetsCard';
-import CollectionsNowCard from './components/CollectionsNowCard';
+import { paydayCardView } from '../paycheck/calculations/payday';
 import { dateKey } from '../analytics/period';
 import { linkToBanking, linkToYear } from '../../lib/deepLinks';
 
@@ -34,6 +35,10 @@ const SetupChecklist = React.lazy(() => import('./components/SetupChecklist'));
 // Only someone with a Roth IRA or other capital account sees this card, so it
 // loads on its own rather than growing the Dashboard's first download.
 const InvestmentCard = React.lazy(() => import('../investments/components/InvestmentCard'));
+// The same reason: shown for a few days after a paycheck, on the first run,
+// and while a collection is running.
+const PaycheckPlanCard = React.lazy(() => import('../paycheck/components/PaycheckPlanCard'));
+const CollectionsNowCard = React.lazy(() => import('./components/CollectionsNowCard'));
 
 /**
  * Overview — "where am I right now, and what needs my attention?"
@@ -41,7 +46,7 @@ const InvestmentCard = React.lazy(() => import('../investments/components/Invest
  * Read top to bottom, the page is meant to answer seven questions in about
  * thirty seconds:
  *
- *   1. What should I care about today?   → Morning Brief
+ *   1. What should I care about today?   → payday card, Morning Brief
  *   2. How much am I worth?              → hero
  *   3. What can I actually spend?        → hero
  *   4. Am I on track this month?         → metric band (spending vs usual)
@@ -77,6 +82,9 @@ export interface OverviewTabProps {
   /** Roth IRA and other capital accounts: what was put in and the yearly limit. */
   investments?: InvestmentSummary[];
   onManageBudgets?: () => void;
+  /** Null until it loads, or when it could not be. */
+  paycheckPlan?: PaycheckPlan | null;
+  onPaycheckPlanChange?: (plan: PaycheckPlan) => void;
 }
 
 const NOTHING_PENDING: string[] = [];
@@ -92,11 +100,22 @@ const Block: React.FC<{ rows: number }> = ({ rows }) => (
   </div>
 );
 
+const noop = () => { /* A tick makes the goals dirty; they reload by themselves. */ };
+
 const OverviewTab: React.FC<OverviewTabProps> = props => {
   const { accounts, goals, failedSources, today } = props;
   const pending = props.pendingSources ?? NOTHING_PENDING;
   const waiting = (...needs: string[]) => needs.some(n => pending.includes(n));
   const noLedger = failedSources.includes('transactions');
+
+  // Ticking the last line leaves the card up until the page is left, so the
+  // row just tapped, and its Undo, do not vanish.
+  const plan = props.paycheckPlan ?? null;
+  const shownFor = useRef<string | null>(null);
+  let payday = paydayCardView(plan, today);
+  if (payday === 'split') shownFor.current = plan?.latest?.date ?? null;
+  else if (shownFor.current && shownFor.current === plan?.latest?.date
+    && !((plan.dismissed_payday ?? '') >= shownFor.current)) payday = 'split';
 
   const model = useOverviewModel(
     {
@@ -111,6 +130,8 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
       valuations: props.valuations,
       failedSources: props.failedSources,
       collections: props.collections,
+      paycheckPlan: plan,
+      paydayShown: payday === 'split',
     },
     today,
   );
@@ -183,7 +204,21 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
       {/* ── Then what needs you, and the reference lists ── */}
       <div className="grid lg:grid-cols-[3fr_2fr] gap-x-12 gap-y-9 pt-8 items-start">
         <div className="space-y-9 min-w-0">
-          {waiting('transactions', 'categories', 'savings goals', 'recurring', 'recurring overview') ? <Block rows={4} /> : <>
+          {waiting('transactions', 'categories', 'savings goals', 'recurring', 'recurring overview', 'paycheck plan') ? <Block rows={4} /> : <>
+          {payday && plan && props.onPaycheckPlanChange && (
+            // The placeholder is as tall as the card, so nothing below moves.
+            <React.Suspense fallback={<Skeleton h={payday === 'split' ? 175 + 61 * (plan.latest?.lines.length ?? 0) : 100} className="w-full" />}>
+              <PaycheckPlanCard
+                plan={plan}
+                goals={goals}
+                accounts={accounts}
+                today={today}
+                onPlanChange={props.onPaycheckPlanChange}
+                onGoalsChanged={noop}
+                dashboard={payday}
+              />
+            </React.Suspense>
+          )}
           <MorningBrief
             items={model.brief}
             dateLabel={today.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
@@ -203,7 +238,11 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
         </div>
 
         <div className="space-y-9 min-w-0">
-          <CollectionsNowCard items={model.collections} todayKey={dateKey(today)} />
+          {model.collections.length > 0 && (
+            <React.Suspense fallback={null}>
+              <CollectionsNowCard items={model.collections} todayKey={dateKey(today)} />
+            </React.Suspense>
+          )}
           {props.onManageBudgets && (waiting('budgets') ? <Block rows={2} /> : (
             <BudgetsCard
               summary={props.budgets ?? null}

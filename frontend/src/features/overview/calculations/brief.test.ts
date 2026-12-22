@@ -275,6 +275,19 @@ describe('what landed and what is coming', () => {
 
     expect(item?.text).toBe('$3,200.00 arrived on Tuesday');
     expect(item?.tone).toBe('positive');
+    expect(item?.action).toBeNull();
+  });
+
+  it('offers to plan the money while there is no paycheck plan', () => {
+    const recentMetrics = metrics({ largestIncome: tx('2026-08-11', 3200, 'ACME PAYROLL') });
+    expect(find('income-landed', { recentMetrics, offerPaycheckPlan: true })?.action)
+      .toEqual({ label: 'Plan it', to: '/portfolio?tab=savings' });
+  });
+
+  it('leaves out a paycheck the payday card is showing, and nothing else', () => {
+    const recentMetrics = metrics({ largestIncome: tx('2026-08-11', 3200, 'ACME PAYROLL') });
+    expect(find('income-landed', { recentMetrics, paydayDeposits: [3200] })).toBeUndefined();
+    expect(find('income-landed', { recentMetrics, paydayDeposits: [1100] })).toBeDefined();
   });
 
   it('reports a bill due within the week', () => {

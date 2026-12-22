@@ -38,7 +38,7 @@ it('gives the last figures back on the next open, with their time', async () => 
 
 it('keeps nothing beyond what the Overview reads', async () => {
   await save();
-  await read('paycheck-plan', [{ id: 1 }]);
+  await read('metal-prices', [{ id: 1 }]);
   await vi.advanceTimersByTimeAsync(2_000);
   expect(Object.keys(saved.get('overview').reads).sort()).toEqual(['accounts', 'transactions:all']);
   expect(JSON.stringify(saved.get('overview'))).not.toMatch(/token|password/i);

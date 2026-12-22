@@ -3,7 +3,7 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import type {
-  Account, Asset, Category, MonthSnapshot, RecurringTransaction, SavingsGoal, Transaction,
+  Account, Asset, Category, MonthSnapshot, PaycheckPlan, RecurringTransaction, SavingsGoal, Transaction,
 } from '../../types';
 import { TabProvider } from '../../context/TabContext';
 import OverviewTab from './OverviewTab';
@@ -69,6 +69,8 @@ const renderTab = (overrides: Partial<typeof baseProps> = {}) =>
       <OverviewTab {...baseProps} {...overrides} />
     </TabProvider>,
   );
+
+vi.mock('../../context/ToastContext', () => ({ useToast: () => ({ error: vi.fn(), success: vi.fn() }) }));
 
 // Labels leave the year out only in the current one, so the clock is held still.
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 2, 12) }); });
@@ -388,5 +390,54 @@ describe('OverviewTab — morning brief', () => {
 
     const brief = container.querySelector('section[aria-labelledby="morning-brief-heading"]');
     expect(brief?.querySelectorAll('li').length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('OverviewTab — payday', () => {
+  const line = { id: 1, goal_id: 2, goal_name: 'Trip', amount: '100.00', account_id: null, account_name: null, done: false, set_aside: false };
+  const plan = (done = false, over: Partial<PaycheckPlan> = {}): PaycheckPlan => ({
+    configured: true, notify: true, sources: [{ merchant_key: 'philips', name: 'PHILIPS' }], lines: [line], suggested_sources: [],
+    gap_days: 14, paydays_per_month: '2.17',
+    latest: {
+      date: '2026-07-31', amount: '1000.00', deposits: [{ name: 'PHILIPS', amount: '1000.00', account_id: 1 }], next_payday: '2026-08-14',
+      bills: [], bills_total: '0', lines: [{ ...line, done }], planned_total: '100', free: '900.00',
+    },
+    ...over,
+  });
+  const pay = [tx('2026-07-31', 1000, { category_id: 11, description: 'PHILIPS' })];
+  const page = (over: object) => (
+    <TabProvider><OverviewTab {...baseProps} transactions={pay} onPaycheckPlanChange={vi.fn()} {...over} /></TabProvider>
+  );
+  const heading = () => screen.queryByRole('heading', { name: /Payday Jul 31/ });
+
+  it('shows the card in place of the brief line about the same money', async () => {
+    render(page({ paycheckPlan: plan() }));
+    expect(await screen.findByRole('heading', { name: /Payday Jul 31/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mark Trip done' })).toBeInTheDocument();
+    expect(screen.queryByText(/arrived on Friday/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the row just ticked until the page is left', async () => {
+    const { rerender, unmount } = render(page({ paycheckPlan: plan() }));
+    await screen.findByRole('button', { name: 'Mark Trip done' });
+    rerender(page({ paycheckPlan: plan(true) }));
+    expect(screen.getByRole('button', { name: 'Undo Trip' })).toBeInTheDocument();
+    rerender(page({ paycheckPlan: plan(true, { dismissed_payday: '2026-07-31' }) }));
+    expect(heading()).not.toBeInTheDocument();
+    unmount();
+    render(page({ paycheckPlan: plan(true) }));
+    expect(heading()).not.toBeInTheDocument();
+  });
+
+  it('never holds back the hero while the plan is on its way', () => {
+    render(page({ pendingSources: ['paycheck plan'] }));
+    expect(document.querySelector('.value-display')).toHaveTextContent('$3,986.63');
+    expect(heading()).not.toBeInTheDocument();
+  });
+
+  it('without a plan shows no card, only a way to make one', () => {
+    render(page({ paycheckPlan: plan(false, { configured: false, latest: null }) }));
+    expect(heading()).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Plan it' })).toHaveAttribute('href', '/portfolio?tab=savings');
   });
 });

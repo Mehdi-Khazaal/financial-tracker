@@ -32,7 +32,7 @@ import { dateKey, daysBetween } from '../../analytics/period';
 import type { MonthActivity } from '../types';
 import { HIGH_UTILIZATION, cardUtilization, totalCardDebt } from './accounts';
 import {
-  linkToBanking, linkToCards, linkToCollection, linkToGoal, linkToRecurring, linkToReview,
+  linkToBanking, linkToCards, linkToCollection, linkToGoal, linkToRecurring, linkToReview, linkToSavings,
 } from '../../../lib/deepLinks';
 
 export type BriefTone = 'attention' | 'neutral' | 'positive';
@@ -154,6 +154,10 @@ export interface BriefInputs {
   lastCompleted: { month: string; net: number } | null;
   /** True when the hero is already showing the quiet-month explanation. */
   heroShowsActivityContext: boolean;
+  /** No paycheck plan yet: the line about income offers to make one. */
+  offerPaycheckPlan?: boolean;
+  /** Deposits the payday card is already showing. */
+  paydayDeposits?: number[];
   /** Trips, holidays, moves. Optional: most days there is nothing to say about them. */
   collections?: Collection[];
 }
@@ -280,7 +284,7 @@ export function briefCandidates(inputs: BriefInputs): BriefItem[] {
   }
 
   const largestIncome: Transaction | null = recentMetrics.largestIncome;
-  if (largestIncome) {
+  if (largestIncome && !inputs.paydayDeposits?.includes(Number(largestIncome.amount))) {
     const weekday = new Date(`${largestIncome.transaction_date.slice(0, 10)}T00:00:00`)
       .toLocaleDateString('en-US', { weekday: 'long' });
     items.push({
@@ -290,7 +294,7 @@ export function briefCandidates(inputs: BriefInputs): BriefItem[] {
       icon: 'inflow',
       text: `${dollars(Number(largestIncome.amount))} arrived on ${weekday}`,
       detail: merchantDisplayName(largestIncome.description),
-      action: null,
+      action: inputs.offerPaycheckPlan ? { label: 'Plan it', to: linkToSavings() } : null,
     });
   }
 

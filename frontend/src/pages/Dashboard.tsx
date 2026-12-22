@@ -52,6 +52,7 @@ const EXTRAS = {
   valuations: SOURCES.valuations,
   collections: SOURCES.collections,
   investmentAccounts: SOURCES.investmentAccounts,
+  paycheckPlan: SOURCES.paycheckPlan,
 };
 const NONE: never[] = [];
 
@@ -94,6 +95,9 @@ const Dashboard: React.FC = () => {
   const valuations = useMemo(() => indexValuations(extras.data.valuations), [extras.data.valuations]);
   const failedSources = live.missing;
   const pendingSources = useMemo(() => [...live.pending, ...extras.pending], [live.pending, extras.pending]);
+
+  // Analytics never reads the paycheck plan, so it does not wait for it.
+  const analyticsPending = pendingSources.some(source => source !== SOURCES.paycheckPlan.label);
 
   const loadAll = async () => { await Promise.all([live.reload(), extras.reload()]); };
 
@@ -198,6 +202,8 @@ const Dashboard: React.FC = () => {
               onManageBudgets={() => setShowBudgets(true)}
               collections={collections}
               investments={investments}
+              paycheckPlan={extras.data.paycheckPlan}
+              onPaycheckPlanChange={next => extras.update('paycheckPlan', () => next)}
             />
           )}
 
@@ -206,8 +212,8 @@ const Dashboard: React.FC = () => {
               bar must stay put while the chunk arrives. Falling back to the
               router's boundary would blank the whole dashboard and leave the
               user unable to switch back. */}
-          {tab === 'analytics' && pendingSources.length > 0 && <AnalyticsSkeleton />}
-          {tab === 'analytics' && pendingSources.length === 0 && (
+          {tab === 'analytics' && analyticsPending && <AnalyticsSkeleton />}
+          {tab === 'analytics' && !analyticsPending && (
             <React.Suspense
               fallback={(
                 <div role="status" aria-live="polite" className="py-16 text-center">

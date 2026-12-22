@@ -28,7 +28,7 @@ const SAVE_DELAY_MS = 1500;
 const REQUIRED = ['accounts', 'transactions:all'];
 const KEYS = [
   ...REQUIRED, 'categories', 'savings-goals', 'assets', 'valuations', 'net-worth:24', 'recurring',
-  'recurring-overview', 'budget-progress', 'collections', 'investments',
+  'recurring-overview', 'budget-progress', 'collections', 'investments', 'paycheck-plan',
 ];
 /** Figures for "this month": wrong once the month has changed. */
 const MONTHLY = ['budget-progress', 'recurring-overview'];
