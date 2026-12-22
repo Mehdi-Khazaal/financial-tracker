@@ -53,6 +53,7 @@ from routers import (
     recurring_transactions,
     savings_goals,
     stocks,
+    tax_folder,
     transactions,
     transfers,
 )
@@ -122,6 +123,7 @@ app.include_router(recurring_transactions.router)
 app.include_router(cron.router)
 app.include_router(plaid_router.router)
 app.include_router(stocks.router)
+app.include_router(tax_folder.router)
 app.include_router(assistant.router)
 app.include_router(loans.router)
 app.include_router(transfers.router)

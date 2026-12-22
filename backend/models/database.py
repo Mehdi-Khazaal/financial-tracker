@@ -1009,3 +1009,24 @@ class UserPreferences(Base):
     weekly_summary_sent_on = Column(Date, nullable=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class TaxFolderChoice(Base):
+    """One answer in a year's tax folder: keep this line, leave it out, or its paper arrived.
+
+    The folder is worked out from the ledger on the client; `key` names a line
+    in it (`g:tuition:penn state`, `i:interest:tx:41`, `d:w2:philips`). No row
+    means the app's own suggestion stands. A key may outlive the transaction
+    it names, which is harmless: nothing looks it up any more.
+    """
+
+    __tablename__ = "tax_folder_choices"
+    # The unique index also serves the only read, by user and year.
+    __table_args__ = (UniqueConstraint("user_id", "year", "key", name="uq_tax_folder_choice"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    year = Column(Integer, nullable=False)
+    key = Column(String(200), nullable=False)
+    value = Column(Boolean, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)

@@ -56,6 +56,7 @@ from models.database import (
     RecurringTransaction,
     SavingsGoal,
     SavingsGoalAllocation,
+    TaxFolderChoice,
     Transaction,
     TransactionSplit,
     Transfer,
@@ -109,6 +110,7 @@ EXPORTED_MODELS = {
         PaycheckLine,
         PaycheckCheckoff,
         AccountBalanceSnapshot,
+        TaxFolderChoice,
     )
 }
 
@@ -278,6 +280,7 @@ def build_export(db: Session, user: User) -> dict:
         "balance_snapshots": _owned_rows(
             db, AccountBalanceSnapshot, uid, AccountBalanceSnapshot.snapshot_date, AccountBalanceSnapshot.id
         ),
+        "tax_folder": _owned_rows(db, TaxFolderChoice, uid, TaxFolderChoice.year, TaxFolderChoice.key),
     }
 
 
