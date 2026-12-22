@@ -5,6 +5,7 @@ import { shortDay } from '../../../utils/date';
 import { yearsForDeposit } from '../../investments/calculations';
 import { useToast } from '../../../context/ToastContext';
 import { dollars } from '../../analytics/format';
+import BottomSheet from '../../../components/BottomSheet';
 
 /**
  * "Moves between your accounts" — the top of the Review tab.
@@ -14,6 +15,9 @@ import { dollars } from '../../analytics/format';
  * account's history. The server finds rows that look like these moves
  * (`services/transfer_suggestions.py`); this lists them, and filing one under
  * Transfer keeps it in the ledger while leaving it out of every total.
+ *
+ * On a phone this is one row that opens a sheet: the list used to take the
+ * screen and leave the queue below it 28px high.
  *
  * Nothing changes until the user taps. A row the user files under anything
  * else simply stops being suggested.
@@ -49,6 +53,7 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
   const toast = useToast();
   const [items, setItems] = useState<TransferSuggestion[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -97,36 +102,23 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
 
   if (items.length === 0) return null;
 
-  const shown = expanded ? items : items.slice(0, PREVIEW);
   // Deposits into an investment account are left out of "Mark all": filed as
   // a plain transfer they would not be counted in the account.
   const markable = items.filter(s => s.reason !== 'investment-deposit');
   const allIds = markable.flatMap(s => s.transaction_ids);
 
-  return (
-    <section className="mx-3 md:mx-4 mb-3 shrink-0" aria-labelledby="transfer-suggestions-heading">
-      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 mb-2">
-        <div className="min-w-0">
-          <h2 className="section-title" id="transfer-suggestions-heading">
-            Moves between your accounts
-            <span className="font-mono tabular-nums ml-2 text-[13px]" style={{ color: 'var(--muted)' }}>{items.length}</span>
-          </h2>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
-            These look like money moving between your own accounts. As transfers they stay in your history but never count as spending or income.
-          </p>
-        </div>
-        {markable.length > 1 && (
-          <button
-            type="button"
-            className="btn-ghost px-3 text-xs font-semibold min-h-[44px] md:min-h-[34px]"
-            disabled={busy != null}
-            onClick={() => void mark(allIds, 'all', markable.length)}
-          >
-            {busy === 'all' ? 'Marking…' : `Mark all ${markable.length} as transfers`}
-          </button>
-        )}
-      </div>
-
+  const explanation = 'These look like money moving between your own accounts. As transfers they stay in your history but never count as spending or income.';
+  const markAll = markable.length > 1 && (
+    <button
+      type="button"
+      className="btn-ghost px-3 text-xs font-semibold min-h-[44px] md:min-h-[34px]"
+      disabled={busy != null}
+      onClick={() => void mark(allIds, 'all', markable.length)}
+    >
+      {busy === 'all' ? 'Marking…' : `Mark all ${markable.length} as transfers`}
+    </button>
+  );
+  const list = (shown: TransferSuggestion[]) => (
       <ul className="row-list">
         {shown.map(s => {
           const key = s.transaction_ids.join('-');
@@ -188,6 +180,44 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
           );
         })}
       </ul>
+  );
+
+  return (
+    <>
+    <button
+      type="button"
+      className="md:hidden mx-3 mb-2 px-3 shrink-0 flex items-center justify-between gap-3 text-left"
+      style={{ minHeight: 48, borderTop: '1px solid var(--line)', borderBottom: '1px solid var(--line)' }}
+      onClick={() => setSheetOpen(true)}
+      aria-haspopup="dialog"
+    >
+      <span className="text-sm" style={{ color: 'var(--fg)' }}>
+        {items.length === 1 ? '1 move' : `${items.length} moves`} to check
+      </span>
+      <span className="section-link" aria-hidden="true">Review →</span>
+    </button>
+    <BottomSheet isOpen={sheetOpen} onClose={() => setSheetOpen(false)} title="Moves between your accounts">
+      <div className="px-5 pb-6">
+        <p className="text-sm mb-3" style={{ color: 'var(--muted)' }}>{explanation}</p>
+        {markAll}
+        {list(items)}
+      </div>
+    </BottomSheet>
+    <section className="hidden md:block mx-4 mb-3 shrink-0" aria-labelledby="transfer-suggestions-heading">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 mb-2">
+        <div className="min-w-0">
+          <h2 className="section-title" id="transfer-suggestions-heading">
+            Moves between your accounts
+            <span className="font-mono tabular-nums ml-2 text-[13px]" style={{ color: 'var(--muted)' }}>{items.length}</span>
+          </h2>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
+            {explanation}
+          </p>
+        </div>
+        {markAll}
+      </div>
+
+      {list(expanded ? items : items.slice(0, PREVIEW))}
 
       {items.length > PREVIEW && (
         <button
@@ -200,6 +230,7 @@ const TransferSuggestions: React.FC<Props> = ({ accounts, onChanged }) => {
         </button>
       )}
     </section>
+    </>
   );
 };
 

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { Category, Transaction } from '../../types';
 import BottomSheet from '../BottomSheet';
+import { selectableCategories } from '../modals/categoryOptions';
 import { cleanDescription } from '../../utils/api';
 
 /**
@@ -16,8 +17,9 @@ import { cleanDescription } from '../../utils/api';
  *
  *   • The queue is snapshotted when the sheet opens. Deriving it live would
  *     mean the list reorders under the user's thumb after every assignment.
- *   • Suggestions are frozen for the same reason — a button that moves as you
- *     reach for it is worse than a slightly stale suggestion.
+ *   • Suggestions are worked out once per transaction and then frozen, for the
+ *     same reason — a button that moves as you reach for it is worse than a
+ *     slightly stale suggestion.
  *   • Every assignment is undoable from inside the sheet, because a fast flow
  *     without a way back is just a fast way to make mistakes.
  *
@@ -26,8 +28,10 @@ import { cleanDescription } from '../../utils/api';
  */
 
 export interface CategorizeSuggestion extends Category {
-  /** How many transactions already use this category this month. */
+  /** How many transactions already use this category. */
   count: number;
+  /** Used before for this same merchant. */
+  fromMerchant?: boolean;
 }
 
 interface Props {
@@ -36,7 +40,8 @@ interface Props {
   /** Everything still uncategorized, in display order. */
   queue: Transaction[];
   categories: Category[];
-  suggestions: CategorizeSuggestion[];
+  /** What to offer first for a transaction. */
+  suggestFor: (tx: Transaction) => CategorizeSuggestion[];
   /** Resolves false when the write failed, so the sheet can step back. */
   onAssign: (txId: number, categoryId: number | null) => Promise<boolean>;
   onClose: () => void;
@@ -53,10 +58,9 @@ interface FiledEntry {
 }
 
 const CategorizeSheet: React.FC<Props> = ({
-  initialTransaction, queue, categories, suggestions, onAssign, onClose, onDelete, onEdit,
+  initialTransaction, queue, categories, suggestFor, onAssign, onClose, onDelete, onEdit,
 }) => {
   const [session, setSession] = useState<Transaction[]>([]);
-  const [sessionSuggestions, setSessionSuggestions] = useState<CategorizeSuggestion[]>([]);
   const [cursor, setCursor] = useState(0);
   const [filed, setFiled] = useState<FiledEntry[]>([]);
   const [done, setDone] = useState(false);
@@ -69,7 +73,6 @@ const CategorizeSheet: React.FC<Props> = ({
     if (startId == null) return;
     const index = queue.findIndex(t => t.id === startId);
     setSession(index >= 0 ? queue : [initialTransaction as Transaction]);
-    setSessionSuggestions(suggestions);
     setCursor(index >= 0 ? index : 0);
     setFiled([]);
     setDone(false);
@@ -77,6 +80,8 @@ const CategorizeSheet: React.FC<Props> = ({
   }, [startId]);
 
   const current = done ? null : session[cursor] ?? null;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const suggestions = useMemo(() => (current ? suggestFor(current) : []), [current?.id]);
   const isOpen = startId != null && (current != null || done);
   const lastFiled = filed.length > 0 ? filed[filed.length - 1] : null;
   const remaining = Math.max(0, session.length - cursor - (done ? 0 : 1));
@@ -121,14 +126,17 @@ const CategorizeSheet: React.FC<Props> = ({
 
   if (!isOpen) return null;
 
-  const suggestedIds = new Set(sessionSuggestions.map(c => c.id));
+  const suggestedIds = new Set(suggestions.map(c => c.id));
   // Suggestions are lifted out of the full list rather than repeated in it.
-  const remainingCategories = categories.filter(c => !suggestedIds.has(c.id));
+  // Those that fit the direction of the money come first.
+  const fitting = new Set(selectableCategories(categories, current && Number(current.amount) > 0 ? 'income' : 'expense').map(c => c.id));
+  const others = categories.filter(c => !suggestedIds.has(c.id));
+  const remainingCategories = [...others.filter(c => fitting.has(c.id)), ...others.filter(c => !fitting.has(c.id))];
 
   // ── Completion ──────────────────────────────────────────────────────────────
   if (done) {
     return (
-      <BottomSheet isOpen onClose={close}>
+      <BottomSheet isOpen onClose={close} title="Pick a category">
         <div className="px-5 py-8 text-center">
           <svg
             viewBox="0 0 24 24" fill="none" stroke="var(--pos)" strokeWidth="1.5"
@@ -170,13 +178,13 @@ const CategorizeSheet: React.FC<Props> = ({
   const positive = Number(current.amount) >= 0;
 
   return (
-    <BottomSheet isOpen onClose={close}>
+    <BottomSheet isOpen onClose={close} title="Pick a category">
       <div>
         {/* What am I filing, and how much is left? */}
-        <div className="px-5 pt-5 pb-4 text-center" style={{ borderBottom: '1px solid var(--line)' }}>
+        <div className="px-5 pb-4 text-center" style={{ borderBottom: '1px solid var(--line)' }}>
           <p
             className="text-3xl font-bold"
-            style={{ color: positive ? 'var(--pos)' : 'var(--neg)', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+            style={{ color: positive ? 'var(--pos)' : 'var(--fg)', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
           >
             {positive ? '+' : '-'}${fmt(Math.abs(Number(current.amount)))}
           </p>
@@ -210,13 +218,13 @@ const CategorizeSheet: React.FC<Props> = ({
         )}
 
         <div className="px-4 pt-4 pb-2">
-          {sessionSuggestions.length > 0 && (
+          {suggestions.length > 0 && (
             <div className="mb-4">
               <p className="text-xs font-bold mb-2" style={{ color: 'var(--accent)' }}>
-                Suggested
+                {suggestions[0].fromMerchant ? 'Used before for this merchant' : 'Suggested'}
               </p>
               <div className="grid grid-cols-2 gap-2">
-                {sessionSuggestions.map(cat => (
+                {suggestions.map(cat => (
                   <button
                     key={cat.id}
                     onClick={() => assign(cat)}
@@ -234,7 +242,7 @@ const CategorizeSheet: React.FC<Props> = ({
           {remainingCategories.length > 0 && (
             <>
               <p className="text-xs font-bold mb-2" style={{ color: 'var(--dim)' }}>
-                {sessionSuggestions.length > 0 ? 'All other categories' : 'All categories'}
+                {suggestions.length > 0 ? 'All other categories' : 'All categories'}
               </p>
               <div className="grid grid-cols-2 gap-2">
                 {remainingCategories.map(cat => (

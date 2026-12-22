@@ -49,7 +49,7 @@ const setup = (overrides: Overrides = {}) => {
       initialTransaction={overrides.initialTransaction ?? queue[0]}
       queue={overrides.queue ?? queue}
       categories={categories}
-      suggestions={suggestions}
+      suggestFor={() => suggestions}
       onAssign={onAssign}
       onClose={onClose}
       onDelete={onDelete}
@@ -240,7 +240,7 @@ describe('suggested categories', () => {
         initialTransaction={queue[0]}
         queue={queue}
         categories={categories}
-        suggestions={[]}
+        suggestFor={() => []}
         onAssign={vi.fn().mockResolvedValue(true)}
         onClose={vi.fn()}
         onDelete={vi.fn()}

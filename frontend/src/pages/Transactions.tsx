@@ -2,10 +2,9 @@ import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { Link, useNavigate } from 'react-router-dom';
 import { useRouteTab } from '../context/TabContext';
 import { localDateStr } from '../utils/date';
-import { Transaction, Account, Category, Collection } from '../types';
+import { Transaction, Account, Category } from '../types';
 import {
-  fetchAllTransactions, getAccounts, getCategories, getCollections, deleteTransaction, cleanDescription,
-  updateTransaction, addToCollection,
+  deleteTransaction, cleanDescription, updateTransaction, addToCollection,
 } from '../utils/api';
 import {
   buildClassificationContext, classifyTransaction,
@@ -28,18 +27,30 @@ import CategoryBoard from '../features/transactions/components/CategoryBoard';
 import TransferSuggestions from '../features/transactions/components/TransferSuggestions';
 import CollectionsView from '../features/collections/components/CollectionsView';
 import DayHeader from '../features/transactions/components/DayHeader';
-import { buildBoard, categoryTotal } from '../features/transactions/calculations/board';
+import { buildBoard } from '../features/transactions/calculations/board';
 import { firstRows, groupByDay } from '../features/transactions/calculations/timeline';
 import { applyTransactionFilters, type TransactionFilters } from '../features/transactions/calculations/filters';
+import { categorySuggester } from '../features/transactions/calculations/suggest';
+import QueuedEntries from '../features/transactions/components/QueuedEntries';
 import { readableOn } from '../utils/contrast';
 import PullToRefresh from '../components/PullToRefresh';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
-import { useQueuedMutations } from '../hooks/useQueuedMutations';
-import LoadErrorBanner from '../components/LoadErrorBanner';
+import DataStatus from '../components/DataStatus';
+import { SOURCES } from '../utils/sources';
+import { useSources } from '../hooks/useSources';
 import { TransactionListSkeleton } from '../components/Skeleton';
 
 type Tab = 'transactions' | 'list' | 'recurring' | 'collections';
+
+const PAGE = { ledger: SOURCES.ledger, accounts: SOURCES.accounts, categories: SOURCES.categories };
+/** Collections only decorate this page, so a failure there stays quiet. */
+const EXTRAS = { collections: SOURCES.collections };
+const NONE: never[] = [];
+
+/** Review across every month: all that still needs a category. */
+const ALL_MONTHS = 'all';
 
 const fmt = (n: number) =>
   Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -119,8 +130,9 @@ const CategoryDetailModal: React.FC<CatDetailProps> = ({ cat, allTransactions, a
             </div>
             <button onClick={onClose}
               className="w-11 h-11 md:w-8 md:h-8 rounded-full flex items-center justify-center transition-colors"
+              aria-label="Close"
               style={{ backgroundColor: 'var(--elev-sub)', color: 'var(--muted)' }}>
-              <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
+              <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
                 <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
               </svg>
             </button>
@@ -178,32 +190,32 @@ const CategoryDetailModal: React.FC<CatDetailProps> = ({ cat, allTransactions, a
                   month: 'short', day: 'numeric', year: 'numeric',
                 });
                 return (
-                  <div key={tx.id}
+                  <button key={tx.id} type="button"
                     onClick={() => { onClose(); onEditTx(tx); }}
-                    className="flex items-center gap-3 px-5 py-3.5 cursor-pointer transition-colors"
+                    className="w-full text-left flex items-center gap-3 px-5 py-3.5 cursor-pointer transition-colors"
                     style={{ borderBottom: i < catTxs.length - 1 ? '1px solid var(--line)' : 'none' }}
                     onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--elev-sub)')}
                     onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
                   >
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium truncate" style={{ color: 'var(--fg)' }}>
+                    <span className="block flex-1 min-w-0">
+                      <span className="block text-sm font-medium truncate" style={{ color: 'var(--fg)' }}>
                         {cleanDescription(tx.description)}
-                      </p>
-                      <p className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
+                      </span>
+                      <span className="block text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
                         {accName} · {dateStr}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <p className="font-mono font-bold text-sm"
+                      </span>
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      <span className="block font-mono font-bold text-sm"
                         style={{ color: pos ? 'var(--pos)' : 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>
                         {pos ? '+' : '-'}${fmt(Math.abs(Number(tx.amount)))}
-                      </p>
+                      </span>
                       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5"
                         className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--dim)' }}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
                       </svg>
-                    </div>
-                  </div>
+                    </span>
+                  </button>
                 );
               })}
             </div>
@@ -219,6 +231,7 @@ const Transactions: React.FC = () => {
   const toast = useToast();
   const [tab, setTab] = useRouteTab('/transactions');
   const navigate = useNavigate();
+  const { connection } = useAuth();
 
   // Recurring bills have their own page. The tab stays in the switcher so the
   // three views of money-in-and-out remain together, but choosing it goes
@@ -230,15 +243,25 @@ const Transactions: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [accounts, setAccounts]         = useState<Account[]>([]);
-  const [categories, setCategories]     = useState<Category[]>([]);
-  const [loading, setLoading]           = useState(true);  const [loadError, setLoadError]       = useState(false);
-  const [failedSources, setFailedSources] = useState<string[]>([]);
-  // Set when the ledger is knowingly incomplete. Separate from `loadError`:
-  // nothing failed, there is simply more history than the page will hold, and
-  // that has to be said rather than shown as a complete list.
-  const [truncatedAt, setTruncatedAt] = useState<number | null>(null);
+  const live = useSources(PAGE);
+  const extras = useSources(EXTRAS);
+  const accounts = live.data.accounts ?? NONE;
+  const categories = live.data.categories ?? NONE;
+  const collections = extras.data.collections ?? NONE;
+  const failedSources = live.missing;
+  const ledger = live.data.ledger;
+  // Not an error: there is more history than the page will hold, and that has
+  // to be said rather than shown as a complete list.
+  const truncatedAt = ledger?.truncated ? ledger.loaded : null;
+
+  // Categories picked here that the server has not confirmed yet, laid over
+  // the ledger so a row moves the moment it is filed.
+  const [filing, setFiling] = useState<ReadonlyMap<number, number | null>>(new Map());
+  const transactions = useMemo<Transaction[]>(() => {
+    const rows = ledger?.transactions ?? NONE;
+    if (filing.size === 0) return rows;
+    return rows.map(t => (filing.has(t.id) ? { ...t, category_id: filing.get(t.id)! } : t));
+  }, [ledger, filing]);
 
   const [showTx, setShowTx]             = useState(false);
   const [txType, setTxType]             = useState<'income' | 'expense'>('expense');
@@ -246,7 +269,7 @@ const Transactions: React.FC = () => {
   const [showImport, setShowImport]     = useState(false);
   const [editTx, setEditTx]             = useState<Transaction | null>(null);
 
-  const [selectedMonth, setSelectedMonth]   = useState('');
+  const [selectedMonth, setSelectedMonth]   = useState(ALL_MONTHS);
   const [draggingTxId, setDraggingTxId]     = useState<number | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<number | 'uncategorized' | null>(null);
   const [detailCat, setDetailCat]           = useState<Category | null>(null);
@@ -259,7 +282,6 @@ const Transactions: React.FC = () => {
 
   // Collections: chips on the timeline, the filter, and select mode for
   // putting several transactions in one at once.
-  const [collections, setCollections]         = useState<Collection[]>([]);
   const [selectMode, setSelectMode]           = useState(false);
   const [selectedIds, setSelectedIds]         = useState<Set<number>>(new Set());
   const [showAddToCollection, setShowAddToCollection] = useState(false);
@@ -295,49 +317,10 @@ const Transactions: React.FC = () => {
   const addMenuRef      = useRef<HTMLDivElement>(null);
   const exportMenuRef   = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async () => {
-    setLoadError(false);
-    setFailedSources([]);
-    try {
-      // `GET /transactions` defaults to 500 rows and caps at 1000, so a bare
-      // `getTransactions()` silently truncated this page — the Timeline, every
-      // filter, the month picker and the category detail all showed only the
-      // most recent 500 entries with no indication anything was missing.
-      const results = await Promise.allSettled([
-        fetchAllTransactions(), getAccounts(), getCategories(),
-      ]);
-      const labels = ['transactions', 'accounts', 'categories'];
-      const failed = labels.filter((_, index) => results[index].status === 'rejected');
-      const transactionsResult = results[0];
-      if (transactionsResult.status === 'fulfilled') {
-        // `fetchAllTransactions` resolves to a page object, not an Axios
-        // response, and reports whether it saw everything.
-        const page = transactionsResult.value;
-        setTransactions(Array.isArray(page.transactions) ? page.transactions : []);
-        setTruncatedAt(page.truncated ? page.loaded : null);
-      }
-      const accountsResult = results[1];
-      if (accountsResult.status === 'fulfilled') {
-        setAccounts(Array.isArray(accountsResult.value.data) ? accountsResult.value.data : []);
-      }
-      const categoriesResult = results[2];
-      if (categoriesResult.status === 'fulfilled') {
-        setCategories(Array.isArray(categoriesResult.value.data) ? categoriesResult.value.data : []);
-      }
-      setFailedSources(failed);
-      setLoadError(failed.length > 0);
-      // Collections only decorate this page, so a failure here stays quiet.
-      getCollections()
-        .then(res => setCollections(Array.isArray(res.data) ? res.data : []))
-        .catch(() => setCollections([]));
-    } catch {
-      setFailedSources(['transactions', 'accounts', 'categories']);
-      setLoadError(true);
-    }
-    finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  // Reads a save has touched come back by themselves; this asks for the rest.
+  const { reload } = live;
+  const { reload: reloadExtras } = extras;
+  const load = useCallback(async () => { await Promise.all([reload(), reloadExtras()]); }, [reload, reloadExtras]);
   const { pulling, refreshing, pullDistance } = usePullToRefresh(load);
 
   // Arriving from an account card, a category column, or an Analytics drawer.
@@ -378,14 +361,13 @@ const Transactions: React.FC = () => {
     return Array.from(s).sort().reverse();
   }, [transactions]);
 
-  useEffect(() => {
-    if (availableMonths.length > 0 && !selectedMonth) {
-      // Local month, not UTC. `toISOString()` rolls over a day early in every
-      // negative-offset timezone, so on the 1st it opened the previous month.
-      const current = localDateStr().slice(0, 7);
-      setSelectedMonth(availableMonths.includes(current) ? current : availableMonths[0]);
-    }
-  }, [availableMonths, selectedMonth]);
+  const reviewAll = selectedMonth === ALL_MONTHS;
+  // The board and the month totals always show one month: the one picked, or
+  // this one while the queue covers every month. Local month, not UTC.
+  const currentMonth = localDateStr().slice(0, 7);
+  const boardMonth = !reviewAll
+    ? selectedMonth
+    : availableMonths.includes(currentMonth) ? currentMonth : availableMonths[0] ?? currentMonth;
 
   useEffect(() => {
     if (!showMonthPicker && !showAddMenu && !showExportMenu) return;
@@ -398,27 +380,32 @@ const Transactions: React.FC = () => {
     return () => document.removeEventListener('mousedown', handler);
   }, [showMonthPicker, showAddMenu, showExportMenu]);
 
-  const pendingCreates = useQueuedMutations<Transaction>('transaction.create');
+  const monthPhrase = boardMonth === currentMonth ? 'this month' : `in ${formatMonth(boardMonth)}`;
 
-  // "this month" only when it is; the review header said "this month" while
-  // showing October.
-  const monthPhrase = !selectedMonth || selectedMonth === localDateStr().slice(0, 7)
-    ? 'this month'
-    : `in ${formatMonth(selectedMonth)}`;
+  const monthTransactions = useMemo(
+    () => transactions.filter(t => t.transaction_date.startsWith(boardMonth)),
+    [transactions, boardMonth],
+  );
 
-  const monthTransactions = useMemo(() => {
-    const server = transactions.filter(t => selectedMonth && t.transaction_date.startsWith(selectedMonth));
-    // Merge in-flight optimistic rows so the user sees them the moment they
-    // hit Save, before the server round-trip has finished.
-    const pending = pendingCreates
-      .map(m => m.snapshot)
-      .filter((t): t is Transaction => Boolean(t?.transaction_date?.startsWith?.(selectedMonth)));
-    return [...pending, ...server];
-  }, [transactions, selectedMonth, pendingCreates]);
+  // The same rows the Dashboard's review card counts.
+  const uncategorized = useMemo(
+    () => (reviewAll ? transactions : monthTransactions).filter(t => t.category_id == null),
+    [reviewAll, transactions, monthTransactions],
+  );
 
-  const uncategorized = useMemo(() =>
-    monthTransactions.filter(t => !t.category_id),
-    [monthTransactions],
+  // Every month together can be hundreds of rows, so the queue is drawn in
+  // chunks like the Timeline.
+  const [queueShown, setQueueShown] = useState(TIMELINE_CHUNK);
+  const queueRows = uncategorized.slice(0, queueShown);
+  const moreQueue = uncategorized.length > queueShown && (
+    <button
+      type="button"
+      onClick={() => setQueueShown(count => count + TIMELINE_CHUNK)}
+      className="w-full text-xs font-semibold"
+      style={{ minHeight: 44, color: 'var(--accent)' }}
+    >
+      Show more ({(uncategorized.length - queueShown).toLocaleString()} left)
+    </button>
   );
 
   // The same classifier Dashboard and Analytics use. Counting by raw sign made
@@ -437,8 +424,8 @@ const Transactions: React.FC = () => {
   const monthExpenses = monthMetrics.expenses;
   const monthNet = monthMetrics.net;
 
-  const reviewedCount = Math.max(0, monthTransactions.length - uncategorized.length);
-  const reviewRate = monthTransactions.length > 0 ? Math.round((reviewedCount / monthTransactions.length) * 100) : 100;
+  const reviewTotal = reviewAll ? transactions.length : monthTransactions.length;
+  const reviewRate = reviewTotal > 0 ? Math.floor(((reviewTotal - uncategorized.length) / reviewTotal) * 100) : 100;
   const filteredList = useMemo(
     () => applyTransactionFilters(transactions, appliedFilters),
     [transactions, appliedFilters],
@@ -455,20 +442,7 @@ const Transactions: React.FC = () => {
     [categories],
   );
 
-  const topCategories = useMemo(() => sortedCategories
-    .map(cat => {
-      const txs = monthTransactions.filter(t => t.category_id === cat.id);
-      return {
-        ...cat,
-        count: txs.length,
-        total: categoryTotal(txs, cat, classification),
-      };
-    })
-    .filter(cat => cat.count > 0)
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 4),
-    [monthTransactions, sortedCategories, classification],
-  );
+  const suggestFor = useMemo(() => categorySuggester(transactions, categories), [transactions, categories]);
 
   const board = useMemo(
     () => buildBoard(sortedCategories, monthTransactions, classification),
@@ -517,16 +491,22 @@ const Transactions: React.FC = () => {
     const previousTx = transactions.find(t => t.id === txId);
     if (!previousTx) return false;
 
-    setTransactions(prev => prev.map(t => t.id === txId ? { ...t, category_id: categoryId } : t));
+    setFiling(prev => new Map(prev).set(txId, categoryId));
     try {
-      const res = await updateTransaction(txId, { category_id: categoryId });
-      setTransactions(prev => prev.map(t => t.id === txId ? { ...t, ...res.data } : t));
+      // The saved row replaces the one in the ledger before this resolves.
+      await updateTransaction(txId, { category_id: categoryId });
       return true;
     } catch {
-      setTransactions(prev => prev.map(t => t.id === txId ? previousTx : t));
-      load();
       toast.error('Failed to update category');
       return false;
+    } finally {
+      setFiling(prev => {
+        // Filed again in the meantime: the newer choice keeps its place.
+        if (prev.get(txId) !== categoryId) return prev;
+        const next = new Map(prev);
+        next.delete(txId);
+        return next;
+      });
     }
   };
 
@@ -553,7 +533,7 @@ const Transactions: React.FC = () => {
     const { dateFrom, dateTo } = appliedFilters;
     const title = tab === 'list'
       ? `Transactions${dateFrom || dateTo ? ` (${dateFrom}${dateFrom && dateTo ? ' – ' : ''}${dateTo})` : ' — All'}`
-      : `Transactions — ${formatMonth(selectedMonth)}`;
+      : `Transactions — ${formatMonth(boardMonth)}`;
     const headers = ['Date', 'Description', 'Account', 'Category', 'Amount', 'Type'];
     const rows = txs.map(t => [
       t.transaction_date,
@@ -650,7 +630,7 @@ const Transactions: React.FC = () => {
   });
 
   // ── Loading skeleton ──────────────────────────────────────────────────────────
-  if (loading) {
+  if (live.pending.length > 0) {
     return (
       <AppShell>
         <PageLayout>
@@ -699,7 +679,7 @@ const Transactions: React.FC = () => {
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6.75 3v2.25M13.25 3v2.25M3 8.25h14M5.25 3.75h9.5A2.25 2.25 0 0117 6v10.5A2.25 2.25 0 0114.75 18.75H5.25A2.25 2.25 0 013 16.5V6A2.25 2.25 0 015.25 3.75z" />
                 </svg>
-                <span>{selectedMonth ? formatMonth(selectedMonth) : 'Month'}</span>
+                <span>{reviewAll ? 'All unfiled' : formatMonth(selectedMonth)}</span>
                 <svg viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3 shrink-0" style={{ color: 'var(--dim)', transform: showMonthPicker ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>
                   <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
                 </svg>
@@ -707,7 +687,7 @@ const Transactions: React.FC = () => {
 
               {showMonthPicker && availableMonths.length > 0 && (
                 <div className="menu-surface absolute top-full left-0 mt-1.5 min-w-[170px] py-1" role="listbox" aria-label="Transaction month">
-                  {availableMonths.map(m => (
+                  {[ALL_MONTHS, ...availableMonths].map(m => (
                     <button key={m}
                       onClick={() => { setSelectedMonth(m); setShowMonthPicker(false); }}
                       className="menu-item justify-between text-sm font-medium"
@@ -716,7 +696,7 @@ const Transactions: React.FC = () => {
                         ? { backgroundColor: 'color-mix(in oklab, var(--accent) 12%, transparent)', color: 'var(--accent)' }
                         : { color: 'var(--fg)' }}
                     >
-                      {formatMonth(m)}
+                      {m === ALL_MONTHS ? 'All unfiled' : formatMonth(m)}
                       {m === selectedMonth && (
                         <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 shrink-0">
                           <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
@@ -920,10 +900,8 @@ const Transactions: React.FC = () => {
         </div>
 
         {/* ── Board Tab ── */}
-        {loadError && (
-          <div className="shrink-0 px-3 pt-3 md:px-4">
-            <LoadErrorBanner message={`Some data could not be refreshed: ${failedSources.join(', ')}. Available tabs are still shown.`} onRetry={() => void load()} />
-          </div>
+        {(failedSources.length > 0 || live.stale.length > 0 || connection === 'unreachable') && (
+          <div className="shrink-0 px-3 pt-3 md:px-4"><DataStatus live={live} /></div>
         )}
 
         {/* Not an error — a limit. Every total on this page is computed from
@@ -963,7 +941,9 @@ const Transactions: React.FC = () => {
                     <div>
                       <p className="label mb-1">Transaction review</p>
                       <p className="text-sm md:text-base font-semibold" style={{ color: 'var(--fg)' }}>
-                        {uncategorized.length > 0 ? `${uncategorized.length} uncategorized ${monthPhrase}` : 'Month is fully categorized'}
+                        {uncategorized.length > 0
+                          ? `${uncategorized.length} without a category${reviewAll ? '' : ` ${monthPhrase}`}`
+                          : reviewAll ? 'Everything has a category' : 'Month is fully categorized'}
                       </p>
                     </div>
                     <span className="font-mono text-sm font-bold" style={{ color: uncategorized.length > 0 ? 'var(--accent)' : 'var(--pos)' }}>
@@ -972,14 +952,14 @@ const Transactions: React.FC = () => {
                   </div>
                   <div className="review-meter"><span style={{ width: `${reviewRate}%` }} /></div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 md:w-[420px]">
+                <div className="hidden md:grid grid-cols-3 gap-2 md:w-[420px]">
                   {[
                     { label: 'In', value: `+$${fmt(monthIncome)}`, color: 'var(--pos)' },
                     { label: 'Out', value: `-$${fmt(monthExpenses)}`, color: 'var(--fg)' },
                     { label: 'Net', value: `${monthNet >= 0 ? '+' : '-'}$${fmt(Math.abs(monthNet))}`, color: monthNet >= 0 ? 'var(--pos)' : 'var(--neg)' },
                   ].map(item => (
                     <div key={item.label} className="ledger-cell px-3 py-2">
-                      <p className="label mb-1">{item.label}</p>
+                      <p className="label mb-1">{item.label}{reviewAll ? ` ${monthPhrase}` : ''}</p>
                       <p className="font-mono text-xs font-bold truncate" style={{ color: item.color, fontVariantNumeric: 'tabular-nums' }}>{item.value}</p>
                     </div>
                   ))}
@@ -987,6 +967,7 @@ const Transactions: React.FC = () => {
               </div>
             </div>
 
+            <QueuedEntries className="mx-3 md:mx-4 mb-3 shrink-0 max-h-[40vh] overflow-y-auto" />
             <TransferSuggestions accounts={accounts} onChanged={() => void load()} />
 
             <div className="hidden md:flex flex-1 overflow-hidden">
@@ -1015,14 +996,14 @@ const Transactions: React.FC = () => {
                     </span>
                   </div>
                   <p className="text-[10px]" style={{ color: uncategorized.length === 0 ? 'var(--pos)' : 'var(--dim)' }}>
-                    {uncategorized.length === 0 ? 'All categorized ✓' : `of ${monthTransactions.length} ${monthPhrase}`}
+                    {uncategorized.length === 0 ? 'All categorized ✓' : reviewAll ? 'across every month' : `of ${monthTransactions.length} ${monthPhrase}`}
                   </p>
-                  {monthTransactions.length > 0 && (
+                  {reviewTotal > 0 && (
                     <div className="mt-2 rounded-full overflow-hidden" style={{ height: '2px', backgroundColor: 'var(--line)' }}>
                       <div style={{
                         height: '100%',
                         borderRadius: 9999,
-                        width: `${Math.round(((monthTransactions.length - uncategorized.length) / monthTransactions.length) * 100)}%`,
+                        width: `${reviewRate}%`,
                         backgroundColor: uncategorized.length === 0 ? 'var(--pos)' : 'var(--accent)',
                         transition: 'width 0.5s ease',
                       }} />
@@ -1059,10 +1040,13 @@ const Transactions: React.FC = () => {
                       </p>
                     </div>
                   ) : (
-                    uncategorized.map(tx => (
-                      <TransactionCard key={tx.id} tx={tx} accounts={accounts}
-                        isDragging={draggingTxId === tx.id} {...makeDragHandlers(tx)} />
-                    ))
+                    <>
+                      {queueRows.map(tx => (
+                        <TransactionCard key={tx.id} tx={tx} accounts={accounts}
+                          isDragging={draggingTxId === tx.id} {...makeDragHandlers(tx)} />
+                      ))}
+                      {moreQueue}
+                    </>
                   )}
                 </div>
               </div>
@@ -1127,7 +1111,7 @@ const Transactions: React.FC = () => {
                       </svg>
                       <p className="font-semibold" style={{ color: 'var(--pos)' }}>Nothing left to review</p>
                       <p className="text-sm mt-1 max-w-xs mx-auto" style={{ color: 'var(--muted)' }}>
-                        Every transaction {monthPhrase} has a category.
+                        {reviewAll ? 'Every transaction has a category.' : `Every transaction ${monthPhrase} has a category.`}
                       </p>
                       <button
                         onClick={() => setMobileView('categories')}
@@ -1137,12 +1121,13 @@ const Transactions: React.FC = () => {
                         Review by category
                       </button>
                     </div>
-                  ) : uncategorized.map(tx => (
+                  ) : queueRows.map(tx => (
                     <TransactionCard key={tx.id} tx={tx} accounts={accounts} isDragging={false} noDrag mobileCard
                       onDragStart={() => {}} onDragEnd={() => {}}
                       onClick={() => setCategorizeTx(tx)}
                       onDelete={() => handleDelete(tx.id)} />
                   ))}
+                  {moreQueue}
                 </div>
               )}
 
@@ -1318,6 +1303,7 @@ const Transactions: React.FC = () => {
 
             {/* Transaction list, grouped by day */}
             <div className="flex-1 overflow-y-auto app-scrollbar mobile-tabs-spacer md:pb-4">
+              <QueuedEntries className="px-4 pt-3" />
               {filteredList.length === 0 ? (
                 <div className="py-16 px-6 text-center">
                   <p className="text-sm font-medium" style={{ color: 'var(--fg)' }}>
@@ -1415,7 +1401,7 @@ const Transactions: React.FC = () => {
         initialTransaction={categorizeTx}
         queue={uncategorized}
         categories={sortedCategories}
-        suggestions={topCategories}
+        suggestFor={suggestFor}
         onAssign={handleCategorize}
         onClose={() => setCategorizeTx(null)}
         onDelete={tx => { setCategorizeTx(null); handleDelete(tx.id); }}
@@ -1442,7 +1428,7 @@ const Transactions: React.FC = () => {
         classification={classification}
         onClose={() => setDetailCat(null)}
         onEditTx={tx => setEditTx(tx)}
-        defaultMonth={selectedMonth}
+        defaultMonth={boardMonth}
       />
     </AppShell>
   );
