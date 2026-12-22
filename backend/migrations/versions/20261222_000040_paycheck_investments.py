@@ -1,7 +1,7 @@
 """Paycheck lines into a retirement account, new and quiet payers, payroll contributions.
 
 Revision ID: 20261222_000040
-Revises: 20261222_000038
+Revises: 20261222_000039
 
 * `paycheck_lines.investment_account_id`: a line targets a goal or a
   retirement account, exactly one (`ck_paycheck_line_one_target`), so
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 
 
 revision = "20261222_000040"
-down_revision = "20261222_000038"
+down_revision = "20261222_000039"
 branch_labels = None
 depends_on = None
 

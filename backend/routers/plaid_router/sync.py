@@ -25,6 +25,7 @@ from routers.plaid_router import (
     record_sync_health,
 )
 from routers.plaid_router.models import PlaidItem
+from services import goal_spending
 from services.transaction_enrichment import (
     enrich_transaction_input,
     resolve_transaction_merchant,
@@ -111,12 +112,17 @@ def _apply_pending_replacement(db: Session, tx: dict, user_id: int, local_acct: 
             posted.category_source = existing.category_source
         posted.account_id = local_acct.id
         _apply_bank_revision(db, posted, tx)
+        # What goals paid of it follows the purchase to its new row.
+        goal_spending.repoint(db, existing, posted)
         db.delete(existing)
         return True
 
     existing.account_id = local_acct.id
     existing.plaid_tx_id = tx["transaction_id"]
     _apply_bank_revision(db, existing, tx)
+    # The same page usually lists the pending id as removed. Without the new id
+    # stored, that lookup would find this row and delete it.
+    db.flush()
     return True
 
 
@@ -151,6 +157,7 @@ def _apply_bank_revision(db: Session, row: Transaction, tx: dict) -> None:
         split_service.clear_by_id(db, row.id)
         row.amount = revised
         row.bank_amount = None
+        goal_spending.after_change(db, row)
 
     if not _description_is_users(row):
         row.description = _plaid_description(tx, row.description)
@@ -373,6 +380,9 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int, report: Optional[Sync
         # One writer per connection while a page is stored, so two syncs at once
         # cannot both match the same waiting row.
         db.query(PlaidItem.id).filter(PlaidItem.id == item.id).with_for_update().first()
+        # And one change to goal money at a time: a revised or removed purchase
+        # gives back what a goal paid for it.
+        goal_spending.lock(db, user_id)
 
         # Added — bulk insert; ON CONFLICT DO NOTHING is atomic, no race condition possible.
         # Skip pending charges entirely — they get replaced by a posted transaction with a
@@ -471,6 +481,7 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int, report: Optional[Sync
                 Transaction.plaid_tx_id == tx["transaction_id"],
             ).first()
             if existing:
+                goal_spending.before_delete(db, existing)
                 db.delete(existing)
                 report.removed += 1
 

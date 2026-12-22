@@ -102,7 +102,7 @@ class LedgerService:
         transaction_id: int,
         changes: Mapping[str, Any],
     ) -> Transaction:
-        """Change one transaction and commit. The single-write entry point."""
+        """Change one transaction and commit."""
         try:
             transaction = self.stage_update(user_id, transaction_id, changes)
             self._session.commit()
@@ -112,11 +112,21 @@ class LedgerService:
             self._session.rollback()
             raise
 
-    def stage_update(self, user_id: int, transaction_id: int, changes: Mapping[str, Any]) -> Transaction:
-        """`update_transaction` without the commit, for changing several rows as one.
+    def stage_update(
+        self,
+        user_id: int,
+        transaction_id: int,
+        changes: Mapping[str, Any],
+    ) -> Transaction:
+        """Change one transaction, its balance effect and what goals paid for it
+        — without committing.
 
-        The caller commits once, and rolls back on error.
+        For changing several rows as one: the caller commits once, and rolls
+        back on error.
         """
+        from services import goal_spending
+
+        self._lock_goals(user_id)
         transaction = self._get_transaction(user_id, transaction_id)
         changes = dict(changes)
         self._validate_category_change(user_id, changes)
@@ -167,16 +177,15 @@ class LedgerService:
 
         for field, value in changes.items():
             setattr(transaction, field, value)
-        # Flushed so the next row of a batch builds on the stored balance.
+
         self._session.flush()
+        goal_spending.after_change(self._session, transaction)
         return transaction
 
     def delete_transaction(self, user_id: int, transaction_id: int) -> None:
         try:
-            transaction = self._get_transaction(user_id, transaction_id)
-            account = self._get_accounts(user_id, [transaction.account_id])[transaction.account_id]
-            self._adjust_balance(account, -self._effect(account, transaction))
-            self._session.delete(transaction)
+            self._lock_goals(user_id)
+            self.stage_delete(user_id, self._get_transaction(user_id, transaction_id))
             self._session.commit()
         except Exception:
             self._session.rollback()
@@ -191,13 +200,23 @@ class LedgerService:
         """
         if transaction.user_id != user_id:
             raise LedgerResourceNotFound("Transaction")
+        from services import goal_spending
+
         account = self._get_accounts(user_id, [transaction.account_id])[transaction.account_id]
         self._adjust_balance(account, -self._effect(account, transaction))
+        # After the balance: money a goal gets back must fit in the account.
+        goal_spending.before_delete(self._session, transaction)
         self._session.delete(transaction)
         # Each delta is a SQL expression on the row; flushing now means the
         # next row in the batch compounds on the stored balance instead of
         # replacing an unflushed expression on the same account object.
         self._session.flush()
+
+    def _lock_goals(self, user_id: int) -> None:
+        """Before any row lock, in the order `services.goal_spending` describes."""
+        from services import goal_spending
+
+        goal_spending.lock(self._session, user_id)
 
     def _get_transaction(self, user_id: int, transaction_id: int) -> Transaction:
         transaction = (

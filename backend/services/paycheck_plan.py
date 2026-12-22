@@ -38,7 +38,6 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Iterable, Optional
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models.database import (
@@ -54,6 +53,7 @@ from models.database import (
     Transaction,
     Transfer,
 )
+from services import goal_spending
 from services.classification import classify, load_lookups
 from services.merchants import display_name, merchant_key
 from services.recurring_schedule import due_dates
@@ -468,7 +468,9 @@ def save_plan(
 
     `not_paychecks` are payers the user unticked, so they are not asked about.
     """
-    goal_ids = {g for (g,) in db.query(SavingsGoal.id).filter(SavingsGoal.user_id == user_id)}
+    goal_ids = {
+        g for (g,) in db.query(SavingsGoal.id).filter(SavingsGoal.user_id == user_id, SavingsGoal.archived_at.is_(None))
+    }
     accounts = {a.id: a for a in db.query(Account).filter(Account.user_id == user_id)}
     account_ids = set(accounts)
     seen_goals: set[int] = set()
@@ -599,17 +601,9 @@ def dismiss_payday(db: Session, user_id: int, payday: date) -> None:
 
 
 # ─── Ticking a line off ───────────────────────────────────────────────────────
-def _free_in_account(db: Session, user_id: int, account: Account) -> Decimal:
-    promised = (
-        db.query(func.coalesce(func.sum(SavingsGoalAllocation.amount), 0))
-        .filter(SavingsGoalAllocation.user_id == user_id, SavingsGoalAllocation.account_id == account.id)
-        .scalar()
-    )
-    return Decimal(str(account.balance or 0)) - Decimal(str(promised))
-
-
 def tick(db: Session, user_id: int, line_id: int, payday: date, set_aside: bool) -> PaycheckCheckoff:
     """Mark a line done for a payday, setting its amount aside if asked."""
+    goal_spending.lock(db, user_id)
     line = (
         db.query(PaycheckLine)
         .filter(PaycheckLine.id == line_id, PaycheckLine.user_id == user_id)
@@ -632,7 +626,7 @@ def tick(db: Session, user_id: int, line_id: int, payday: date, set_aside: bool)
     if set_aside:
         if account is None or account.user_id != user_id:
             raise PlanError("Choose an account for this line before setting money aside.")
-        available = _free_in_account(db, user_id, account)
+        available = goal_spending.free_capacity(db, user_id, account.id)
         if amount > available:
             raise NotEnoughFree(account.name, max(ZERO, available), amount)
         allocation = (
@@ -665,6 +659,7 @@ def tick(db: Session, user_id: int, line_id: int, payday: date, set_aside: bool)
 
 def untick(db: Session, user_id: int, line_id: int, payday: date) -> None:
     """Undo a tick. Money it set aside is taken back off the goal."""
+    goal_spending.lock(db, user_id)
     checkoff = (
         db.query(PaycheckCheckoff)
         .filter(

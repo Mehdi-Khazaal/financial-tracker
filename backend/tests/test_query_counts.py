@@ -74,7 +74,8 @@ def busy_ledger(db_session, user, account, second_account, category):
 BUDGETS = [
     ("/accounts/", 4),
     # +1 since Phase 4.6: split lines load in one IN query for the page.
-    ("/transactions/?limit=500", 4),
+    # +1 since goals pay for purchases: one query for every goal link, however many rows.
+    ("/transactions/?limit=500", 5),
     ("/categories/", 3),
     ("/savings-goals/", 5),
     # One aggregate finds where the records start (months before it are not reported).

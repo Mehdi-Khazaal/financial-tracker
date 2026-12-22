@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import TypeAdapter
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from typing import List
@@ -15,10 +16,13 @@ from models.database import (
 from models.auth import User
 from models.schemas import AccountCreate, AccountUpdate, AccountResponse
 from routers.plaid_router import account_links
+from services import goal_spending
 from utils.auth import get_current_user
-from utils.etag import check_etag, compute_user_etag, set_etag_headers
+from utils.etag import body_etag, check_etag
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
+
+_ACCOUNTS = TypeAdapter(List[AccountResponse])
 
 
 @router.post("/", response_model=AccountResponse, status_code=status.HTTP_201_CREATED)
@@ -31,12 +35,17 @@ def create_account(account: AccountCreate, db: Session = Depends(get_db), curren
 
 
 @router.get("/", response_model=List[AccountResponse])
-def get_accounts(request: Request, response: Response, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    etag = compute_user_etag(db, current_user.id, [Account])
+def get_accounts(request: Request, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    rows = db.query(Account).filter(Account.user_id == current_user.id).order_by(Account.created_at).all()
+    goal_spending.mark_held(db, current_user.id, rows)
+    # Hashed from the rows themselves: cash held for a card moves with payments
+    # and goals, which no timestamp on the account records.
+    body = _ACCOUNTS.dump_json(_ACCOUNTS.validate_python(rows, from_attributes=True))
+    etag = body_etag(body)
+    headers = {"ETag": f'W/"{etag}"', "Cache-Control": "private, no-cache"}
     if check_etag(request, etag):
-        return Response(status_code=304, headers={"ETag": f'W/"{etag}"', "Cache-Control": "private, no-cache"})
-    set_etag_headers(response, etag)
-    return db.query(Account).filter(Account.user_id == current_user.id).order_by(Account.created_at).all()
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.get("/{account_id}", response_model=AccountResponse)
@@ -44,6 +53,7 @@ def get_account(account_id: int, db: Session = Depends(get_db), current_user: Us
     account = db.query(Account).filter(Account.id == account_id, Account.user_id == current_user.id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
+    goal_spending.mark_held(db, current_user.id, [account])
     return account
 
 
@@ -62,6 +72,7 @@ def update_account(account_id: int, update: AccountUpdate, db: Session = Depends
         raise HTTPException(status_code=400, detail="Choose what kind of investment account this is")
     db.commit()
     db.refresh(account)
+    goal_spending.mark_held(db, current_user.id, [account])
     return account
 
 

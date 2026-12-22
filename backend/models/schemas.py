@@ -65,6 +65,11 @@ class AccountResponse(AccountBase):
 
     id: int
     user_id: int
+    # Cash in this account that a card is owed for something a goal paid for.
+    # It is not free: available to spend and emergency cash leave it out.
+    held_for_cards: Decimal = Decimal("0")
+    # A connection feeds this account, so purchases arrive on their own.
+    bank_linked: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -205,6 +210,27 @@ class TransactionSplitsUpdate(BaseModel):
     splits: List[TransactionSplitIn] = Field(min_length=2, max_length=20)
 
 
+class PaidFromOut(BaseModel):
+    """A goal that paid for (part of) a purchase."""
+
+    spend_id: int
+    goal_id: int
+    goal_name: str
+    amount: Decimal
+    refunded: Decimal = Decimal("0")
+    needs_review: bool = False
+
+
+class RefundOfOut(BaseModel):
+    """A goal-paid purchase this refund belongs to."""
+
+    refund_id: int
+    spend_id: int
+    goal_id: int
+    goal_name: str
+    amount: Decimal
+
+
 class TransactionResponse(TransactionBase):
     model_config = ConfigDict(from_attributes=True)
 
@@ -227,6 +253,8 @@ class TransactionResponse(TransactionBase):
     splits: List[TransactionSplitOut] = []
     # The collections (trip, holiday...) this transaction is part of.
     collection_ids: List[int] = []
+    paid_from: List[PaidFromOut] = []
+    refund_of: List[RefundOfOut] = []
 
 
 class TransactionCollectionsUpdate(BaseModel):
@@ -382,6 +410,8 @@ class SavingsGoalBase(BaseModel):
     account_id: Optional[int] = None
     deadline: Optional[date] = None
     is_emergency_fund: bool = False
+    # The trip (or any collection) this goal is for. One goal per collection.
+    collection_id: Optional[int] = None
 
 class SavingsGoalCreate(SavingsGoalBase):
     pass
@@ -398,6 +428,7 @@ class SavingsGoalUpdate(BaseModel):
     account_id: Optional[int] = None
     deadline: Optional[date] = None
     is_emergency_fund: Optional[bool] = None
+    collection_id: Optional[int] = None
 
 # ─── Recurring Transaction ────────────────────────────────────────────────────
 class RecurringTransactionBase(BaseModel):
@@ -567,15 +598,139 @@ class SavingsGoalResponse(BaseModel):
     priority: Optional[int] = None
     created_at: datetime
     allocations: list[AllocationResponse] = []
+    # What is set aside now. The same figure as `set_aside_amount`, kept under
+    # its first name for older copies of the app.
     current_amount: Decimal = Decimal("0")
+    set_aside_amount: Decimal = Decimal("0")
+    # Paid from the goal so far, refunds taken off.
+    used_amount: Decimal = Decimal("0")
+    # What counts toward the target: used and set aside, or for an emergency
+    # fund only what is set aside, since money used must be put back.
+    progress_amount: Decimal = Decimal("0")
+    remaining_amount: Decimal = Decimal("0")
+    # How many purchases it has paid for, and how many changed since.
+    spend_count: int = 0
+    review_count: int = 0
+    archived_at: Optional[datetime] = None
+    collection_id: Optional[int] = None
+    collection_name: Optional[str] = None
+    collection_emoji: Optional[str] = None
+    # What the linked collection cost in total, refunds taken off.
+    collection_total: Optional[Decimal] = None
+    card_holds: list["CardHoldOut"] = []
+    refund_suggestions: list["RefundSuggestionOut"] = []
+
+
+class CardHoldOut(BaseModel):
+    """Money used from the goal that a card still has to be paid with."""
+
+    card_account_id: int
+    card_name: str
+    amount: Decimal
+
+
+class RefundSuggestionOut(BaseModel):
+    """Money back from a shop a goal paid. Nothing changes until it is confirmed."""
+
+    transaction_id: int
+    description: str
+    date: date
+    amount: Decimal
+    spend_id: int
+    goal_id: int
+    goal_name: str
+    purchase_description: str
+    purchase_date: date
+    # Same shop, as opposed to one the user could pick themselves.
+    likely: bool = True
+
+
+class SpendSourceIn(BaseModel):
+    account_id: int
+    amount: Decimal = Field(gt=0, le=1_000_000_000, decimal_places=2)
+
+
+class GoalSpendRequest(BaseModel):
+    """Pay for a purchase already in the ledger from a goal.
+
+    Left out, `amount` is the whole purchase and `sources` come from what the
+    goal has set aside.
+    """
+
+    transaction_id: int
+    amount: Optional[Decimal] = Field(default=None, gt=0, le=1_000_000_000, decimal_places=2)
+    sources: Optional[list[SpendSourceIn]] = Field(default=None, max_length=50)
+
+
+class GoalRefundRequest(BaseModel):
+    transaction_id: int
+    amount: Optional[Decimal] = Field(default=None, gt=0, le=1_000_000_000, decimal_places=2)
+
+
+class CardPaidRequest(BaseModel):
+    card_account_id: int
+    paid: bool = True
+
+
+class ReturnedOut(BaseModel):
+    """Money going back to being set aside, and what could not."""
+
+    account_id: Optional[int] = None
+    account_name: str
+    restored: Decimal
+    not_restored: Decimal
+
+
+class GoalSpendResult(BaseModel):
+    goal: SavingsGoalResponse
+    transaction: Optional[TransactionResponse] = None
+    restored: Decimal = Decimal("0")
+    not_restored: Decimal = Decimal("0")
+    returns: list[ReturnedOut] = []
+
+
+class SpendSourceOut(BaseModel):
+    account_id: Optional[int] = None
+    account_name: str
+    amount: Decimal
+
+
+class SpendRefundOut(BaseModel):
+    refund_id: int
+    transaction_id: int
+    description: str
+    date: date
+    amount: Decimal
+
+
+class GoalSpendOut(BaseModel):
+    """One purchase in a goal's history."""
+
+    spend_id: int
+    transaction_id: int
+    description: str
+    date: date
+    account_name: str
+    purchase_amount: Decimal
+    amount: Decimal
+    refunded: Decimal
+    sources: list[SpendSourceOut]
+    refunds: list[SpendRefundOut]
+    card_hold: Decimal
+    needs_review: bool
 
 
 # ─── Loan ─────────────────────────────────────────────────────────────────────
 class SpendFromGoalRequest(BaseModel):
+    """A purchase typed by hand, on an account no bank feeds."""
+
     account_id: int
-    amount: Decimal
-    description: Optional[str] = None
+    amount: Decimal = Field(le=1_000_000_000, decimal_places=2)
+    description: Optional[str] = Field(default=None, max_length=500)
     transaction_date: date
+    category_id: Optional[int] = None
+    # Left out, all of it comes from what is set aside in `account_id`.
+    sources: Optional[list[SpendSourceIn]] = Field(default=None, max_length=50)
 
 
 class LoanCreate(BaseModel):

@@ -16,6 +16,7 @@ from models.auth import User
 from models.database import Collection, Transaction, get_db
 from models.schemas import TransactionResponse
 from services import collections as collection_service
+from services import goal_spending
 from utils.auth import get_current_user
 from utils.dates import user_today
 
@@ -305,6 +306,7 @@ def list_suggestions(
         db.query(Transaction).filter(Transaction.id.in_(ids)).options(
             selectinload(Transaction.splits), selectinload(Transaction.collection_links)
         ).all()
+    goal_spending.prefetch(db, current_user.id, [s.transaction for s in found])
     return [SuggestionOut(transaction=s.transaction, recommended=s.recommended, reason=s.reason) for s in found]
 
 

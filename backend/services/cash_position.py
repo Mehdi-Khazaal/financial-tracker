@@ -14,6 +14,9 @@ as emergency cover. Now:
   goals other than the emergency fund. Money not promised to anything, plus
   the emergency fund itself, is what you could fall back on.
 
+Cash a card is still owed for something a goal paid for counts in neither
+(`goal_spending.card_holds`): the goal let go of it, but the card has it next.
+
 Each account is clamped on its own: an account cannot free more than it holds,
 and over-allocating one account does not eat into another. A negative balance
 (an overdraft) still counts as it is.
@@ -27,6 +30,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from models.database import Account, SavingsGoal, SavingsGoalAllocation
+from services.goal_spending import held_by_account
 
 ZERO = Decimal("0")
 SPENDABLE_TYPES = frozenset({"checking", "cash"})
@@ -65,6 +69,8 @@ def cash_position(db: Session, user_id: int) -> CashPosition:
         if not is_emergency:
             other_goals[account_id] = other_goals.get(account_id, ZERO) + amount
 
+    held = held_by_account(db, user_id)
+
     liquid = available = set_aside = emergency = savings_free = ZERO
     for account in accounts:
         if account.type not in LIQUID_TYPES:
@@ -72,11 +78,12 @@ def cash_position(db: Session, user_id: int) -> CashPosition:
         balance = Decimal(str(account.balance or 0))
         liquid += balance
         set_aside += all_goals.get(account.id, ZERO)
-        emergency += _free(balance, other_goals.get(account.id, ZERO))
+        owed = held.get(account.id, ZERO)
+        emergency += _free(balance, other_goals.get(account.id, ZERO) + owed)
         if account.type in SPENDABLE_TYPES:
-            available += _free(balance, all_goals.get(account.id, ZERO))
+            available += _free(balance, all_goals.get(account.id, ZERO) + owed)
         else:
-            savings_free += _free(balance, all_goals.get(account.id, ZERO))
+            savings_free += _free(balance, all_goals.get(account.id, ZERO) + owed)
     return CashPosition(
         liquid=liquid, available_to_spend=available, set_aside=set_aside,
         emergency_cash=emergency, savings_free=savings_free,

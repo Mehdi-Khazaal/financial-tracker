@@ -27,6 +27,7 @@ from models.database import (
     Transaction,
 )
 from routers.assistant import _user_today
+from services import goal_spending
 from services.cash_position import cash_position
 from services.classification import Lookups, classify, classify_values, load_lookups
 from services.net_worth import current_net_worth
@@ -389,16 +390,18 @@ def _t_list_recurring(db: Session, user: User, **_) -> list:
 
 
 def _t_list_savings_goals(db: Session, user: User, **_) -> list:
-    rows = db.query(SavingsGoal).filter(SavingsGoal.user_id == user.id).all()
+    rows = db.query(SavingsGoal).filter(SavingsGoal.user_id == user.id, SavingsGoal.archived_at.is_(None)).all()
+    figures = goal_spending.figures(db, user.id, rows)
     out = []
     for g in rows:
-        saved = sum((a.amount for a in g.allocations), Decimal("0"))
+        saved = figures[g.id].set_aside
         out.append(
             {
                 "id": g.id,
                 "name": g.name,
                 "target_amount": _jsonable(g.target_amount),
                 "saved": _jsonable(saved),
+                "used": _jsonable(figures[g.id].used),
                 "deadline": _jsonable(g.deadline),
             }
         )
@@ -619,7 +622,7 @@ def _usual_monthly_surplus(db: Session, user: User, flows: list[dict], today: da
     it twice. Routine is judged over the last year, so a monthly charge shows
     up in other months.
     """
-    from services.one_offs import one_offs
+    from services.one_offs import outside_usual_month
 
     active = [f for f in flows if f["income"] or f["spending"]]
     if not active:
@@ -633,7 +636,7 @@ def _usual_monthly_surplus(db: Session, user: User, flows: list[dict], today: da
         )
         .all()
     )
-    amounts = one_offs(rows, load_lookups(db, user.id))
+    amounts = outside_usual_month(rows, load_lookups(db, user.id), goal_spending.usual_month_parts(db, user.id))
     by_month: dict[str, Decimal] = {}
     for tx in rows:
         if tx.id in amounts:
@@ -662,7 +665,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
     surplus = averages.usual_surplus
     goals = (
         db.query(SavingsGoal)
-        .filter(SavingsGoal.user_id == user.id)
+        .filter(SavingsGoal.user_id == user.id, SavingsGoal.archived_at.is_(None))
         .order_by(SavingsGoal.priority.is_(None), SavingsGoal.priority, SavingsGoal.created_at, SavingsGoal.id)
         .all()
     )
@@ -676,7 +679,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
             line.goal_id: Decimal(str(line.amount)) * per_month for line in plan_row.lines if line.goal_id is not None
         }
 
-    saved_by_goal = {g.id: sum((Decimal(str(a.amount)) for a in g.allocations), Decimal("0")) for g in goals}
+    figures = goal_spending.figures(db, user.id, goals)
     # An emergency fund is never due: it is measured by the months it covers,
     # so any date left on it is ignored (the screens do the same).
     def deadline_of(goal: SavingsGoal):
@@ -684,7 +687,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
 
     planned = goal_plan.plan(
         [
-            goal_plan.GoalIn(g.id, max(Decimal(str(g.target_amount or 0)) - saved_by_goal[g.id], Decimal("0")), deadline_of(g))
+            goal_plan.GoalIn(g.id, figures[g.id].remaining, deadline_of(g))
             for g in goals
         ],
         monthly_saving=surplus,
@@ -710,7 +713,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
     }
     out = []
     for position, goal in enumerate(goals, start=1):
-        saved = saved_by_goal[goal.id]
+        state = figures[goal.id]
         target = Decimal(str(goal.target_amount or 0))
         result = by_id[goal.id]
         entry = {
@@ -719,9 +722,10 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
             "priority": position,
             "is_emergency_fund": bool(goal.is_emergency_fund),
             "target_amount": _jsonable(target),
-            "saved": _jsonable(saved),
-            "remaining": _jsonable(max(target - saved, Decimal("0"))),
-            "percent_complete": _jsonable((saved / target * 100).quantize(Decimal("0.1"))) if target else None,
+            "saved": _jsonable(state.set_aside),
+            "used": _jsonable(state.used),
+            "remaining": _jsonable(state.remaining),
+            "percent_complete": _jsonable((state.progress / target * 100).quantize(Decimal("0.1"))) if target else None,
             "deadline": _jsonable(deadline_of(goal)),
             # A usual month: big one-offs (a vehicle, tuition) are left out and
             # reported beside it, since goals are how those get paid for.

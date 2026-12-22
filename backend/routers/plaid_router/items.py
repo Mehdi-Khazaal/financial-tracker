@@ -17,6 +17,7 @@ from routers.plaid_router import (
 from routers.plaid_router import account_links, attention
 from routers.plaid_router.models import PlaidItem
 from routers.plaid_router.schemas import ExchangeTokenRequest, PlaidItemResponse
+from services import goal_spending
 from utils.auth import get_current_user
 from utils.logging import get_logger, kv
 from utils.secret_box import encrypt_secret
@@ -513,6 +514,9 @@ def reset_plaid_data(
 
     # ── Phase 2: the destructive half, once and atomically ───────────────────
     try:
+        goal_spending.lock(db, current_user.id)
+        for tx in goal_spending.linked_imports(db, current_user.id):
+            goal_spending.before_delete(db, tx)
         deleted_count = db.query(Transaction).filter(
             Transaction.user_id == current_user.id,
             Transaction.plaid_tx_id.isnot(None),

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import Account, Transaction, get_db
 from services import csv_import
+from services import goal_spending
 from services.ledger import LedgerResourceNotFound, LedgerService
 from utils.auth import get_current_user
 from utils.limiter import limiter
@@ -145,6 +146,7 @@ def run_import(request: Request, body: ImportRequest, db: Session = Depends(get_
 @router.delete("/{batch_id}", response_model=UndoOut)
 def undo_import(batch_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Remove every row of one import and put the balances back. One commit."""
+    goal_spending.lock(db, current_user.id)
     rows = (
         db.query(Transaction)
         .filter(Transaction.user_id == current_user.id, Transaction.import_batch_id == batch_id)

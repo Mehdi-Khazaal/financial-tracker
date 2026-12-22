@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -188,6 +189,20 @@ class Account(Base):
     )
     savings_goals = relationship("SavingsGoal", back_populates="account")
 
+    # Cash in this account owed to a card for a purchase a goal paid for. Worked
+    # out per request (`services.goal_spending.mark_held`), never stored.
+    held_for_cards = 0
+
+    @property
+    def bank_linked(self) -> bool:
+        """A connection feeds this account, so its purchases arrive on their own.
+
+        An account linked before connections were recorded, and not synced
+        since, has neither the connection nor the bank's name yet."""
+        return self.plaid_account_id is not None and (
+            self.plaid_item_id is not None or self.institution_name is None
+        )
+
 
 class Category(Base):
     __tablename__ = "categories"
@@ -328,9 +343,36 @@ class Transaction(Base):
         order_by="CollectionTransaction.collection_id",
     )
 
+    # What goals paid of this purchase, and which goal-paid purchases this
+    # refund belongs to. Written only by `services.goal_spending`; the database
+    # removes the rows with the transaction, after that service has given the
+    # money back.
+    goal_spends = relationship("GoalSpend", viewonly=True, order_by="GoalSpend.id")
+    goal_refunds = relationship("GoalSpendRefund", viewonly=True, order_by="GoalSpendRefund.id")
+
     @property
     def collection_ids(self) -> list[int]:
         return [link.collection_id for link in self.collection_links]
+
+    @property
+    def paid_from(self) -> list[dict]:
+        return [
+            {
+                "spend_id": spend.id, "goal_id": spend.goal_id, "goal_name": spend.goal.name,
+                "amount": spend.amount, "refunded": spend.refunded, "needs_review": bool(spend.needs_review),
+            }
+            for spend in self.goal_spends
+        ]
+
+    @property
+    def refund_of(self) -> list[dict]:
+        return [
+            {
+                "refund_id": refund.id, "spend_id": refund.spend_id, "goal_id": refund.spend.goal_id,
+                "goal_name": refund.spend.goal.name, "amount": refund.amount,
+            }
+            for refund in self.goal_refunds
+        ]
 
 
 class Collection(Base):
@@ -659,6 +701,7 @@ class Loan(Base):
 
 class SavingsGoal(Base):
     __tablename__ = "savings_goals"
+    __table_args__ = (UniqueConstraint("collection_id", name="uq_savings_goals_collection_id"),)
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -677,6 +720,16 @@ class SavingsGoal(Base):
     # 1 is funded first. Money kept each month goes down the list in this
     # order (see `services.goal_plan`); the user reorders it on the Savings tab.
     priority = Column(Integer, nullable=True)
+    # A goal that paid for something is put away rather than deleted, so the
+    # purchases keep their label and their place outside the usual month.
+    archived_at = Column(DateTime, nullable=True)
+    # The collection (the trip) this goal is for, one goal each. It only says
+    # which purchases to suggest and what to add up beside the goal.
+    collection_id = Column(
+        Integer,
+        ForeignKey("collections.id", ondelete="SET NULL", name="fk_savings_goals_collection_id"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
@@ -686,6 +739,7 @@ class SavingsGoal(Base):
 
 class SavingsGoalAllocation(Base):
     __tablename__ = "savings_goal_allocations"
+    __table_args__ = (UniqueConstraint("goal_id", "account_id", name="uq_savings_goal_allocations_goal_account"),)
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -695,6 +749,121 @@ class SavingsGoalAllocation(Base):
 
     goal = relationship("SavingsGoal", back_populates="allocations")
     account = relationship("Account")
+
+
+# ─── Paying from a goal ───────────────────────────────────────────────────────
+# Only `services.goal_spending` writes these four tables.
+class GoalSpend(Base):
+    """The part of one purchase that a goal was for.
+
+    It says what the money was for, not where it came from: `amount` can be
+    more than the goal had set aside. The purchase itself, its balance effect
+    and its category are never touched.
+    """
+
+    __tablename__ = "goal_spends"
+    __table_args__ = (
+        UniqueConstraint("goal_id", "transaction_id", name="uq_goal_spends_goal_transaction"),
+        CheckConstraint("amount > 0", name="ck_goal_spends_amount"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    goal_id = Column(Integer, ForeignKey("savings_goals.id", ondelete="CASCADE"), nullable=False)
+    transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Numeric(15, 2), nullable=False)
+    # The purchase changed after it was paid from the goal, and the user has
+    # not looked at it since.
+    needs_review = Column(Boolean, nullable=False, default=False, server_default="false")
+    # The user said the card this was bought on is already paid, which ends the
+    # hold on the cash (see `goal_spending.card_holds`).
+    card_paid_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    goal = relationship("SavingsGoal")
+    transaction = relationship("Transaction")
+    sources = relationship(
+        "GoalSpendSource", back_populates="spend", cascade="all, delete-orphan",
+        passive_deletes=True, order_by="GoalSpendSource.id",
+    )
+    refunds = relationship(
+        "GoalSpendRefund", back_populates="spend", cascade="all, delete-orphan",
+        passive_deletes=True, order_by="GoalSpendRefund.id",
+    )
+
+    @property
+    def refunded(self):
+        return sum((refund.amount for refund in self.refunds), Decimal("0"))
+
+
+class GoalSpendSource(Base):
+    """Set-aside money a goal gave up for a purchase, by the account it sat in."""
+
+    __tablename__ = "goal_spend_sources"
+    __table_args__ = (
+        UniqueConstraint("spend_id", "account_id", name="uq_goal_spend_sources_spend_account"),
+        CheckConstraint("amount > 0", name="ck_goal_spend_sources_amount"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    spend_id = Column(Integer, ForeignKey("goal_spends.id", ondelete="CASCADE"), nullable=False)
+    # Null once the account itself is deleted: that money can no longer return.
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True, index=True)
+    amount = Column(Numeric(15, 2), nullable=False)
+
+    spend = relationship("GoalSpend", back_populates="sources")
+    account = relationship("Account")
+    returns = relationship(
+        "GoalSpendReturn", back_populates="source", cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+class GoalSpendRefund(Base):
+    """A refund the user said belongs to a purchase a goal paid for."""
+
+    __tablename__ = "goal_spend_refunds"
+    __table_args__ = (
+        UniqueConstraint("spend_id", "transaction_id", name="uq_goal_spend_refunds_spend_transaction"),
+        CheckConstraint("amount > 0", name="ck_goal_spend_refunds_amount"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    spend_id = Column(Integer, ForeignKey("goal_spends.id", ondelete="CASCADE"), nullable=False)
+    transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Numeric(15, 2), nullable=False)
+    created_at = Column(DateTime, default=utc_now)
+
+    spend = relationship("GoalSpend", back_populates="refunds")
+    transaction = relationship("Transaction")
+    returns = relationship(
+        "GoalSpendReturn", back_populates="refund", cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+class GoalSpendReturn(Base):
+    """What one refund did to one source.
+
+    `released` is no longer covered by the source; `restored` of it went back to
+    being set aside. The two differ when the account had no free money for it.
+    """
+
+    __tablename__ = "goal_spend_returns"
+    __table_args__ = (
+        UniqueConstraint("refund_id", "source_id", name="uq_goal_spend_returns_refund_source"),
+        CheckConstraint("restored >= 0 AND restored <= released", name="ck_goal_spend_returns_restored"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    refund_id = Column(Integer, ForeignKey("goal_spend_refunds.id", ondelete="CASCADE"), nullable=False)
+    source_id = Column(Integer, ForeignKey("goal_spend_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    released = Column(Numeric(15, 2), nullable=False)
+    restored = Column(Numeric(15, 2), nullable=False)
+
+    refund = relationship("GoalSpendRefund", back_populates="returns")
+    source = relationship("GoalSpendSource", back_populates="returns")
 
 
 # ─── AI Assistant ─────────────────────────────────────────────────────────────

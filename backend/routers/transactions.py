@@ -11,6 +11,7 @@ from models.schemas import (
     MarkTransferRequest, MarkTransferResponse, TransactionCollectionsUpdate, TransactionCreate,
     TransactionResponse, TransactionSplitsUpdate, TransactionUpdate, TransferSuggestionResponse,
 )
+from services import goal_spending
 from services import collections as collection_service
 from services import splits as split_service
 from services import transfer_suggestions
@@ -122,6 +123,7 @@ def get_transactions(
         .limit(limit)
         .all()
     )
+    goal_spending.prefetch(db, current_user.id, rows)
     # The ETag is a hash of the rows being sent, not of timestamps: an edit, a
     # delete, a split or a collection change all alter the bytes, so a 304 can
     # never stand for a ledger that moved. The query still runs; what is saved
