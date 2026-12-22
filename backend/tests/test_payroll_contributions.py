@@ -103,3 +103,11 @@ def test_it_never_completes_a_paycheck_line_or_touches_another_user(client, db_s
     assert client.delete(f"/investments/accounts/{mine.id}/payroll/{row.id}", headers=auth_headers).status_code == 404
     db_session.expire_all()
     assert theirs.balance == Decimal("50")
+
+
+def test_history_keeps_it_when_the_account_is_relabelled(client, db_session, user, auth_headers, work, today):
+    on = today - timedelta(days=40)
+    _add(client, auth_headers, work, "150.00", on)
+    assert client.put(f"/accounts/{work.id}", headers=auth_headers, json={"investment_kind": "brokerage"}).status_code == 200
+    db_session.expire_all()
+    assert balance_movements(db_session, user.id, [work])[work.id] == [(on, Decimal("150.00"))]

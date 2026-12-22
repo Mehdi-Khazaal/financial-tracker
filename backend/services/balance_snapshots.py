@@ -101,11 +101,13 @@ def balance_movements(session: Session, user_id: int, accounts: Iterable[Account
             if account_id in linked and _bank_has_row(bank_rows[account_id], moved_on, signed):
                 continue
             by_account[account_id].append((moved_on, signed))
+    # Only a capital account can have any, so most histories skip the read.
+    payroll_ids = [a.id for a in accounts if a.type == "capital"]
     contributions = session.execute(
         select(PayrollContribution.account_id, PayrollContribution.contributed_on, PayrollContribution.amount)
         .where(PayrollContribution.user_id == user_id)
-        .where(PayrollContribution.account_id.in_(ids))
-    ).all()
+        .where(PayrollContribution.account_id.in_(payroll_ids))
+    ).all() if payroll_ids else []
     for account_id, moved_on, amount in contributions:
         by_account[account_id].append((moved_on, Decimal(str(amount))))
     return by_account
