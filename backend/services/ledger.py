@@ -4,7 +4,8 @@ from typing import Any, Mapping
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from models.database import Account, Category, Transaction
+from models.database import Account, Category, Transaction, utc_now
+from services.bank_balance import is_counted
 from services.transaction_enrichment import (
     SOURCE_USER,
     enrich_transaction_input,
@@ -85,7 +86,11 @@ class LedgerService:
 
         transaction = Transaction(**values, user_id=user_id)
         self._session.add(transaction)
-        self._adjust_balance(account, self._as_decimal(values["amount"]))
+        # Stamped here, not at flush, so "typed after the bank's last figure"
+        # is decided on the same instant that is stored.
+        if transaction.created_at is None:
+            transaction.created_at = utc_now()
+        self._adjust_balance(account, self._effect(account, transaction))
         # Assign the primary key now so a caller can link to the row (a bill's
         # `last_transaction_id`) before the surrounding commit.
         self._session.flush()
@@ -124,11 +129,20 @@ class LedgerService:
             new_amount = self._as_decimal(changes.get("amount", old_amount))
             accounts = self._get_accounts(user_id, [old_account_id, new_account_id])
 
+            # What the row counts for in each balance before and after; zero
+            # where the bank's figure already covers it (`bank_balance`).
+            before = self._effect(accounts[old_account_id], transaction)
+            after = self._effect(
+                accounts[new_account_id], transaction,
+                amount=new_amount, on=changes.get("transaction_date", transaction.transaction_date),
+            )
             if old_account_id == new_account_id:
-                self._adjust_balance(accounts[old_account_id], new_amount - old_amount)
+                self._adjust_balance(accounts[old_account_id], after - before)
             else:
-                self._adjust_balance(accounts[old_account_id], -old_amount)
-                self._adjust_balance(accounts[new_account_id], new_amount)
+                self._adjust_balance(accounts[old_account_id], -before)
+                self._adjust_balance(accounts[new_account_id], after)
+            if transaction.plaid_tx_id:
+                self._remember_bank_values(transaction, changes)
 
             # A split is only valid for the amount it was made for, and filing
             # the whole transaction under a different category un-splits it.
@@ -151,7 +165,7 @@ class LedgerService:
         try:
             transaction = self._get_transaction(user_id, transaction_id)
             account = self._get_accounts(user_id, [transaction.account_id])[transaction.account_id]
-            self._adjust_balance(account, -self._as_decimal(transaction.amount))
+            self._adjust_balance(account, -self._effect(account, transaction))
             self._session.delete(transaction)
             self._session.commit()
         except Exception:
@@ -168,7 +182,7 @@ class LedgerService:
         if transaction.user_id != user_id:
             raise LedgerResourceNotFound("Transaction")
         account = self._get_accounts(user_id, [transaction.account_id])[transaction.account_id]
-        self._adjust_balance(account, -self._as_decimal(transaction.amount))
+        self._adjust_balance(account, -self._effect(account, transaction))
         self._session.delete(transaction)
         # Each delta is a SQL expression on the row; flushing now means the
         # next row in the batch compounds on the stored balance instead of
@@ -219,9 +233,38 @@ class LedgerService:
         if not category:
             raise LedgerResourceNotFound("Category")
 
+    @classmethod
+    def _effect(cls, account: Account, row: Transaction, *, amount=None, on=None) -> Decimal:
+        """How much of this account's balance the row accounts for."""
+        counted = is_counted(
+            account,
+            created_at=row.created_at,
+            plaid_tx_id=row.plaid_tx_id,
+            import_batch_id=row.import_batch_id,
+            on=on or row.transaction_date,
+        )
+        return cls._as_decimal(row.amount if amount is None else amount) if counted else Decimal("0")
+
+    @classmethod
+    def _remember_bank_values(cls, row: Transaction, changes: dict[str, Any]) -> None:
+        """Keep the bank's own date and amount beside the user's edit.
+
+        A later bank revision then knows what is the user's, and a reconnect
+        can still recognise the row. Typing the bank's value back forgets it.
+        """
+        if changes.get("transaction_date"):
+            bank = row.bank_date or row.transaction_date
+            changes["bank_date"] = None if changes["transaction_date"] == bank else bank
+        if changes.get("amount") is not None:
+            bank = cls._as_decimal(row.amount if row.bank_amount is None else row.bank_amount)
+            changes["bank_amount"] = None if cls._as_decimal(changes["amount"]) == bank else bank
+        if "description" in changes and changes["description"] != row.description:
+            changes["description_edited"] = True
+
     @staticmethod
     def _adjust_balance(account: Account, delta: Decimal) -> None:
-        account.balance = Account.balance + delta
+        if delta:
+            account.balance = Account.balance + delta
 
     @staticmethod
     def _as_decimal(value: Any) -> Decimal:

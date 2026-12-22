@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import Account, Category, InvestmentTrade, Transaction, Transfer
 from services import paycheck_plan
+from services.bank_balance import is_counted
 from services.splits import split_parent_ids
 from services.transaction_enrichment import SOURCE_USER
 from utils.dates import user_today
@@ -698,13 +699,17 @@ def remove_movement(db: Session, user: User, account: Account, transfer_id: int)
 
 
 def reverse_transfer_balances(db: Session, transfer: Transfer) -> None:
-    """Move both balances back for a transfer about to be deleted."""
+    """Move both balances back for a transfer about to be deleted.
+
+    A side whose bank has sent a balance since is left alone: that figure
+    replaced the transfer's effect (`services.bank_balance`).
+    """
     amount = _money(transfer.amount)
     source = db.query(Account).filter(Account.id == transfer.from_account_id).first()
     target = db.query(Account).filter(Account.id == transfer.to_account_id).first()
-    if source is not None and transfer.source_transaction_id is None:
+    if source is not None and transfer.source_transaction_id is None and is_counted(source, created_at=transfer.created_at):
         source.balance = Account.balance + amount
-    if target is not None:
+    if target is not None and is_counted(target, created_at=transfer.created_at):
         target.balance = Account.balance - amount
 
 
@@ -774,9 +779,10 @@ def check_idle_cash(db: Session, user: User, send) -> int:
             continue
         if (today - since).days < IDLE_CASH_DAYS:
             continue
+        previous = account.idle_cash_notified_on
         account.idle_cash_notified_on = today
         db.commit()
-        send(
+        delivered = send(
             db,
             user.id,
             f"${summary.cash:,.2f} in {account.name} isn't invested yet",
@@ -784,6 +790,11 @@ def check_idle_cash(db: Session, user: User, send) -> int:
             url=f"/investments/{account.id}",
             tag=f"idle-cash-{account.id}",
         )
+        if delivered == 0:
+            # There are devices and none got it: not sent, so try again later.
+            account.idle_cash_notified_on = previous
+            db.commit()
+            continue
         sent += 1
     return sent
 
@@ -793,7 +804,7 @@ def check_all_idle_cash(db: Session, send) -> dict:
     user_ids = sorted({
         row[0] for row in db.query(Account.user_id).filter(Account.type == CAPITAL_TYPE).all()
     })
-    sent = 0
+    sent = failed = 0
     for user_id in user_ids:
         owner = db.query(User).filter(User.id == user_id).first()
         if owner is None:
@@ -802,5 +813,6 @@ def check_all_idle_cash(db: Session, send) -> dict:
             sent += check_idle_cash(db, owner, send)
         except Exception:
             db.rollback()
+            failed += 1
             logger.exception("idle_cash_check_failed %s", kv(user_id=user_id))
-    return {"users": len(user_ids), "alerts": sent}
+    return {"users": len(user_ids), "alerts": sent, "failed": failed}
