@@ -13,7 +13,9 @@
  * median, and this period's share grows with how much of it has passed: on
  * day 5 one trip should not set the month, by day 25 the month has mostly
  * spoken for itself. Bills are never run-rated — rent paid on the 1st is
- * counted once, not multiplied by the days left.
+ * counted once, not multiplied by the days left. A schedule counts every time it
+ * falls due before the period ends, and a bill that is overdue and has not
+ * posted is still owed (as `occurrences_between` does on the server).
  *
  * Categories are projected more conservatively still: spent so far, plus
  * bills still due in them, plus a typical rest of the month. A one-off
@@ -44,7 +46,9 @@ import {
   expandSplits,
   median,
   merchantKeyOf,
+  normalizeMerchantName,
 } from './transactions';
+import { PAY_GRACE_DAYS, addDays, daysApart, dueDates } from '../../recurring/schedule';
 import { activeRecurringExpenses } from './recurring';
 import { expectedPaychecks, payerRhythms } from './paychecks';
 
@@ -74,6 +78,47 @@ export function dayToDaySpend(
     }
   });
   return { total, byCategory };
+}
+
+/** An unpaid bill from the month before is still about to land this long after. */
+const OVERDUE_DAYS = 14;
+/** A charge may post this many days before its due date. */
+const EARLY_POST_DAYS = 3;
+
+/**
+ * The due dates of one schedule still to land between now and `end`: every one
+ * ahead, plus those already past that have not posted. Late pay is expected
+ * only for a few days.
+ */
+export function openDueDates(
+  rec: RecurringTransaction, transactions: Transaction[], todayKey: string, end: string,
+): string[] {
+  const isIncome = Number(rec.amount) > 0;
+  const monthStart = `${todayKey.slice(0, 7)}-01`;
+  const due = dueDates(rec.next_date, rec.period, rec.anchor_day, end).filter(on => {
+    if (on >= todayKey) return true;
+    const daysLate = daysApart(on, todayKey);
+    return isIncome ? daysLate <= PAY_GRACE_DAYS : on >= monthStart || daysLate <= OVERDUE_DAYS;
+  });
+  if (due.length === 0) return due;
+
+  // A charge already in the ledger that the server has not matched to its bill
+  // yet. The bill's last matched payment has moved `next_date` on by itself.
+  const key = normalizeMerchantName(rec.description);
+  const since = addDays(due[0], -EARLY_POST_DAYS);
+  const posted = key
+    ? transactions
+      .filter(t => merchantKeyOf(t) === key && (Number(t.amount) > 0) === isIncome)
+      .map(t => t.transaction_date.slice(0, 10))
+      .filter(on => on >= since && on <= todayKey && on > (rec.last_paid_date?.slice(0, 10) ?? ''))
+      .sort()
+    : [];
+  return due.filter(on => {
+    const match = posted.findIndex(p => p >= addDays(on, -EARLY_POST_DAYS));
+    if (match < 0) return true;
+    posted.splice(match, 1);
+    return false;
+  });
 }
 
 const unavailable = (reason: string, period: ResolvedPeriod): Forecast => ({
@@ -132,9 +177,8 @@ export function calculateForecast(inputs: ForecastInputs): Forecast {
   const scheduledByCategory = new Map<number, number>();
   const scheduledRemaining = activeRecurringExpenses(recurring)
     .reduce((sum, r) => {
-      const due = r.next_date.slice(0, 10);
-      if (due <= todayKey || due > period.end) return sum;
-      const amount = Math.abs(Number(r.amount));
+      const amount = Math.abs(Number(r.amount)) * openDueDates(r, transactions, todayKey, period.end).length;
+      if (amount === 0) return sum;
       if (r.category_id != null) {
         scheduledByCategory.set(r.category_id, (scheduledByCategory.get(r.category_id) ?? 0) + amount);
       }
@@ -167,10 +211,7 @@ export function calculateForecast(inputs: ForecastInputs): Forecast {
 
   const scheduledIncome = recurring
     .filter(r => r.is_active && Number(r.amount) > 0)
-    .reduce((sum, r) => {
-      const due = r.next_date.slice(0, 10);
-      return due > todayKey && due <= period.end ? sum + Number(r.amount) : sum;
-    }, 0);
+    .reduce((sum, r) => sum + Number(r.amount) * openDueDates(r, transactions, todayKey, period.end).length, 0);
 
   // Paychecks still due, from the rhythm of past pay.
   const rhythms = payerRhythms(transactions, ctx, todayKey);

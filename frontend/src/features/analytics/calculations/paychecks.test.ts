@@ -117,6 +117,41 @@ describe('expectedPaychecks', () => {
   });
 });
 
+describe('paydays moved by a holiday', () => {
+  // Every other Friday: Dec 25 is a holiday.
+  const fridays = ['2026-10-16', '2026-10-30', '2026-11-13', '2026-11-27', '2026-12-11'].map(d => deposit(d, 1200, 'Acme'));
+  const at = (rows: Transaction[], today: string, end = '2027-01-31') =>
+    expectedPaychecks(payerRhythms(rows, ctx, today), today, end).map(p => [p.on, p.late]);
+
+  it('keeps expecting a late paycheck for three days, then lets it go', () => {
+    expect(at(fridays, '2026-12-25')[0]).toEqual(['2026-12-25', false]);
+    expect(at(fridays, '2026-12-28').slice(0, 2)).toEqual([['2026-12-28', true], ['2027-01-08', false]]);
+    expect(at(fridays, '2026-12-29')[0]).toEqual(['2027-01-08', false]);
+  });
+
+  it('does not shift later paydays when one came early or late', () => {
+    expect(at([...fridays, deposit('2026-12-24', 1200, 'Acme')], '2026-12-26')).toEqual([['2027-01-08', false], ['2027-01-22', false]]);
+    expect(at([...fridays, deposit('2026-12-28', 1200, 'Acme')], '2026-12-29')).toEqual([['2027-01-08', false], ['2027-01-22', false]]);
+  });
+
+  it('steps a monthly payer by the month, through a short one', () => {
+    const monthly = ['2026-10-31', '2026-11-30', '2026-12-31'].map(d => deposit(d, 3000, 'Tenant'));
+    expect(at(monthly, '2027-01-05', '2027-04-02').map(([on]) => on)).toEqual(['2027-01-31', '2027-02-28', '2027-03-31']);
+  });
+
+  it('does not count declared pay twice when it is entered under another name', () => {
+    const declared = (over: Partial<RecurringTransaction>): RecurringTransaction => ({
+      id: 1, user_id: 1, account_id: CHECKING, category_id: SALARY, amount: 1250, description: 'My salary',
+      period: 'biweekly', next_date: '2026-12-25', is_active: true, is_variable: false, created_at: '', ...over,
+    });
+    const rhythms = payerRhythms(fridays, ctx, '2026-12-20');
+    const due = (r: RecurringTransaction) => expectedPaychecks(rhythms, '2026-12-20', '2026-12-31', [r]).length;
+    expect(due(declared({}))).toBe(0);
+    expect(due(declared({ amount: 300 }))).toBe(1);
+    expect(due(declared({ next_date: '2026-12-18' }))).toBe(1);
+  });
+});
+
 describe('the November 10 outlook', () => {
   const today = new Date(2026, 10, 10);
   const spending = ['2026-08', '2026-09', '2026-10'].flatMap(m => [

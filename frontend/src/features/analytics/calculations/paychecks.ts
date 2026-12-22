@@ -18,9 +18,14 @@
  *   The range is the lowest and highest of the same paychecks.
  * * A payer silent for more than two gaps and a week has stopped paying and
  *   is not projected.
+ *
+ * Holidays move a payday by a day or three. A late one stays expected for
+ * `PAY_GRACE_DAYS`; and one that came early or late does not shift the ones
+ * after it, because they are counted from the usual day, not from that deposit.
  */
 
 import type { RecurringTransaction, Transaction } from '../../../types';
+import { PAY_GRACE_DAYS, addDays, daysApart as daysBetween, dueDates, inferAnchor, stepDate } from '../../recurring/schedule';
 import type { ClassificationContext } from '../types';
 import { classifyTransaction, median, merchantDisplayName, merchantKeyOf, normalizeMerchantName } from './transactions';
 
@@ -31,13 +36,18 @@ export const MIN_TYPICAL_PAYCHECK = 100;
 const MIN_PAYCHECKS = 3;
 const MIN_GAP_DAYS = 6;
 const MAX_GAP_DAYS = 35;
-const DAY_MS = 86_400_000;
+/** Paydays read to find the usual weekday. */
+const PHASE_SAMPLE = 5;
 
 export interface PayerRhythm {
   key: string;
   name: string;
   gapDays: number;
   lastPaid: string;
+  /** The payday `lastPaid` stands for: the usual day when it came early or late. */
+  usualDay: string;
+  /** Day of the month, for a payer who pays monthly. */
+  anchorDay: number | null;
   typical: number;
   low: number;
   high: number;
@@ -46,16 +56,34 @@ export interface PayerRhythm {
 export interface ExpectedPaycheck {
   key: string;
   name: string;
+  /** The day to expect it: the payday, or today when it is already late. */
   on: string;
+  late: boolean;
   typical: number;
   low: number;
   high: number;
 }
 
-const toDay = (key: string): number => Date.parse(`${key}T00:00:00Z`);
-const fromDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
-const addDays = (key: string, days: number): string => fromDay(toDay(key) + days * DAY_MS);
-const daysBetween = (a: string, b: string): number => Math.round((toDay(b) - toDay(a)) / DAY_MS);
+/** Pay on a day of the month: gaps of 29 to 32 days, never a multiple of a week. */
+const paysMonthly = (gapDays: number): boolean => gapDays >= 29 && gapDays <= 32;
+
+/**
+ * The payday the last deposit stands for. Paid every two weeks on a Friday and
+ * once on the Thursday before Christmas, the next payday is still a Friday.
+ */
+function usualDayOf(dates: string[], gapDays: number): string {
+  const last = dates[dates.length - 1];
+  if (gapDays % 7 !== 0) return last;
+  // Days each recent payday sits from the last one's place in the cycle, as a
+  // number from -gap/2 to gap/2.
+  const offsets = dates.slice(-PHASE_SAMPLE).map(d => {
+    const r = ((daysBetween(last, d) % gapDays) + gapDays) % gapDays;
+    return r > gapDays / 2 ? r - gapDays : r;
+  });
+  const count = (o: number) => offsets.filter(x => x === o).length;
+  const usual = offsets.reduce((best, o) => (count(o) > count(best) ? o : best), 0);
+  return usual !== 0 && Math.abs(usual) <= PAY_GRACE_DAYS ? addDays(last, usual) : last;
+}
 
 /** Payers that look like pay, with the size and rhythm of their recent paychecks. */
 export function payerRhythms(transactions: Transaction[], ctx: ClassificationContext, todayKey: string): PayerRhythm[] {
@@ -92,6 +120,8 @@ export function payerRhythms(transactions: Transaction[], ctx: ClassificationCon
       name: payer.name,
       gapDays,
       lastPaid,
+      usualDay: usualDayOf(dates, gapDays),
+      anchorDay: paysMonthly(gapDays) ? inferAnchor(dates.slice(-PHASE_SAMPLE)) ?? Number(lastPaid.slice(8)) : null,
       typical,
       low: Math.min(...sample),
       high: Math.max(...sample),
@@ -100,12 +130,48 @@ export function payerRhythms(transactions: Transaction[], ctx: ClassificationCon
   return rhythms.sort((a, b) => b.typical - a.typical || a.name.localeCompare(b.name));
 }
 
+const nextPayday = (payer: PayerRhythm, on: string): string =>
+  payer.anchorDay != null ? stepDate(on, 'monthly', payer.anchorDay) : addDays(on, payer.gapDays);
+
+const CYCLE_DAYS: Partial<Record<RecurringTransaction['period'], number>> = { weekly: 7, biweekly: 14, monthly: 30 };
+
+/**
+ * Is this recurring income entry the same pay under another name ("Salary" for
+ * deposits from PHILIPS)? The same rhythm, about the same size, and a due date
+ * within a few days of the payer's next payday.
+ */
+function sameAsPayer(rec: RecurringTransaction, payer: PayerRhythm): boolean {
+  const cycle = CYCLE_DAYS[rec.period];
+  if (cycle == null || Math.abs(cycle - payer.gapDays) > (rec.period === 'monthly' ? 3 : 1)) return false;
+  const amount = Number(rec.amount);
+  const sized = Math.abs(amount - payer.typical) <= payer.typical * 0.25 || (amount >= payer.low && amount <= payer.high);
+  if (!sized) return false;
+  const next = nextPayday(payer, payer.usualDay);
+  return dueDates(rec.next_date, rec.period, rec.anchor_day, addDays(next, cycle))
+    .some(due => Math.abs(daysBetween(due, next)) <= PAY_GRACE_DAYS);
+}
+
+/** Payers no recurring income entry already speaks for. An entry speaks for one payer. */
+export function undeclaredPayers(rhythms: PayerRhythm[], recurring: RecurringTransaction[]): PayerRhythm[] {
+  const income = recurring.filter(r => r.is_active && Number(r.amount) > 0);
+  const named = new Set(income.map(r => normalizeMerchantName(r.description)).filter(Boolean));
+  const spare = income.filter(r => !rhythms.some(p => p.key === normalizeMerchantName(r.description)));
+  return rhythms.filter(payer => {
+    if (named.has(payer.key)) return false;
+    const match = spare.findIndex(rec => sameAsPayer(rec, payer));
+    if (match < 0) return true;
+    spare.splice(match, 1);
+    return false;
+  });
+}
+
 /**
  * Paydays from today through `endKey` that have not paid yet.
  *
  * A payer with an active recurring income entry of its own is left to that
- * entry, which the forecast already counts. A payday that passed without a
- * deposit is skipped, not carried forward: the payer may simply not have paid.
+ * entry, which the forecast already counts. A payday up to `PAY_GRACE_DAYS` ago
+ * with no deposit is late, and still expected; one older than that is skipped,
+ * not carried forward: the payer may simply not have paid.
  */
 export function expectedPaychecks(
   rhythms: PayerRhythm[],
@@ -113,18 +179,15 @@ export function expectedPaychecks(
   endKey: string,
   recurring: RecurringTransaction[] = [],
 ): ExpectedPaycheck[] {
-  const declared = new Set(
-    recurring
-      .filter(r => r.is_active && Number(r.amount) > 0)
-      .map(r => normalizeMerchantName(r.description))
-      .filter(Boolean),
-  );
   const expected: ExpectedPaycheck[] = [];
-  for (const payer of rhythms) {
-    if (declared.has(payer.key)) continue;
-    for (let on = addDays(payer.lastPaid, payer.gapDays); on <= endKey; on = addDays(on, payer.gapDays)) {
-      if (on < todayKey) continue;
-      expected.push({ key: payer.key, name: payer.name, on, typical: payer.typical, low: payer.low, high: payer.high });
+  for (const payer of undeclaredPayers(rhythms, recurring)) {
+    for (let on = nextPayday(payer, payer.usualDay); on <= endKey; on = nextPayday(payer, on)) {
+      const late = on < todayKey;
+      if (late && daysBetween(on, todayKey) > PAY_GRACE_DAYS) continue;
+      expected.push({
+        key: payer.key, name: payer.name, on: late ? todayKey : on, late,
+        typical: payer.typical, low: payer.low, high: payer.high,
+      });
     }
   }
   return expected.sort((a, b) => a.on.localeCompare(b.on) || b.typical - a.typical);
