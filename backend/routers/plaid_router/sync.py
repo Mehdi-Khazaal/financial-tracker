@@ -5,6 +5,8 @@ Every Plaid call goes through `facade._plaid_post` so a test that patches
 `routers.plaid_router._plaid_post` sees every request this module makes.
 """
 
+import re
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Optional
@@ -13,7 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from models.auth import User
-from models.database import Account, SessionLocal, Transaction
+from models.database import Account, SessionLocal, Transaction, utc_now
 from routers import plaid_router as facade
 from routers.plaid_router import (
     MAX_PAGINATION_RESTARTS,
@@ -32,6 +34,8 @@ from utils.logging import get_logger, kv
 from utils.push_sender import send_push_to_user
 
 logger = get_logger(__name__)
+
+SYNC_OK, SYNC_ATTENTION, SYNC_FAILED, SYNC_MISSING = "ok", "attention", "failed", "missing"
 
 
 def _plaid_amount(tx: dict) -> Decimal:
@@ -98,7 +102,6 @@ def _apply_pending_replacement(db: Session, tx: dict, user_id: int, local_acct: 
         Transaction.user_id == user_id,
         Transaction.plaid_tx_id == tx["transaction_id"],
     ).first()
-    metadata = _plaid_metadata(tx)
 
     if posted:
         # Carry the pending row's category across so a categorization the user
@@ -107,20 +110,57 @@ def _apply_pending_replacement(db: Session, tx: dict, user_id: int, local_acct: 
             posted.category_id = existing.category_id
             posted.category_source = existing.category_source
         posted.account_id = local_acct.id
-        posted.amount = _plaid_amount(tx)
-        posted.description = _plaid_description(tx, posted.description)
-        posted.transaction_date = date.fromisoformat(tx["date"])
-        _apply_metadata(posted, metadata)
+        _apply_bank_revision(db, posted, tx)
         db.delete(existing)
         return True
 
     existing.account_id = local_acct.id
-    existing.amount = _plaid_amount(tx)
-    existing.description = _plaid_description(tx, existing.description)
-    existing.transaction_date = date.fromisoformat(tx["date"])
     existing.plaid_tx_id = tx["transaction_id"]
-    _apply_metadata(existing, metadata)
+    _apply_bank_revision(db, existing, tx)
     return True
+
+
+_LEGACY_PREFIX = re.compile(r"^\[plaid:[^\]]+\]\s*")
+
+
+def _description_is_users(row: Transaction) -> bool:
+    """Whether the user wrote this description.
+
+    Recorded on every edit since the column exists. For an older edit it is
+    read off the row: a description that is neither of the bank's own names
+    can only have been typed.
+    """
+    if row.description_edited:
+        return True
+    bank_names = {row.plaid_merchant_name, row.original_description} - {None}
+    return bool(bank_names) and _LEGACY_PREFIX.sub("", row.description or "") not in bank_names
+
+
+def _apply_bank_revision(db: Session, row: Transaction, tx: dict) -> None:
+    """Bring a stored row up to date with the bank, keeping the user's edits.
+
+    A description or date the user changed stays. An amount the user changed
+    stays until the bank changes its own amount, which then wins.
+    """
+    revised = _plaid_amount(tx)
+    bank_amount = Decimal(str(row.amount if row.bank_amount is None else row.bank_amount))
+    if bank_amount != revised:
+        # The bank changed the charge, so a split made for the old amount no
+        # longer adds up; the main category stays.
+        from services import splits as split_service
+        split_service.clear_by_id(db, row.id)
+        row.amount = revised
+        row.bank_amount = None
+
+    if not _description_is_users(row):
+        row.description = _plaid_description(tx, row.description)
+
+    bank_day = date.fromisoformat(tx["date"])
+    if row.bank_date is None:
+        row.transaction_date = bank_day
+    else:
+        row.bank_date = None if bank_day == row.transaction_date else bank_day
+    _apply_metadata(row, _plaid_metadata(tx))
 
 
 def _posted_row(db: Session, tx: dict, user_id: int, local_acct: Account) -> dict:
@@ -161,7 +201,7 @@ def _apply_metadata(row: Transaction, metadata: dict) -> None:
     row.merchant_key = identity.key or None
 
 
-def _local_balance(plaid_balances: dict, is_credit: bool) -> Decimal:
+def _local_balance(plaid_balances: dict, is_credit: bool) -> Optional[Decimal]:
     """Plaid's balance, in Fintrack's sign convention.
 
     Plaid and Fintrack describe a credit card from opposite sides. Plaid states
@@ -179,8 +219,13 @@ def _local_balance(plaid_balances: dict, is_credit: bool) -> Decimal:
 
     Depository accounts are already stated from the holder's side and pass
     through untouched.
+
+    None when the bank did not give a balance. That is "unknown", never zero:
+    the caller keeps the figure it has.
     """
-    current = Decimal(str(plaid_balances.get("current") or 0))
+    if plaid_balances.get("current") is None:
+        return None
+    current = Decimal(str(plaid_balances["current"]))
     return -current if is_credit else current
 
 
@@ -204,8 +249,8 @@ def _match_local_account(
     "Savings", "Checking", "Credit Card" — make that collision ordinary rather
     than exotic.
 
-    Both ingestion paths call this, because they used to disagree: the sync
-    checked that the account was unclaimed and the initial connect did not.
+    `account_links.attach_accounts` calls this for the first connect and for
+    every sync, after looking for an account of a removed connection.
     """
     by_plaid_id = (
         db.query(Account)
@@ -244,33 +289,42 @@ def _uniform_rows(rows: list[dict]) -> list[dict]:
 
 
 # ─── Sync logic ───────────────────────────────────────────────────────────────
-def _sync_item(db: Session, item: PlaidItem, user_id: int) -> int:
+@dataclass
+class SyncReport:
+    """What a sync did besides adding rows."""
+
+    modified: int = 0
+    removed: int = 0
+    # The Item's own error as `/accounts/get` reports it. Plaid may keep
+    # answering with old data while a bank needs a new sign-in, so a sync that
+    # raised nothing is not proof that the connection works.
+    item_error: Optional[str] = None
+
+
+def _sync_item(db: Session, item: PlaidItem, user_id: int, report: Optional[SyncReport] = None) -> int:
     """Sync one Plaid item. Returns number of new transactions added."""
+    from routers.plaid_router import account_links
+
+    report = report if report is not None else SyncReport()
     added_count = 0
     cursor = item.cursor or ""
 
-    # Fetch accounts — update local balances and build plaid_account_id → Account map
     access_token = facade._item_access_token(db, item)
     accounts_data = facade._plaid_post("/accounts/get", {"access_token": access_token})
-    local_acct_cache: dict[str, Optional[Account]] = {}
+    error = (accounts_data.get("item") or {}).get("error") or {}
+    report.item_error = facade._error_code(error.get("error_code"))
 
-    for acct in accounts_data.get("accounts", []):
-        plaid_acct_id = acct["account_id"]
-        acct_name = acct.get("official_name") or acct.get("name") or "Unknown"
-        subtype = (acct.get("subtype") or "other").lower()
-        balance = _local_balance(acct["balances"], subtype in ("credit card", "credit"))
+    local_acct_cache = account_links.attach_accounts(db, item, accounts_data.get("accounts", []))
+    # Committed before paging: the lock is not held across bank calls, and a
+    # pagination restart (which rolls back) cannot lose the new balances.
+    db.commit()
 
-        local_acct = _match_local_account(db, user_id, plaid_acct_id, acct_name)
-        if local_acct is not None:
-            local_acct.plaid_account_id = plaid_acct_id
-
-        if local_acct:
-            local_acct.balance = Decimal(str(balance))
-            local_acct_cache[plaid_acct_id] = local_acct
-        else:
-            local_acct_cache[plaid_acct_id] = None
-
-    db.flush()
+    def local_account(tx: dict, page: dict) -> Account:
+        account = local_acct_cache.get(tx["account_id"])
+        if account is None:
+            account = account_links.account_for_transaction(db, item, tx["account_id"], page.get("accounts") or [])
+            local_acct_cache[tx["account_id"]] = account
+        return account
 
     # Page through /transactions/sync, committing after each page.
     #
@@ -307,6 +361,7 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int) -> int:
             # a rowcount of zero, so they are counted exactly once.
             db.rollback()
             cursor = cycle_start_cursor
+            report.modified = report.removed = 0
             item.cursor = cycle_start_cursor or None
             db.commit()
             logger.info(
@@ -315,18 +370,27 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int) -> int:
             )
             continue
 
+        # One writer per connection while a page is stored, so two syncs at once
+        # cannot both match the same waiting row.
+        db.query(PlaidItem.id).filter(PlaidItem.id == item.id).with_for_update().first()
+
         # Added — bulk insert; ON CONFLICT DO NOTHING is atomic, no race condition possible.
         # Skip pending charges entirely — they get replaced by a posted transaction with a
         # different transaction_id, forcing the user to re-categorize each time. We only
         # import posted (settled) transactions so each purchase is categorized once.
-        rows_to_add = []
+        incoming = []
         for tx in data.get("added", []):
             if tx.get("pending"):
                 continue
-            local_acct = local_acct_cache.get(tx["account_id"])
-            if not local_acct:
-                continue
+            local_acct = local_account(tx, data)
             if _apply_pending_replacement(db, tx, user_id, local_acct):
+                continue
+            incoming.append((tx, local_acct))
+        # After a reconnect the bank sends the whole history under new ids.
+        relinked = account_links.claim_waiting_rows(db, user_id, incoming)
+        rows_to_add = []
+        for tx, local_acct in incoming:
+            if tx["transaction_id"] in relinked:
                 continue
             # Same enrichment step manual entry uses, so a bank-imported row
             # gets a merchant key and a category suggestion instead of landing
@@ -350,7 +414,7 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int) -> int:
         # permanent rather than retried. This is why card accounts appeared to
         # stop syncing while checking accounts kept working: checking activity
         # changes id on settle and so arrives via `added` + `pending_transaction_id`.
-        recovered_rows = []
+        settled = []
         for tx in data.get("modified", []):
             existing = db.query(Transaction).filter(
                 Transaction.user_id == user_id,
@@ -360,36 +424,24 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int) -> int:
                 # Still unsettled — Plaid will deliver it again when it posts.
                 if tx.get("pending"):
                     continue
-                local_acct = local_acct_cache.get(tx["account_id"])
-                if not local_acct:
-                    continue
+                local_acct = local_account(tx, data)
                 # A legacy pending row (stored before pending charges were
                 # skipped) is replaced rather than duplicated.
                 if _apply_pending_replacement(db, tx, user_id, local_acct):
                     continue
-                recovered_rows.append(_posted_row(db, tx, user_id, local_acct))
+                settled.append((tx, local_acct))
                 continue
 
-            revised_amount = _plaid_amount(tx)
-            if Decimal(str(existing.amount)) != Decimal(str(revised_amount)):
-                # The bank changed the charge, so a split made for the old
-                # amount no longer adds up; the main category stays.
-                from services import splits as split_service
-                split_service.clear_by_id(db, existing.id)
-            existing.amount           = revised_amount
-            existing.description      = _plaid_description(tx, existing.description)
-            existing.transaction_date = date.fromisoformat(tx["date"])
-            for field, value in _plaid_metadata(tx).items():
-                setattr(existing, field, value)
-            identity = resolve_transaction_merchant(
-                existing.description,
-                plaid_merchant_entity_id=existing.plaid_merchant_entity_id,
-            )
-            existing.merchant_key = identity.key or None
+            _apply_bank_revision(db, existing, tx)
+            report.modified += 1
             # Only fill a category that is still empty. A category the
             # user set — or one we inferred and they left in place — is
             # never overwritten by a later sync.
             if existing.category_id is None:
+                identity = resolve_transaction_merchant(
+                    existing.description,
+                    plaid_merchant_entity_id=existing.plaid_merchant_entity_id,
+                )
                 category_id, source = suggest_transaction_category(
                     db,
                     user_id,
@@ -400,6 +452,12 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int) -> int:
                     existing.category_id = category_id
                     existing.category_source = source
 
+        relinked = account_links.claim_waiting_rows(db, user_id, settled)
+        recovered_rows = [
+            _posted_row(db, tx, user_id, local_acct)
+            for tx, local_acct in settled
+            if tx["transaction_id"] not in relinked
+        ]
         if recovered_rows:
             result = db.execute(
                 pg_insert(Transaction).values(_uniform_rows(recovered_rows)).on_conflict_do_nothing()
@@ -414,6 +472,7 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int) -> int:
             ).first()
             if existing:
                 db.delete(existing)
+                report.removed += 1
 
         cursor = data.get("next_cursor", cursor)
         item.cursor = cursor
@@ -481,7 +540,10 @@ def _notify_payday(db, user_id: int) -> bool:
         if current is None:
             return False
         title, body = paycheck_plan.payday_message(current)
-        send_push_to_user(db, user_id, title, body, url="/portfolio?tab=savings", tag="payday")
+        if send_push_to_user(db, user_id, title, body, url="/portfolio?tab=savings", tag="payday") == 0:
+            # No device took it. Not marked, so the next import within the
+            # payday window tries again.
+            return False
         paycheck_plan.mark_announced(db, user_id, current.payday.on)
         return True
     except Exception:
@@ -490,25 +552,52 @@ def _notify_payday(db, user_id: int) -> bool:
         return False
 
 
-def _do_sync_and_notify(plaid_item_db_id: int, user_id: int, source: str = SYNC_SOURCE_OTHER):
+def _do_sync_and_notify(plaid_item_db_id: int, user_id: int, source: str = SYNC_SOURCE_OTHER) -> str:
     """Background task — owns its own DB session so it outlives the request.
 
     `source` records what triggered this run so the health record can tell a
     webhook-driven sync from a button press. That distinction is the whole
     point of the observability: if every recent sync is `manual`, webhooks are
     not arriving, whatever Plaid believes it sent.
+
+    Returns `ok`, `attention` (it cannot work until the user acts), `failed`,
+    or `missing`. Only the nightly job reads it.
     """
+    from routers.plaid_router import attention
+
     db = SessionLocal()
+    started_at = utc_now()
     try:
         item = db.query(PlaidItem).filter(PlaidItem.id == plaid_item_db_id).first()
         if not item:
-            return
+            return SYNC_MISSING
+        report = SyncReport()
         try:
-            count = _sync_item(db, item, user_id)
+            count = _sync_item(db, item, user_id, report)
         except Exception as exc:
+            # The session may be mid-failure; without this the health write
+            # would fail too and the error would never be seen.
+            db.rollback()
             record_sync_health(db, item, source=source, ok=False, error=_safe_error(exc))
-            raise
-        record_sync_health(db, item, source=source, ok=True, added=count)
+            code = getattr(exc, "error_code", None)
+            if not attention.needs_user(code):
+                raise
+            attention.flag(db, item, code)
+            attention.notify(db, item.id)
+            return SYNC_ATTENTION
+        if report.item_error:
+            record_sync_health(
+                db, item, source=source, ok=False, error=f"PlaidAPIError: {report.item_error}",
+                added=count, modified=report.modified, removed=report.removed,
+            )
+            attention.flag(db, item, report.item_error)
+            attention.notify(db, item.id)
+        else:
+            record_sync_health(
+                db, item, source=source, ok=True,
+                added=count, modified=report.modified, removed=report.removed,
+            )
+            attention.clear_after_sync(db, item, started_at)
         if count > 0:
             _reconcile_recurring(db, user_id)
             _notify_budgets(db, user_id)
@@ -524,7 +613,9 @@ def _do_sync_and_notify(plaid_item_db_id: int, user_id: int, source: str = SYNC_
                     url="/transactions",
                     tag="plaid-sync",
                 )
+        return SYNC_ATTENTION if report.item_error else SYNC_OK
     except Exception:
         logger.exception("plaid_sync_failed %s", kv(item_id=plaid_item_db_id, user_id=user_id))
+        return SYNC_FAILED
     finally:
         db.close()

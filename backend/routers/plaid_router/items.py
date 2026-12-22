@@ -1,23 +1,20 @@
 """Connection lifecycle routes: Link tokens, exchange, list, disconnect,
 remove-local, sync, sync-status, replay and reset."""
 
-from decimal import Decimal
-
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from models.auth import User
-from models.database import Account, Transaction, get_db
+from models.database import Transaction, get_db
 from routers import plaid_router as facade
 from routers.plaid_router import (
     PLAID_DAYS_REQUESTED,
-    PLAID_TO_ACCOUNT_TYPE,
     SYNC_SOURCE_MANUAL,
     PlaidItemNotFound,
 )
+from routers.plaid_router import account_links, attention
 from routers.plaid_router.models import PlaidItem
 from routers.plaid_router.schemas import ExchangeTokenRequest, PlaidItemResponse
-from routers.plaid_router.sync import _local_balance, _match_local_account
 from utils.auth import get_current_user
 from utils.logging import get_logger, kv
 from utils.secret_box import encrypt_secret
@@ -91,6 +88,9 @@ def create_update_link_token(
     }
     if facade.PLAID_WEBHOOK_URL:
         body["webhook"] = facade.PLAID_WEBHOOK_URL
+    if item.new_accounts_at is not None or item.attention_reason == attention.USER_ACCOUNT_REVOKED:
+        # Only this lets the user add or restore an account in update mode.
+        body["update"] = {"account_selection_enabled": True}
 
     data = facade._plaid_post("/link/token/create", body)
     # Only what Link needs plus what the caller already knows. No access token,
@@ -134,11 +134,18 @@ def exchange_token(
             )
         institution_name = institution_name or "Bank"
 
-    if db.query(PlaidItem).filter(
+    previous = db.query(PlaidItem).filter(
         PlaidItem.user_id == current_user.id,
         PlaidItem.institution_name == institution_name,
-    ).first():
-        raise HTTPException(status_code=400, detail=f"{institution_name} is already connected.")
+    ).first()
+    if previous is not None:
+        if previous.attention_reason not in attention.GONE:
+            raise HTTPException(status_code=400, detail=f"{institution_name} is already connected.")
+        # The old connection no longer exists at the bank, and this one
+        # replaces it. Its accounts are adopted below, history included.
+        account_links.release_accounts(db, previous)
+        db.delete(previous)
+        db.flush()
 
     item = PlaidItem(
         user_id=current_user.id,
@@ -150,30 +157,20 @@ def exchange_token(
     db.commit()
     db.refresh(item)
 
-    # Create a local account for each Plaid account, keyed by plaid_account_id
-    acct_data = facade._plaid_post("/accounts/get", {"access_token": access_token})
-    for acct in acct_data.get("accounts", []):
-        plaid_acct_id = acct["account_id"]
-        acct_name     = acct.get("official_name") or acct.get("name") or institution_name
-        acct_type     = PLAID_TO_ACCOUNT_TYPE.get((acct.get("subtype") or "other").lower(), "checking")
-        balance       = _local_balance(acct["balances"], acct_type == "credit_card")
+    # The connection is saved, so a failure from here on must not read as "not
+    # connected": the background sync, and the nightly one after it, create
+    # whatever is missing.
+    try:
+        data = facade._plaid_post("/accounts/get", {"access_token": access_token})
+        account_links.attach_accounts(db, item, data.get("accounts", []))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning(
+            "plaid_first_account_list_failed %s",
+            kv(user_id=current_user.id, item_id=item.id, error_type=type(exc).__name__),
+        )
 
-        existing = _match_local_account(db, current_user.id, plaid_acct_id, acct_name)
-
-        if existing:
-            existing.plaid_account_id = plaid_acct_id
-            existing.balance = Decimal(str(balance))
-        else:
-            db.add(Account(
-                user_id=current_user.id,
-                name=acct_name,
-                type=acct_type,
-                balance=balance,
-                currency="USD",
-                plaid_account_id=plaid_acct_id,
-            ))
-
-    db.commit()
     background.add_task(facade._do_sync_and_notify, item.id, current_user.id, SYNC_SOURCE_MANUAL)
     return {"message": f"{institution_name} connected successfully.", "item_id": item_id}
 
@@ -236,6 +233,7 @@ def disconnect_item(item_id: int, db: Session = Depends(get_db), current_user: U
         )
 
     try:
+        account_links.release_accounts(db, item)
         db.delete(item)
         db.commit()
     except Exception as exc:
@@ -279,12 +277,34 @@ def remove_item_locally(item_id: int, db: Session = Depends(get_db), current_use
         "plaid_item_removed_locally_without_remote_confirmation %s",
         kv(item_id=item.id, user_id=current_user.id),
     )
+    account_links.release_accounts(db, item)
     db.delete(item)
     db.commit()
     return {
         "message": "Connection removed from Fintrack. Plaid removal was not confirmed.",
         "remote_removal_confirmed": False,
     }
+
+
+@router.post("/items/{item_id}/reconnected")
+def item_reconnected(
+    item_id: int,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The user finished Link's update mode for this connection.
+
+    Plaid sends no webhook for a repair made in our own app, and a sync that
+    works does not prove a "will disconnect soon" warning was dealt with, so
+    this is what ends the episode. The sync that follows checks the claim.
+    """
+    item = _owned_item(db, item_id, current_user.id)
+    item.new_accounts_at = None
+    attention.clear(db, item)
+    db.commit()
+    background.add_task(facade._do_sync_and_notify, item.id, current_user.id, SYNC_SOURCE_MANUAL)
+    return {"message": "Syncing."}
 
 
 @router.post("/sync")
@@ -341,6 +361,7 @@ def sync_status(
                 "last_added_count": item.last_added_count,
                 "last_modified_count": item.last_modified_count,
                 "last_removed_count": item.last_removed_count,
+                **attention.public_state(item),
             }
             for item in items
         ]
@@ -455,6 +476,7 @@ def reset_plaid_data(
             Transaction.plaid_tx_id.isnot(None),
         ).delete(synchronize_session=False)
         for item in items:
+            account_links.release_accounts(db, item)
             db.delete(item)
         db.commit()
     except Exception as exc:

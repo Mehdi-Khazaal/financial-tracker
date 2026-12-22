@@ -142,6 +142,13 @@ def test_the_row_shape_is_exactly_what_polling_needs(client, auth_headers, item,
         "last_added_count",
         "last_modified_count",
         "last_removed_count",
+        # Read by the Dashboard strip, which must not cause a Plaid call either.
+        "last_success_at",
+        "attention_reason",
+        "attention_since",
+        "attention_action",
+        "stale_days",
+        "new_accounts_at",
     }
 
 

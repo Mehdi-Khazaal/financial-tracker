@@ -13,6 +13,7 @@ from models.database import (
 )
 from models.auth import User
 from models.schemas import AccountCreate, AccountUpdate, AccountResponse
+from routers.plaid_router import account_links
 from utils.auth import get_current_user
 from utils.etag import check_etag, compute_user_etag, set_etag_headers
 
@@ -84,5 +85,6 @@ def delete_account(account_id: int, db: Session = Depends(get_db), current_user:
             status_code=status.HTTP_409_CONFLICT,
             detail="Account with financial history cannot be deleted",
         )
+    account_links.ignore_account(db, account)
     db.delete(account)
     db.commit()

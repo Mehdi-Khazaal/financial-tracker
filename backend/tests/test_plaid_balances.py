@@ -49,9 +49,10 @@ def test_a_depository_balance_passes_through(plaid_current):
     assert _local_balance({"current": plaid_current}, False) == Decimal(str(plaid_current))
 
 
-def test_a_missing_balance_is_zero_not_an_error():
-    assert _local_balance({}, True) == Decimal("0")
-    assert _local_balance({"current": None}, False) == Decimal("0")
+def test_a_missing_balance_is_unknown_not_zero():
+    assert _local_balance({}, True) is None
+    assert _local_balance({"current": None}, False) is None
+    assert _local_balance({"current": 0}, False) == Decimal("0")
 
 
 def test_the_old_collapse_is_gone():

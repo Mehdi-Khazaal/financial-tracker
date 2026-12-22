@@ -75,6 +75,18 @@ flowchart LR
 
 **Splits** (`services/splits.py`) never move money. Lines add up exactly to the parent, and the parent keeps the largest line's category. Budgets, the assistant's category totals and the analytics category views read the lines. An amount change, recategorizing the whole transaction, or a bank revision drops the split.
 
+**Whose balance it is** (`services/bank_balance.py`). A bank-linked account's balance is the bank's own figure, replaced whole on every sync (`accounts.bank_balance_at` says when). An entry may be taken out of a balance only if it is in it:
+
+| Entry | On an account no bank has set | On an account with a bank figure |
+|---|---|---|
+| Imported by the bank | counts (it was moved there by hand) | never moves the balance: add, edit, move or delete |
+| Typed, posted by a bill, or a transfer | counts | counts until the bank's next figure replaces it; after that, editing or undoing it changes nothing |
+| From a CSV file | counts | as typed, and only if dated after the bank's figure: older rows are history the bank already counted |
+
+Moving a row between accounts applies the rule to each side. Undoing an import or a transfer applies it to each row and each side. After a disconnect the last bank figure is the starting point, and what is typed from then on counts.
+
+**Edits to an imported row survive the bank.** The bank's own date and amount are kept beside the user's (`bank_date`, `bank_amount`), and a typed description is marked. A later Plaid `modified` never overwrites an edited description or date; an edited amount holds until the bank changes its own amount.
+
 ## Money definitions
 
 Each figure has one definition on the server and, where the screens compute it too, one mirror in `frontend/src/features`. Tests pin the same cases on both sides.
@@ -129,9 +141,20 @@ sequenceDiagram
   S-->>P: (next page)
 ```
 
-Sync health for each item (last source, counts, errors) is recorded and shown in Settings → Connections.
+Sync health for each item (last source, counts, errors) is recorded and shown in Settings → Connections. Plaid sends errors as HTTP 4xx with a JSON body, so `_plaid_post` reads the `error_code` before judging the status.
+
+**When a connection breaks** (`routers/plaid_router/attention.py`): an ITEM webhook, a sync that fails with a sign-in error, or three days without a successful sync opens one *episode* on the item (`attention_reason`, `_since`, `_notified_at`). It is pushed once, shown on the Dashboard and in Connections, and ends with a successful sync, `LOGIN_REPAIRED`, or the user finishing Reconnect (`POST /plaid/items/{id}/reconnected`). A coming disconnect is not ended by a sync, since syncs still work until it happens. `POST /cron/sync-banks` retries every night whatever has not synced for about a day.
+
+**No row without a home**: every sync creates accounts it has not seen, with the same rules as the first connect (`account_links.attach_accounts`). An empty account the user deleted stays deleted until the bank sends a transaction for it. A balance the bank leaves null keeps the last figure.
+
+**Connecting a bank again** (`routers/plaid_router/account_links.py`): a new connection gives every account and transaction a new id. Removing a connection keeps each account's bank and last digits and marks its imported rows `relink_pending`. A reconnect adopts an old account when exactly one fits (same bank, same last digits plus name or type; or same name and type when digits are missing). Its transactions then claim the waiting rows one for one by account, amount and the bank's date, so categories, splits, notes and links stay. Two equal purchases stay two. Any unclear case is left as a visible duplicate.
 
 After a sync that imported anything, a paycheck from a paycheck-plan payer within the last six days sends one "Payday" push with the split, in place of the generic "Bank sync complete" push (`_notify_payday` in `routers/plaid_router/sync.py`).
+
+## Alerts and scheduled jobs
+
+- **Push** (`utils/push_sender.py`): returns how many devices took it, `None` when there is nobody to send to, `0` when there were devices and none got it. A once-only alert marks itself sent first and takes the mark back on `0`. Devices answering 404 or 410 are removed. The app posts its current subscription again at start.
+- **Cron heartbeat** (`services/cron_runs.py`): every `/cron/*` route goes through `_run`, which records the start and the outcome in `cron_runs`. Users are handled one by one; if any failed, the rest still run and the route answers 500. A bank waiting for a sign-in is not a failure. Settings → Admin lists the jobs and which are late. Stored errors are counts or exception type names, never their text.
 
 ## Assistant
 

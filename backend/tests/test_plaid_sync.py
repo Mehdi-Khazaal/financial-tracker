@@ -182,7 +182,7 @@ def test_pending_transactions_are_skipped(db_session, user, account, plaid_item,
     assert db_session.query(Transaction).filter_by(plaid_tx_id="tx-pending").count() == 0
 
 
-def test_transactions_for_unmapped_accounts_are_skipped(
+def test_transactions_for_unlisted_accounts_get_an_account_and_are_kept(
     db_session, user, account, plaid_item, monkeypatch
 ):
     added = _sync(
@@ -190,7 +190,11 @@ def test_transactions_for_unmapped_accounts_are_skipped(
         [{"added": [_tx("tx-other", account_id="unknown-account")]}],
         monkeypatch,
     )
-    assert added == 0
+    # The cursor moves past this row, so skipping it would lose it for good.
+    assert added == 1
+    row = db_session.query(Transaction).filter_by(plaid_tx_id="tx-other").one()
+    owner = db_session.query(Account).filter_by(plaid_account_id="unknown-account").one()
+    assert (row.account_id, owner.user_id, owner.balance) == (owner.id, user.id, 0)
 
 
 def test_multiple_pages_are_all_ingested(db_session, user, account, plaid_item, monkeypatch):
@@ -336,17 +340,18 @@ def test_modified_recovery_does_not_duplicate_on_replay(
     assert db_session.query(Transaction).filter_by(plaid_tx_id="tx-card").count() == 1
 
 
-def test_modified_for_an_unknown_account_is_skipped(
+def test_modified_for_an_unlisted_account_is_kept_too(
     db_session, user, account, plaid_item, monkeypatch
 ):
-    """The recovery path must not invent a row with no account to hang it on."""
+    """The recovery path gets the account the same way `added` does."""
     added = _sync(
         db_session, plaid_item, user,
         [{"modified": [_tx("tx-card", account_id="plaid-acct-unknown")]}],
         monkeypatch,
     )
-    assert added == 0
-    assert db_session.query(Transaction).filter_by(plaid_tx_id="tx-card").count() == 0
+    assert added == 1
+    row = db_session.query(Transaction).filter_by(plaid_tx_id="tx-card").one()
+    assert row.account.plaid_account_id == "plaid-acct-unknown"
 
 
 def test_modified_never_overwrites_a_user_chosen_category(

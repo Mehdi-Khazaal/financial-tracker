@@ -19,6 +19,7 @@ from routers.plaid_router import (
     SYNC_SOURCE_WEBHOOK,
     WEBHOOK_KEY_CACHE_MAX_ENTRIES,
     WEBHOOK_MAX_AGE_SECONDS,
+    attention,
 )
 from routers.plaid_router.models import PlaidItem
 from utils.limiter import limiter
@@ -122,6 +123,40 @@ def _stamp_webhook(item_id: str, webhook_code: str) -> tuple[int, int] | None:
         db.close()
 
 
+def _handle_item_webhook(plaid_item_db_id: int, user_id: int, code: str, error_code: str | None) -> None:
+    """Record what the bank said about the connection and tell the user once."""
+    db = SessionLocal()
+    try:
+        item = db.query(PlaidItem).filter(PlaidItem.id == plaid_item_db_id).first()
+        if item is None:
+            return
+        if code == "LOGIN_REPAIRED":
+            if item.attention_reason not in attention.GONE:
+                attention.clear(db, item)
+        elif code == "NEW_ACCOUNTS_AVAILABLE":
+            if attention.flag_new_accounts(db, item):
+                attention.notify_new_accounts(db, item)
+            return
+        elif code == "ERROR":
+            attention.flag(db, item, error_code or "ITEM_LOGIN_REQUIRED")
+            attention.notify(db, item.id)
+            return
+        elif code in attention.SURVIVES_A_SYNC:
+            attention.flag(db, item, code)
+            attention.notify(db, item.id)
+            return
+        else:
+            return
+    except Exception:
+        db.rollback()
+        logger.exception("plaid_item_webhook_failed %s", kv(item_id=plaid_item_db_id, code=code))
+        return
+    finally:
+        db.close()
+    # Repaired somewhere else: fetch what was missed.
+    facade._do_sync_and_notify(plaid_item_db_id, user_id, SYNC_SOURCE_WEBHOOK)
+
+
 @router.post("/webhook")
 @limiter.limit("300/minute")
 async def plaid_webhook(request: Request, background: BackgroundTasks):
@@ -155,5 +190,11 @@ async def plaid_webhook(request: Request, background: BackgroundTasks):
         found = await run_in_threadpool(_stamp_webhook, item_id, webhook_code)
         if found is not None:
             background.add_task(facade._do_sync_and_notify, found[0], found[1], SYNC_SOURCE_WEBHOOK)
+    elif webhook_type == "ITEM" and isinstance(item_id, str) and isinstance(webhook_code, str):
+        found = await run_in_threadpool(_stamp_webhook, item_id, webhook_code)
+        if found is not None:
+            error = payload.get("error")
+            error_code = facade._error_code(error.get("error_code")) if isinstance(error, dict) else None
+            background.add_task(_handle_item_webhook, found[0], found[1], webhook_code, error_code)
 
     return {"status": "ok"}

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import get_db
 from routers import plaid_router as facade
-from routers.plaid_router import _BASE_URLS, _safe_error
+from routers.plaid_router import _BASE_URLS, _safe_error, attention
 from routers.plaid_router.models import PlaidItem
 from utils.auth import get_current_user
 from utils.logging import get_logger, kv
@@ -105,6 +105,7 @@ def sync_health(
             "last_added_count": item.last_added_count,
             "last_modified_count": item.last_modified_count,
             "last_removed_count": item.last_removed_count,
+            **attention.public_state(item),
         }
         # Plaid's view. One Item failing must not hide the others.
         try:

@@ -106,7 +106,18 @@ class PlaidMutationDuringPagination(Exception):
 PLAID_ITEM_NOT_FOUND = "ITEM_NOT_FOUND"
 
 
-class PlaidItemNotFound(HTTPException):
+class PlaidAPIError(HTTPException):
+    """Plaid answered with an error. Carries its `error_code`, nothing else.
+
+    A 502 with generic text to any caller that does not look at the code.
+    """
+
+    def __init__(self, error_code: Optional[str] = None) -> None:
+        super().__init__(status_code=502, detail="Plaid returned an error")
+        self.error_code = error_code
+
+
+class PlaidItemNotFound(PlaidAPIError):
     """Plaid says this Item no longer exists.
 
     Subclasses `HTTPException` deliberately: every existing caller catches or
@@ -117,7 +128,15 @@ class PlaidItemNotFound(HTTPException):
     """
 
     def __init__(self) -> None:
-        super().__init__(status_code=502, detail="Plaid returned an error")
+        super().__init__(PLAID_ITEM_NOT_FOUND)
+
+
+_ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,59}")
+
+
+def _error_code(value) -> Optional[str]:
+    """Plaid's error code if it looks like one. Anything else is not stored."""
+    return value if isinstance(value, str) and _ERROR_CODE.fullmatch(value) else None
 
 
 # ─── Plaid API helper ─────────────────────────────────────────────────────────
@@ -129,16 +148,20 @@ def _plaid_post(path: str, body: dict) -> dict:
     except requests.RequestException as exc:
         logger.warning("plaid_request_failed %s", kv(path=path, error=_scrub_secrets(str(exc))))
         raise HTTPException(status_code=502, detail="Plaid is temporarily unavailable")
-    if not resp.ok:
-        logger.warning("plaid_response_error %s", kv(path=path, status_code=resp.status_code))
-        raise HTTPException(status_code=502, detail="Plaid returned an error")
+    # Plaid sends its errors as HTTP 4xx *with* a JSON body, so the body is read
+    # before the status is judged: the code inside decides the recovery.
     try:
         data = resp.json()
     except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        if not resp.ok:
+            logger.warning("plaid_response_error %s", kv(path=path, status_code=resp.status_code))
+            raise PlaidAPIError()
         logger.warning("plaid_invalid_response %s", kv(path=path))
         raise HTTPException(status_code=502, detail="Plaid returned an invalid response")
     if data.get("error_code"):
-        error_code = data.get("error_code")
+        error_code = _error_code(data.get("error_code"))
         logger.warning("plaid_api_error %s", kv(path=path, error_code=error_code))
         # Surfaced as its own type because it has a *specific* required
         # recovery — restart pagination from the original cursor — rather
@@ -150,7 +173,10 @@ def _plaid_post(path: str, body: dict) -> dict:
         # because it *is* a 502 to anyone not looking for it.
         if error_code == PLAID_ITEM_NOT_FOUND:
             raise PlaidItemNotFound()
-        raise HTTPException(status_code=502, detail="Plaid returned an error")
+        raise PlaidAPIError(error_code)
+    if not resp.ok:
+        logger.warning("plaid_response_error %s", kv(path=path, status_code=resp.status_code))
+        raise PlaidAPIError()
     return data
 
 
@@ -164,6 +190,7 @@ def _item_access_token(db: Session, item: PlaidItem) -> str:
 
 SYNC_SOURCE_WEBHOOK = "webhook"
 SYNC_SOURCE_MANUAL = "manual"
+SYNC_SOURCE_NIGHTLY = "nightly"
 SYNC_SOURCE_OTHER = "other"
 
 # Error text is truncated before storage. The column is diagnostic, not a log
@@ -190,7 +217,8 @@ def _scrub_secrets(text: str) -> str:
 
 def _safe_error(exc: BaseException) -> str:
     """A short, credential-free description of a failure."""
-    return _scrub_secrets(f"{type(exc).__name__}: {exc}")[:_MAX_STORED_ERROR]
+    detail = getattr(exc, "error_code", None) or exc
+    return _scrub_secrets(f"{type(exc).__name__}: {detail}")[:_MAX_STORED_ERROR]
 
 
 def record_sync_health(
@@ -216,6 +244,8 @@ def record_sync_health(
         item.last_sync_at = utc_now()
         item.last_sync_source = source
         item.last_sync_ok = ok
+        if ok:
+            item.last_success_at = item.last_sync_at
         item.last_sync_error = None if ok else (error or "")[:_MAX_STORED_ERROR]
         if added is not None:
             item.last_added_count = added
@@ -238,6 +268,7 @@ def record_sync_health(
 # (`facade.<name>`) — that is what keeps the tests' monkeypatches on
 # `routers.plaid_router` effective and the behaviour byte-for-byte unchanged.
 from routers.plaid_router.sync import (  # noqa: E402
+    _apply_bank_revision,
     _apply_metadata,
     _apply_pending_replacement,
     _do_sync_and_notify,
