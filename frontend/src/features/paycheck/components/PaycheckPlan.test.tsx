@@ -4,14 +4,17 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import '@testing-library/jest-dom';
 import PaycheckPlanCard, { daysUntil } from './PaycheckPlanCard';
 import PaycheckPlanSheet from './PaycheckPlanSheet';
-import { savePaycheckPlan, tickPaycheckLine, untickPaycheckLine } from '../../../utils/api';
-import type { Account, PaycheckPlan, SavingsGoal } from '../../../types';
+import { MemoryRouter } from 'react-router-dom';
+import { answerPayer, dismissPayday, savePaycheckPlan, tickPaycheckLine, untickPaycheckLine } from '../../../utils/api';
+import type { Account, PaycheckPlan, PaydayLine, PlanTarget, SavingsGoal } from '../../../types';
 
 vi.mock('../../../utils/api', () => ({
   __esModule: true,
   savePaycheckPlan: vi.fn(),
   tickPaycheckLine: vi.fn(),
   untickPaycheckLine: vi.fn(),
+  answerPayer: vi.fn(),
+  dismissPayday: vi.fn(),
 }));
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn(), confirm: vi.fn() }));
 vi.mock('../../../context/ToastContext', () => ({ useToast: () => toast }));
@@ -140,7 +143,126 @@ describe('PaycheckPlanCard', () => {
   });
 });
 
+const target = (over: Partial<PlanTarget['years'][number]> = {}): PlanTarget => ({
+  account_id: 60, name: 'Fidelity Roth IRA', kind_label: 'Roth IRA',
+  years: [{ year: 2026, limit_estimated: false, remaining: '2000', over: '0', deadline: '2027-04-15', suggested: '181', paydays_left: 11, ...over }],
+});
+const rothLine = (over: Partial<PaydayLine> = {}): PaydayLine => ({
+  id: 12, goal_id: null, investment_account_id: 60, goal_name: 'Fidelity Roth IRA', amount: '300.00',
+  account_id: null, account_name: null, done: false, set_aside: false, deposited: '0', ...over,
+});
+
+describe('a line into a retirement account', () => {
+  const show = (line: PaydayLine, years = target()) => render(
+    <MemoryRouter>
+      <PaycheckPlanCard plan={{ ...configured({ lines: [line] }), investment_targets: [years] }} goals={goals} accounts={accounts}
+        today={TODAY} onPlanChange={vi.fn()} onGoalsChanged={vi.fn()} />
+    </MemoryRouter>,
+  );
+
+  it('has no button to tick and points to Review until the deposit is in', () => {
+    show(rothLine());
+    expect(screen.queryByRole('button', { name: /Fidelity Roth IRA/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Done when its deposit is added')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Review the deposit into Fidelity Roth IRA' })).toHaveAttribute('href', '/transactions?tab=transactions');
+  });
+
+  it('shows a partial deposit and the finished one', () => {
+    const { unmount } = show(rothLine({ deposited: '100.00' }));
+    expect(screen.getByText(/of/, { selector: 'p.truncate' })).toHaveTextContent('$100.00 of $300.00 put in');
+    unmount();
+    show(rothLine({ deposited: '300.00', done: true }));
+    expect(screen.getByText(/put in/)).toHaveTextContent('$300.00 put in');
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('warns when what is left of the line is more than the room', () => {
+    const { unmount } = show(rothLine(), target({ remaining: '200' }));
+    expect(screen.getByText(/Only \$200\.00 of room is left for 2026/)).toBeInTheDocument();
+    unmount();
+    show(rothLine({ deposited: '100' }), target({ remaining: '200' }));
+    expect(screen.queryByText(/room is left/)).not.toBeInTheDocument();
+  });
+});
+
+describe('questions about payers', () => {
+  const clinic = { merchant_key: 'clinic', name: 'New Clinic', count: 2, typical_amount: '900', gap_days: 14, last_on: '2026-11-09' };
+
+  it('adds a new payer, or remembers that it is not a paycheck, with one tap', async () => {
+    const onPlanChange = vi.fn();
+    (answerPayer as Mock).mockResolvedValue({ data: configured() });
+    renderCard({ ...configured(), new_payers: [clinic] }, { onPlanChange });
+
+    expect(screen.getByText('New regular deposit from New Clinic. Is this a paycheck?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, add it: New Clinic' }));
+    await waitFor(() => expect(answerPayer).toHaveBeenCalledWith(clinic, 'paycheck'));
+    expect(onPlanChange).toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Not a paycheck: New Clinic' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Not a paycheck: New Clinic' }));
+    await waitFor(() => expect(answerPayer).toHaveBeenLastCalledWith(clinic, 'not_paycheck'));
+  });
+
+  it('offers to take out a payer that went quiet', async () => {
+    (answerPayer as Mock).mockResolvedValue({ data: configured() });
+    const quiet = { merchant_key: 'philips', name: 'PHILIPS', last_on: '2026-09-20' };
+    renderCard({ ...configured(), quiet_payers: [quiet] });
+    expect(screen.getByText('PHILIPS has not paid since Sep 20. Take it out of the plan?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Take it out: PHILIPS' }));
+    await waitFor(() => expect(answerPayer).toHaveBeenCalledWith(quiet, 'retire'));
+  });
+
+  it('shows only the question on the Dashboard when no payday is current', () => {
+    render(<PaycheckPlanCard dashboard="question" plan={{ ...configured(), new_payers: [clinic] }} goals={goals} accounts={accounts}
+      today={TODAY} onPlanChange={vi.fn()} onGoalsChanged={vi.fn()} />);
+    expect(screen.getByText(/Is this a paycheck/)).toBeInTheDocument();
+    expect(screen.queryByText('Free to spend')).not.toBeInTheDocument();
+  });
+});
+
+it('can be put away on the Dashboard only', async () => {
+  (dismissPayday as Mock).mockResolvedValue({ data: configured() });
+  const { unmount } = renderCard(configured());
+  expect(screen.queryByRole('button', { name: 'Hide this payday' })).not.toBeInTheDocument();
+  unmount();
+  render(<PaycheckPlanCard dashboard="split" plan={configured()} goals={goals} accounts={accounts} today={TODAY}
+    onPlanChange={vi.fn()} onGoalsChanged={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Hide this payday' }));
+  await waitFor(() => expect(dismissPayday).toHaveBeenCalledWith('2026-11-07'));
+});
+
+it('undoes a tick on the payday it was made for', async () => {
+  (untickPaycheckLine as Mock).mockResolvedValue({ data: configured() });
+  renderCard(configured({ lines: [{ ...line, done: true, set_aside: false, ticked_on: '2026-11-08' }] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Undo Summer 2027' }));
+  await waitFor(() => expect(untickPaycheckLine).toHaveBeenCalledWith('2026-11-08', 11));
+});
+
 describe('PaycheckPlanSheet', () => {
+  it('puts an amount into a retirement account from the suggested pace', async () => {
+    (savePaycheckPlan as Mock).mockResolvedValue({ data: configured() });
+    render(<PaycheckPlanSheet isOpen onClose={vi.fn()} plan={{ ...unconfigured, investment_targets: [target()] }} goals={goals}
+      accounts={accounts} onSaved={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '$181 fills 2026 by Apr 15, 2027' }));
+    expect(screen.getByLabelText('Fidelity Roth IRA')).toHaveValue(181);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Fidelity Roth IRA'), { target: { value: '300' } });
+    expect(screen.getByRole('status')).toHaveTextContent('At this amount you reach the 2026 limit after 6 paydays.');
+    fireEvent.change(screen.getByLabelText('Fidelity Roth IRA'), { target: { value: '2500' } });
+    expect(screen.getByRole('status')).toHaveTextContent('Only $2,000.00 of room is left for 2026.');
+    fireEvent.change(screen.getByLabelText('Fidelity Roth IRA'), { target: { value: '300' } });
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /Passavant/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save plan' }));
+    await waitFor(() => expect(savePaycheckPlan).toHaveBeenCalledWith({
+      sources: [{ merchant_key: 'philips', name: 'PHILIPS' }],
+      lines: [{ investment_account_id: 60, amount: 300 }],
+      notify: true,
+      not_paychecks: [{ merchant_key: 'passavant', name: 'Passavant' }],
+    }));
+  });
+
+
   it('starts with the suggested payers ticked and saves what was entered', async () => {
     (savePaycheckPlan as Mock).mockResolvedValue({ data: configured() });
     const onSaved = vi.fn();

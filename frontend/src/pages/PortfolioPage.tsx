@@ -291,7 +291,7 @@ const PortfolioPage: React.FC = () => {
   const goalPlan = useMemo(() => {
     const perMonth = Number(paycheckPlan?.paydays_per_month) || 0;
     const fromPaychecks = new Map<number, number>(
-      (paycheckPlan?.configured ? paycheckPlan.lines : []).map(l => [l.goal_id, (Number(l.amount) || 0) * perMonth]),
+      (paycheckPlan?.configured ? paycheckPlan.lines : []).map(l => [l.goal_id ?? 0, (Number(l.amount) || 0) * perMonth]),
     );
     // Funded from a usual month: big one-offs are what goals are for.
     const rateUsable = usual.usualMonthlySaved != null && savings.averageMonths >= MIN_PROJECTION_MONTHS;
