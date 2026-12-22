@@ -23,6 +23,7 @@ const Signup: React.FC = () => {
       .catch(() => { if (!cancelled) setPolicy({ open: true, invite_required: false }); });
     return () => { cancelled = true; };
   }, []);
+  const closed = policy !== null && !policy.open;
   const { signup } = useAuth();
   const navigate = useNavigate();
 
@@ -108,7 +109,7 @@ const Signup: React.FC = () => {
             marginBottom: '0.5rem',
             textAlign: 'center',
           }}>
-            Create account
+            {closed ? 'Sign-ups are closed' : 'Create account'}
           </h1>
 
           <p style={{
@@ -118,7 +119,7 @@ const Signup: React.FC = () => {
             color: 'var(--muted)',
             margin: 0,
           }}>
-            Start your financial journey
+            {closed ? 'Fintrack is not taking new accounts right now' : 'Start your financial journey'}
           </p>
         </div>
 
@@ -149,6 +150,16 @@ const Signup: React.FC = () => {
             </div>
           )}
 
+          {closed ? (
+            <div role="status">
+              <p style={{ fontSize: '14px', color: 'var(--muted)', lineHeight: 1.6, margin: 0, marginBottom: '1.25rem' }}>
+                If you already have an account, it works as before.
+              </p>
+              <Link to="/login" className="btn-gradient pressable" style={{ minHeight: 48, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 15 }}>
+                Sign in
+              </Link>
+            </div>
+          ) : (
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
             <div>
@@ -239,16 +250,10 @@ const Signup: React.FC = () => {
               </div>
             )}
 
-            {policy && !policy.open && (
-              <p role="status" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--muted)', lineHeight: 1.6 }}>
-                Sign-ups are closed for now. If you already have an account you can still sign in.
-              </p>
-            )}
-
             {/* Submit */}
             <button
               type="submit"
-              disabled={loading || (policy !== null && !policy.open)}
+              disabled={loading}
               style={{
                 width: '100%',
                 padding: '15px',
@@ -292,10 +297,11 @@ const Signup: React.FC = () => {
             </button>
 
           </form>
+          )}
         </div>
 
         {/* Footer */}
-        <div style={{
+        {!closed && <div style={{
           animation: 'authReveal 0.65s cubic-bezier(.32,1,.4,1) both',
           animationDelay: '0.32s',
         }}>
@@ -350,7 +356,7 @@ const Signup: React.FC = () => {
             }}>Fintrack</span>
             <div style={{ flex: 1, height: '1px', background: 'var(--line)' }} />
           </div>
-        </div>
+        </div>}
 
       </div>
     </div>

@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import LogoMark from '../components/LogoMark';
+import { getSignupPolicy } from '../utils/api';
 
 /**
  * The public front door at `/` for someone who is not signed in.
@@ -40,7 +41,20 @@ const SAMPLE = [
   { label: 'Recurring due', value: '$412.00', tone: 'var(--fg)' },
 ];
 
-const Landing: React.FC = () => (
+const Landing: React.FC = () => {
+  // Null until the server answers. "Create account" waits for it, so a closed
+  // Fintrack never offers a door that does not open.
+  const [open, setOpen] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    getSignupPolicy()
+      .then(res => { if (!cancelled) setOpen(res.data.open); })
+      // Unknown: offer it. The sign-up page says so itself if it is closed.
+      .catch(() => { if (!cancelled) setOpen(true); });
+    return () => { cancelled = true; };
+  }, []);
+
+  return (
   <main className="min-h-dvh" style={{ backgroundColor: 'var(--bg)', color: 'var(--fg)' }}>
     {/* Top bar */}
     <header className="mx-auto w-full max-w-6xl px-4 md:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-4 flex items-center justify-between">
@@ -52,9 +66,11 @@ const Landing: React.FC = () => (
         <Link to="/login" className="btn-ghost pressable px-4" style={{ minHeight: 44, display: 'inline-flex', alignItems: 'center', fontSize: 13 }}>
           Sign in
         </Link>
-        <Link to="/signup" className="btn-gradient pressable px-4" style={{ minHeight: 44, display: 'inline-flex', alignItems: 'center', fontSize: 13 }}>
-          Create account
-        </Link>
+        {open && (
+          <Link to="/signup" className="btn-gradient pressable px-4" style={{ minHeight: 44, display: 'inline-flex', alignItems: 'center', fontSize: 13 }}>
+            Create account
+          </Link>
+        )}
       </nav>
     </header>
 
@@ -73,14 +89,16 @@ const Landing: React.FC = () => (
           goals and an analyst that reads your ledger — on your phone, without the confetti.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
-          <Link to="/signup" className="btn-gradient pressable px-5" style={{ minHeight: 48, display: 'inline-flex', alignItems: 'center', fontSize: 15 }}>
-            Start tracking
-          </Link>
-          <Link to="/login" className="btn-ghost pressable px-5" style={{ minHeight: 48, display: 'inline-flex', alignItems: 'center', fontSize: 15 }}>
-            I have an account
+          {open && (
+            <Link to="/signup" className="btn-gradient pressable px-5" style={{ minHeight: 48, display: 'inline-flex', alignItems: 'center', fontSize: 15 }}>
+              Start tracking
+            </Link>
+          )}
+          <Link to="/login" className={`${open ? 'btn-ghost' : 'btn-gradient'} pressable px-5`} style={{ minHeight: 48, display: 'inline-flex', alignItems: 'center', fontSize: 15 }}>
+            {open ? 'I have an account' : 'Sign in'}
           </Link>
         </div>
-        <p className="label mt-6" style={{ color: 'var(--dim)' }}>Free while in beta · Export or delete everything, any time</p>
+        <p className="label mt-6" style={{ color: 'var(--dim)' }}>{open === false ? 'Sign-ups are closed for now' : 'Free while in beta'} · Export or delete everything, any time</p>
       </div>
 
       {/* Example: a screen of the app with illustrative numbers */}
@@ -147,6 +165,7 @@ const Landing: React.FC = () => (
       <Link to="/terms" style={{ color: 'var(--muted)' }}>Terms</Link>
     </footer>
   </main>
-);
+  );
+};
 
 export default Landing;

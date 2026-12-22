@@ -28,11 +28,12 @@ describe('Signup policy', () => {
     expect(await screen.findByLabelText(/invite code/i)).toBeRequired();
   });
 
-  it('explains closed sign-ups and disables the form', async () => {
+  it('explains closed sign-ups and offers sign in instead of the form', async () => {
     mockApi.getSignupPolicy.mockResolvedValue({ data: { open: false, invite_required: false } });
     renderPage();
-    expect(await screen.findByRole('status')).toHaveTextContent(/closed/i);
-    expect(screen.getByRole('button', { name: /create|sign up|get started/i })).toBeDisabled();
+    expect(await screen.findByRole('heading', { name: /closed/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /create|sign up|get started/i })).toBeNull();
+    expect(screen.getAllByRole('link', { name: /sign in/i })).toHaveLength(1);
   });
 
   it('links the terms and privacy policy', async () => {
