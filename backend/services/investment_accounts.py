@@ -15,6 +15,10 @@ is never fetched or shown.
   in.
 * **Cash** is what was put in less every position: deposited but not yet
   invested. Fidelity holds it in its core money-market fund.
+* **Payroll contributions** (`PayrollContribution`, 401(k) only) are the user's
+  own share taken from pay before it lands, and the employer's match. No bank
+  account ever holds that money, so it raises what was put in and is never
+  income, spending, a transfer or part of the IRA limit.
 
 Where the money counts:
 
@@ -36,13 +40,13 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
 from models.auth import User
-from models.database import Account, Category, InvestmentTrade, Transaction, Transfer
+from models.database import Account, Category, InvestmentTrade, PayrollContribution, Transaction, Transfer
 from services import paycheck_plan
 from services.bank_balance import is_counted
 from services.splits import split_parent_ids
@@ -65,6 +69,7 @@ KIND_LABELS = {
     "brokerage": "Brokerage",
 }
 IRA_KINDS = frozenset({"roth_ira", "traditional_ira"})
+PAYROLL_KIND = "401k"
 
 # The IRS limit on contributions across all of a person's IRAs, under 50.
 # A year missing here uses the latest known limit, flagged as an estimate.
@@ -334,6 +339,7 @@ class Summary:
     movements: list[Movement] = field(default_factory=list)
     trades: list[InvestmentTrade] = field(default_factory=list)
     deposits_to_add: list[DepositCandidate] = field(default_factory=list)
+    payroll: list[PayrollContribution] = field(default_factory=list)
 
 
 def positions_of(trades: Iterable[InvestmentTrade]) -> list[Position]:
@@ -350,6 +356,7 @@ def idle_cash_since(
     transfers_in: Iterable[Transfer],
     transfers_out: Iterable[Transfer],
     trades: Iterable[InvestmentTrade],
+    payroll: Iterable[PayrollContribution] = (),
 ) -> Optional[date]:
     """The day cash last rose to `IDLE_CASH_MIN` or more and has stayed there.
 
@@ -367,6 +374,8 @@ def idle_cash_since(
         add(t.transfer_date, _money(t.amount))
     for t in transfers_out:
         add(t.transfer_date, -_money(t.amount))
+    for contribution in payroll:
+        add(contribution.contributed_on, _money(contribution.amount))
     for trade in trades:
         add(trade.traded_on, -_money(trade.amount))
 
@@ -445,6 +454,60 @@ def limit_years(db: Session, user: User, account: Account, today: date) -> list[
             pace=pace_until(max(ZERO, limit - contributed), deadline, today, last_payday, gap),
         ))
     return meters
+
+
+@dataclass
+class TargetYear:
+    year: int
+    limit_estimated: bool
+    remaining: Decimal
+    over: Decimal
+    deadline: date
+    # A whole-dollar amount per payday that uses the room by the deadline.
+    # None when no payday is left before it, or no room.
+    suggested: Optional[Decimal]
+    paydays_left: Optional[int]
+
+
+@dataclass
+class PlanTarget:
+    """A retirement account a paycheck line can put money into."""
+
+    account: Account
+    years: list[TargetYear]
+
+
+def plan_targets(
+    db: Session, user: User, today: date, gap_days: int, *, has_paydays: bool = False,
+) -> list[PlanTarget]:
+    """Accounts the paycheck plan can fund, with the room each open tax year has.
+
+    From January 1 to April 15 two years are open and both are listed, oldest
+    first: which one a deposit counts for is the user's choice when it is
+    added, so nothing here picks one. IRAs share their room. A 401(k) is left
+    out, because its money never reaches the bank.
+    """
+    accounts = [a for a in capital_accounts(db, user.id) if a.investment_kind != PAYROLL_KIND]
+    first_ira = next((a for a in accounts if a.investment_kind in IRA_KINDS), None)
+    years = []
+    for meter in limit_years(db, user, first_ira, today) if first_ira is not None else []:
+        if meter.deadline < today:
+            continue
+        suggested, left = None, None
+        if meter.pace is not None and meter.pace.per == "paycheck":
+            suggested, left = meter.pace.amount, meter.pace.count
+        elif has_paydays:
+            left = 0
+        elif meter.pace is not None:
+            suggested = meter.pace.amount / paycheck_plan.paydays_per_month(gap_days)
+        if suggested is not None:
+            # Rounded down, so following it can never go over the limit.
+            suggested = min(suggested, meter.remaining).quantize(Decimal("1"), rounding=ROUND_DOWN) or None
+        years.append(TargetYear(
+            year=meter.year, limit_estimated=meter.limit_estimated, remaining=meter.remaining, over=meter.over,
+            deadline=meter.deadline, suggested=suggested, paydays_left=left,
+        ))
+    return [PlanTarget(a, years if a.investment_kind in IRA_KINDS else []) for a in accounts]
 
 
 def deposits_to_add(db: Session, user: User, account: Account, today: date) -> list[DepositCandidate]:
@@ -556,9 +619,16 @@ def summarize(db: Session, user: User, account: Account, *, today: Optional[date
 
     put_in = _money(account.balance)
     moved = sum((_money(t.amount) for t in transfers_in), ZERO) - sum((_money(t.amount) for t in transfers_out), ZERO)
+    payroll = (
+        db.query(PayrollContribution)
+        .filter(PayrollContribution.user_id == user.id, PayrollContribution.account_id == account.id)
+        .order_by(PayrollContribution.contributed_on.desc(), PayrollContribution.id.desc())
+        .all()
+    )
+    from_payroll = sum((_money(c.amount) for c in payroll), ZERO)
     # Whatever the balance holds beyond recorded movements: the amount typed in
     # when the account was added, for money put in before Fintrack knew.
-    before_tracking = put_in - moved - own_rows
+    before_tracking = put_in - moved - own_rows - from_payroll
 
     positions = positions_of(trades)
     invested = sum((p.amount for p in positions), ZERO)
@@ -589,11 +659,12 @@ def summarize(db: Session, user: User, account: Account, *, today: Optional[date
         positions=positions,
         invested=invested,
         cash=put_in - invested,
-        idle_cash_since=idle_cash_since(before_tracking, opened_on, transfers_in, transfers_out, trades),
+        idle_cash_since=idle_cash_since(before_tracking, opened_on, transfers_in, transfers_out, trades, payroll),
         limit_years=limit_years(db, user, account, today),
         movements=movements,
         trades=trades,
         deposits_to_add=deposits_to_add(db, user, account, today),
+        payroll=payroll,
     )
 
 
@@ -695,6 +766,46 @@ def remove_movement(db: Session, user: User, account: Account, transfer_id: int)
         raise LookupError("Deposit not found")
     reverse_transfer_balances(db, transfer)
     db.delete(transfer)
+    db.commit()
+
+
+def add_payroll_contribution(
+    db: Session, user: User, account: Account, amount: Decimal, contributed_on: date, kind: str,
+) -> PayrollContribution:
+    """Record money that went into a 401(k) without passing through a bank account."""
+    if account.investment_kind != PAYROLL_KIND:
+        raise InvestmentError("Only a 401(k) takes contributions straight from your pay.")
+    amount = _money(amount)
+    if amount <= 0:
+        raise InvestmentError("Enter an amount above zero.")
+    if contributed_on > user_today(user):
+        raise InvestmentError("Record it once it has been made: the date is in the future.")
+    if kind not in ("own", "employer"):
+        raise InvestmentError("A contribution is yours or your employer's.")
+    contribution = PayrollContribution(
+        user_id=user.id, account_id=account.id, amount=amount, contributed_on=contributed_on, kind=kind,
+    )
+    db.add(contribution)
+    account.balance = Account.balance + amount
+    db.commit()
+    db.refresh(contribution)
+    return contribution
+
+
+def remove_payroll_contribution(db: Session, user: User, account: Account, contribution_id: int) -> None:
+    contribution = (
+        db.query(PayrollContribution)
+        .filter(
+            PayrollContribution.id == contribution_id, PayrollContribution.user_id == user.id,
+            PayrollContribution.account_id == account.id,
+        )
+        .first()
+    )
+    if contribution is None:
+        raise LookupError("Contribution not found")
+    if is_counted(account, created_at=contribution.created_at):
+        account.balance = Account.balance - _money(contribution.amount)
+    db.delete(contribution)
     db.commit()
 
 

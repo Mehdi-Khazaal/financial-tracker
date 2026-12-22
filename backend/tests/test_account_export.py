@@ -11,7 +11,9 @@ from models.database import (
     AssistantPendingAction,
     InvestmentTrade,
     PaycheckCheckoff,
+    PaycheckIgnoredPayer,
     PaycheckLine,
+    PayrollContribution,
     PaycheckPlan,
     PaycheckSource,
     SavingsGoal,
@@ -149,10 +151,19 @@ def test_export_includes_new_portable_fields_and_tables(
             ),
         ]
     )
+    db_session.add_all([
+        PaycheckIgnoredPayer(user_id=user.id, merchant_key="roommate", name="Roommate"),
+        PaycheckLine(user_id=user.id, plan_id=plan.id, investment_account_id=savings.id, amount=Decimal("30.00"), position=1),
+        PayrollContribution(user_id=user.id, account_id=savings.id, amount=Decimal("12.50"),
+                            contributed_on=date(2026, 12, 4), kind="employer"),
+    ])
     db_session.commit()
 
     body = client.get("/account/export", headers=auth_headers).json()
 
+    assert body["paycheck_ignored_payers"][0]["merchant_key"] == "roommate"
+    assert body["paycheck_lines"][1]["investment_account_id"] == savings.id
+    assert (body["payroll_contributions"][0]["amount"], body["payroll_contributions"][0]["kind"]) == ("12.50", "employer")
     assert body["accounts"][0]["investment_kind"] == "brokerage"
     assert body["transactions"][0]["one_off"] is True
     assert body["transfers"][0]["contribution_year"] == 2026

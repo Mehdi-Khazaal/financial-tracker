@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from typing import List
 from models.database import (
     Account,
+    PayrollContribution,
     RecurringTransaction,
     SavingsGoal,
     SavingsGoalAllocation,
@@ -75,6 +76,7 @@ def delete_account(account_id: int, db: Session = Depends(get_db), current_user:
             db.query(Transfer.id)
             .filter(or_(Transfer.from_account_id == account.id, Transfer.to_account_id == account.id))
             .first(),
+            db.query(PayrollContribution.id).filter(PayrollContribution.account_id == account.id).first(),
             db.query(RecurringTransaction.id).filter(RecurringTransaction.account_id == account.id).first(),
             db.query(SavingsGoal.id).filter(SavingsGoal.account_id == account.id).first(),
             db.query(SavingsGoalAllocation.id).filter(SavingsGoalAllocation.account_id == account.id).first(),

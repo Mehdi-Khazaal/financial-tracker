@@ -64,6 +64,13 @@ class TradeOut(BaseModel):
     traded_on: date
 
 
+class PayrollContributionOut(BaseModel):
+    id: int
+    date: date
+    amount: Decimal
+    kind: Literal["own", "employer"]
+
+
 class DepositCandidateOut(BaseModel):
     transaction_id: int
     date: date
@@ -89,6 +96,8 @@ class InvestmentSummaryOut(BaseModel):
     movements: List[MovementOut]
     trades: List[TradeOut]
     deposits_to_add: List[DepositCandidateOut]
+    # A 401(k)'s contributions taken from pay, and the employer's match.
+    payroll: List[PayrollContributionOut] = []
 
 
 class TradeIn(BaseModel):
@@ -96,6 +105,12 @@ class TradeIn(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
     traded_on: date
     side: Literal["buy", "sell"] = "buy"
+
+
+class PayrollContributionIn(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    date: date
+    kind: Literal["own", "employer"]
 
 
 class AddDepositIn(BaseModel):
@@ -149,6 +164,10 @@ def _out(summary: service.Summary) -> InvestmentSummaryOut:
             )
             for c in summary.deposits_to_add
         ],
+        payroll=[
+            PayrollContributionOut(id=c.id, date=c.contributed_on, amount=c.amount, kind=c.kind)
+            for c in summary.payroll
+        ],
     )
 
 
@@ -196,6 +215,33 @@ def delete_trade(
     account = _account(db, current_user, account_id)
     try:
         service.delete_trade(db, current_user, account, trade_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return _summary(db, current_user, account)
+
+
+@router.post("/accounts/{account_id}/payroll", response_model=InvestmentSummaryOut, status_code=status.HTTP_201_CREATED)
+def add_payroll_contribution(
+    account_id: int, body: PayrollContributionIn,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Record a 401(k) contribution that came straight from a paycheck, or an employer match."""
+    account = _account(db, current_user, account_id)
+    try:
+        service.add_payroll_contribution(db, current_user, account, body.amount, body.date, body.kind)
+    except service.InvestmentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _summary(db, current_user, account)
+
+
+@router.delete("/accounts/{account_id}/payroll/{contribution_id}", response_model=InvestmentSummaryOut)
+def remove_payroll_contribution(
+    account_id: int, contribution_id: int,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    account = _account(db, current_user, account_id)
+    try:
+        service.remove_payroll_contribution(db, current_user, account, contribution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return _summary(db, current_user, account)

@@ -24,7 +24,7 @@ from typing import Iterable, Optional
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from models.database import Account, AccountBalanceSnapshot, Transaction, Transfer
+from models.database import Account, AccountBalanceSnapshot, PayrollContribution, Transaction, Transfer
 
 
 def _end_of_month(year: int, month: int) -> date:
@@ -58,13 +58,14 @@ def balance_movements(session: Session, user_id: int, accounts: Iterable[Account
     stored snapshots and the on-the-fly history endpoints so they cannot
     disagree.
 
-    Two sources move a balance:
+    Three sources move a balance:
 
     * **Transactions** on the account.
     * **Transfers** between the user's own accounts (the `transfers` table).
       These were once left out, so every move recorded through the Transfer
       sheet made both accounts' histories wrong by its amount, for every month
       before it.
+    * **Payroll contributions** into a 401(k), which no bank ever shows.
 
     A transfer touching a bank-linked account may also arrive from the bank as
     an ordinary transaction. Counting both would move that account twice, so
@@ -100,6 +101,13 @@ def balance_movements(session: Session, user_id: int, accounts: Iterable[Account
             if account_id in linked and _bank_has_row(bank_rows[account_id], moved_on, signed):
                 continue
             by_account[account_id].append((moved_on, signed))
+    contributions = session.execute(
+        select(PayrollContribution.account_id, PayrollContribution.contributed_on, PayrollContribution.amount)
+        .where(PayrollContribution.user_id == user_id)
+        .where(PayrollContribution.account_id.in_(ids))
+    ).all()
+    for account_id, moved_on, amount in contributions:
+        by_account[account_id].append((moved_on, Decimal(str(amount))))
     return by_account
 
 

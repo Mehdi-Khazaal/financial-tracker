@@ -7,7 +7,7 @@ from datetime import date
 from decimal import Decimal
 import calendar
 
-from models.database import get_db, Account, AccountBalanceSnapshot, Asset, Transaction, Transfer
+from models.database import get_db, Account, AccountBalanceSnapshot, Asset, PayrollContribution, Transaction, Transfer
 from models.auth import User
 from utils.auth import get_current_user
 from services.balance_snapshots import balance_movements
@@ -72,10 +72,11 @@ def _balance_history(current_balance: Decimal, movements, months: int, today: da
 
 
 def _first_record(db: Session, user_id: int) -> date | None:
-    """The earliest transaction or transfer: where the user's records begin."""
+    """The earliest transaction, transfer or payroll contribution: where the user's records begin."""
     earliest = union_all(
         select(func.min(Transaction.transaction_date).label("day")).where(Transaction.user_id == user_id),
         select(func.min(Transfer.transfer_date).label("day")).where(Transfer.user_id == user_id),
+        select(func.min(PayrollContribution.contributed_on).label("day")).where(PayrollContribution.user_id == user_id),
     ).subquery()
     day = db.execute(select(func.min(earliest.c.day))).scalar()
     if isinstance(day, str):  # SQLite hands back the text

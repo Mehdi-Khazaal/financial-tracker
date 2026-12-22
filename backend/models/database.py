@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, create_engine
+from sqlalchemy import Boolean, CheckConstraint, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, create_engine
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -173,6 +173,7 @@ class Account(Base):
 
     transactions = relationship("Transaction", back_populates="account", cascade="all, delete-orphan")
     trades = relationship("InvestmentTrade", back_populates="account", cascade="all, delete-orphan")
+    payroll_contributions = relationship("PayrollContribution", cascade="all, delete-orphan")
     outgoing_transfers = relationship(
         "Transfer",
         foreign_keys="Transfer.from_account_id",
@@ -450,6 +451,26 @@ class InvestmentTrade(Base):
     created_at = Column(DateTime, default=utc_now)
 
     account = relationship("Account", back_populates="trades")
+
+
+class PayrollContribution(Base):
+    """Money put into a 401(k) straight from a paycheck, or by the employer.
+
+    It never passes through a bank account, so it is neither a transaction nor
+    a transfer: it raises what was put in (the account's balance) and nothing
+    else. See `services.investment_accounts`.
+    """
+
+    __tablename__ = "payroll_contributions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Numeric(15, 2), nullable=False)
+    contributed_on = Column(Date, nullable=False)
+    # own (taken from the user's pay) | employer (a match)
+    kind = Column(String(10), nullable=False)
+    created_at = Column(DateTime, default=utc_now)
 
 
 class MarketPrice(Base):
@@ -775,6 +796,8 @@ class PaycheckPlan(Base):
     notify = Column(Boolean, nullable=False, default=True, server_default="true")
     # The payday the last push went out for, so each payday is announced once.
     last_notified_payday = Column(Date, nullable=True)
+    # The payday whose Dashboard card was dismissed.
+    dismissed_payday = Column(Date, nullable=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
@@ -793,24 +816,51 @@ class PaycheckSource(Base):
     plan_id = Column(Integer, ForeignKey("paycheck_plans.id", ondelete="CASCADE"), nullable=False, index=True)
     merchant_key = Column(String(120), nullable=False)
     name = Column(String(120), nullable=False)
+    # The day the user kept a payer that had gone quiet, so it is not asked
+    # about again right away.
+    kept_on = Column(Date, nullable=True)
+
+
+class PaycheckIgnoredPayer(Base):
+    """A regular payer the user said is not a paycheck, so it is not asked about again."""
+
+    __tablename__ = "paycheck_ignored_payers"
+    __table_args__ = (UniqueConstraint("user_id", "merchant_key", name="uq_paycheck_ignored_payer"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    merchant_key = Column(String(120), nullable=False)
+    name = Column(String(120), nullable=False)
+    created_at = Column(DateTime, default=utc_now)
 
 
 class PaycheckLine(Base):
-    """Put this much toward this goal from every payday, kept in this account."""
+    """Put this much toward one thing from every payday.
+
+    Either a goal, kept in `account_id` and ticked off by the user, or a
+    retirement account (`investment_account_id`), which completes by itself
+    when a deposit into it is recorded.
+    """
 
     __tablename__ = "paycheck_lines"
-    __table_args__ = (UniqueConstraint("plan_id", "goal_id", name="uq_paycheck_line_goal"),)
+    __table_args__ = (
+        UniqueConstraint("plan_id", "goal_id", name="uq_paycheck_line_goal"),
+        UniqueConstraint("plan_id", "investment_account_id", name="uq_paycheck_line_investment"),
+        CheckConstraint("(goal_id IS NULL) <> (investment_account_id IS NULL)", name="ck_paycheck_line_one_target"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     plan_id = Column(Integer, ForeignKey("paycheck_plans.id", ondelete="CASCADE"), nullable=False, index=True)
-    goal_id = Column(Integer, ForeignKey("savings_goals.id", ondelete="CASCADE"), nullable=False, index=True)
+    goal_id = Column(Integer, ForeignKey("savings_goals.id", ondelete="CASCADE"), nullable=True, index=True)
+    investment_account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
     amount = Column(Numeric(15, 2), nullable=False)
     position = Column(Integer, nullable=False, default=0, server_default="0")
 
     goal = relationship("SavingsGoal")
-    account = relationship("Account")
+    account = relationship("Account", foreign_keys=[account_id])
+    investment_account = relationship("Account", foreign_keys=[investment_account_id])
 
 
 class PaycheckCheckoff(Base):
