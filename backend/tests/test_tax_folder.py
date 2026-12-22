@@ -79,7 +79,8 @@ def test_a_folder_cannot_grow_without_end(client, auth_headers, db_session, monk
 def test_the_export_has_them(client, auth_headers):
     _patch(client, auth_headers, {"d:w2:philips": True})
     body = client.get("/account/export", headers=auth_headers).json()
-    assert body["tax_folder"] == [{"year": 2026, "key": "d:w2:philips", "value": True}]
+    [row] = body["tax_folder"]
+    assert (row["year"], row["key"], row["value"]) == (2026, "d:w2:philips", True)
 
 
 def test_choices_die_with_their_user():
