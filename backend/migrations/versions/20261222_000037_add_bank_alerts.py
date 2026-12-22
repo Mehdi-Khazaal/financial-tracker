@@ -15,14 +15,12 @@ Additive only:
   matched after a reconnect.
 * A new `cron_runs` table: one row per scheduled job.
 
-Backfills two timestamps. `last_success_at` takes the last sync where it
-succeeded. `bank_balance_at` is set to now for bank-linked accounts: their
-balance is the bank's figure, so rows typed before this moment are not in it.
+Backfills `last_success_at` from the last successful sync. Existing
+`bank_balance_at` values stay null: only a real `/accounts/get` response can
+establish when the bank supplied the stored balance.
 
 Reversible: downgrading drops the columns and the table, and nothing else.
 """
-
-from datetime import datetime, timezone
 
 from alembic import op
 import sqlalchemy as sa
@@ -74,17 +72,6 @@ def upgrade() -> None:
         "UPDATE plaid_items SET last_success_at = last_sync_at "
         "WHERE last_success_at IS NULL AND last_sync_ok"
     ))
-    accounts = sa.table(
-        "accounts",
-        sa.column("plaid_account_id", sa.String),
-        sa.column("bank_balance_at", sa.DateTime),
-    )
-    bind.execute(
-        accounts.update()
-        .where(accounts.c.plaid_account_id.isnot(None), accounts.c.bank_balance_at.is_(None))
-        .values(bank_balance_at=datetime.now(timezone.utc).replace(tzinfo=None))
-    )
-
     if "cron_runs" not in sa.inspect(bind).get_table_names():
         op.create_table(
             "cron_runs",

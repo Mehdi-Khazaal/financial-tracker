@@ -37,7 +37,9 @@ def test_upgrade_backfills_and_downgrade_puts_the_schema_back(tmp_path, monkeypa
         success = db.execute(sa.text("SELECT id, last_success_at IS NOT NULL FROM plaid_items ORDER BY id")).all()
         balance = db.execute(sa.text("SELECT id, balance, bank_balance_at IS NOT NULL FROM accounts ORDER BY id")).all()
     assert [tuple(r) for r in success] == [(1, 1), (2, 0)]
-    assert [tuple(r) for r in balance] == [(1, 5, 1), (2, 5, 0)]
+    # A pre-migration balance may include later manual rows. Only a real bank
+    # snapshot can establish when imported rows became absorbed into it.
+    assert [tuple(r) for r in balance] == [(1, 5, 0), (2, 5, 0)]
 
     command.downgrade(config, "20261130_000036")
     assert columns() == before and "cron_runs" not in sa.inspect(engine).get_table_names()
