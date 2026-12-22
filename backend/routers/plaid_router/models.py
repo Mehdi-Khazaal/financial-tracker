@@ -41,3 +41,15 @@ class PlaidItem(Base):
     last_added_count     = Column(Integer, nullable=True)
     last_modified_count  = Column(Integer, nullable=True)
     last_removed_count   = Column(Integer, nullable=True)
+    last_success_at      = Column(DateTime, nullable=True)
+
+    # ── Needs the user (see `attention`) ─────────────────────────────────────
+    # One episode: why, since when, and whether the push went out.
+    attention_reason      = Column(String(60), nullable=True)
+    attention_since       = Column(DateTime, nullable=True)
+    attention_notified_at = Column(DateTime, nullable=True)
+    # The bank has an account the user has not shared yet. Not a problem, so
+    # it is kept apart from the reasons above.
+    new_accounts_at       = Column(DateTime, nullable=True)
+    # JSON list of Plaid account ids whose empty local account was deleted.
+    ignored_account_ids   = Column(Text, nullable=True)

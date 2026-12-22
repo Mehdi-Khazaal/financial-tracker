@@ -156,6 +156,18 @@ class Account(Base):
     # `capital` accounts only: set when the "cash not invested yet" push goes
     # out, cleared once the cash is invested, so it is sent once per deposit.
     idle_cash_notified_on = Column(Date, nullable=True)
+    # ── Bank link (see `routers.plaid_router.account_links`) ─────────────────
+    # The connection feeding this account now. Null on a manual account and
+    # after a disconnect. No foreign key: the plaid_items model lives with its
+    # router, and every path that removes a connection clears this itself.
+    plaid_item_id = Column(Integer, nullable=True)
+    # The bank and last digits, kept after a disconnect so a reconnect finds
+    # this account again instead of adding a second one.
+    institution_name = Column(String(200), nullable=True)
+    plaid_mask = Column(String(10), nullable=True)
+    # When the bank last set `balance`. Rows typed since then are in the
+    # balance; older rows and imported rows are not (`services.bank_balance`).
+    bank_balance_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
@@ -281,6 +293,17 @@ class Transaction(Base):
     # cycle. Recording the currency explains an amount that fails a stability
     # check for a reason other than a price change.
     iso_currency_code = Column(String(8), nullable=True)
+
+    # ── What the user changed on an imported row ─────────────────────────────
+    # The bank's own date and amount, kept only while the user's differ. They
+    # tell a later bank revision what to leave alone, and let a reconnect
+    # recognise the row.
+    bank_date = Column(Date, nullable=True)
+    bank_amount = Column(Numeric(15, 2), nullable=True)
+    description_edited = Column(Boolean, nullable=True)
+    # Imported through a connection that no longer exists, so `plaid_tx_id` is
+    # dead. Cleared when a reconnect delivers the same transaction again.
+    relink_pending = Column(Boolean, nullable=True)
 
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
@@ -919,6 +942,22 @@ class Job(Base):
     locked_until = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class CronRun(Base):
+    """The last run of one scheduled job, for Settings → Admin.
+
+    `last_error` is a count or an exception's type name, never its text.
+    """
+
+    __tablename__ = "cron_runs"
+
+    job = Column(String(60), primary_key=True)
+    last_started_at = Column(DateTime, nullable=True)
+    last_ok_at = Column(DateTime, nullable=True)
+    last_error_at = Column(DateTime, nullable=True)
+    last_error = Column(String(120), nullable=True)
+    created_at = Column(DateTime, default=utc_now)
 
 
 class UserPreferences(Base):
