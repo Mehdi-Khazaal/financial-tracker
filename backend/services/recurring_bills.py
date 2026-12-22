@@ -42,7 +42,7 @@ from models.auth import User
 from models.database import Account, RecurringTransaction, Transaction
 from services import recurring_groups
 from services.recurring_detection import CYCLE_DAYS, category_twin, recurring_keys, transaction_key
-from services.recurring_schedule import UnsupportedPeriodError, next_occurrence, occurrences_per_year
+from services.recurring_schedule import UnsupportedPeriodError, advance, due_dates, occurrences_per_year
 from utils.dates import user_today
 from utils.logging import get_logger, kv
 
@@ -175,12 +175,12 @@ def reconcile_user(db: Session, user: User, *, today: Optional[date] = None) -> 
                 # later charge can still pay its own cycle.
                 guard = 0
                 while rec.next_date + timedelta(days=after) < tx.transaction_date and guard < 24:
-                    rec.next_date = next_occurrence(rec.next_date, rec.period)
+                    advance(rec)
                     guard += 1
                 if not (rec.next_date - timedelta(days=before) <= tx.transaction_date <= rec.next_date + timedelta(days=after)):
                     continue
                 _apply_payment(rec, tx)
-                rec.next_date = next_occurrence(rec.next_date, rec.period)
+                advance(rec)
             except UnsupportedPeriodError:
                 break
             claimed.add(tx.id)
@@ -224,18 +224,7 @@ def month_bounds(today: date) -> tuple[date, date]:
 
 
 def occurrences_between(rec: RecurringTransaction, start: date, end: date) -> list[date]:
-    out: list[date] = []
-    cursor = rec.next_date
-    for _ in range(60):
-        if cursor > end:
-            break
-        if cursor >= start:
-            out.append(cursor)
-        try:
-            cursor = next_occurrence(cursor, rec.period)
-        except UnsupportedPeriodError:
-            break
-    return out
+    return [due for due in due_dates(rec.next_date, rec.period, rec.anchor_day, end) if due >= start]
 
 
 @dataclass

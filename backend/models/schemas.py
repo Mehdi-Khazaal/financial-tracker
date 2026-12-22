@@ -269,6 +269,8 @@ class TransferSuggestionResponse(BaseModel):
     from_account_id: Optional[int] = None
     to_account_id: Optional[int] = None
     descriptions: List[str] = []
+    # `investment-deposit` only: the tax years it may count for, newest first.
+    years: List[int] = []
 
 
 class MarkTransferRequest(BaseModel):
@@ -405,6 +407,9 @@ class RecurringTransactionBase(BaseModel):
     description: Optional[str] = None
     period: RecurringPeriod
     next_date: date
+    # The day of the month it falls on. Left out, it is the day of `next_date`;
+    # 31 with a `next_date` of Feb 28 means the last day of every month.
+    anchor_day: Optional[int] = Field(default=None, ge=1, le=31)
     is_variable: bool = False
 
 class RecurringTransactionCreate(RecurringTransactionBase):
@@ -418,6 +423,7 @@ class RecurringTransactionUpdate(BaseModel):
     description: Optional[str] = None
     period: Optional[RecurringPeriod] = None
     next_date: Optional[date] = None
+    anchor_day: Optional[int] = Field(default=None, ge=1, le=31)
     is_active: Optional[bool] = None
     is_variable: Optional[bool] = None
     group_key: Optional[RecurringGroupKey] = None

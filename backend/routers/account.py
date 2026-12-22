@@ -123,7 +123,7 @@ def build_export(db: Session, user: User) -> dict:
         ],
         "recurring": _rows(
             db.query(RecurringTransaction).filter(RecurringTransaction.user_id == uid).order_by(RecurringTransaction.id),
-            ("id", "account_id", "category_id", "amount", "description", "period", "next_date", "is_active", "is_variable", "group_key", "source", "last_paid_date", "last_paid_amount", "created_at"),
+            ("id", "account_id", "category_id", "amount", "description", "period", "next_date", "anchor_day", "is_active", "is_variable", "group_key", "source", "last_paid_date", "last_paid_amount", "created_at"),
         ),
         "loans": _rows(
             db.query(Loan).filter(Loan.user_id == uid).order_by(Loan.id),

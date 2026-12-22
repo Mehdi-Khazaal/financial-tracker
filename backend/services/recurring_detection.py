@@ -51,7 +51,7 @@ from sqlalchemy.orm import Session
 
 from models.database import Account, Category, RecurringDismissal, RecurringTransaction, Transaction
 from services import merchants, recurring_groups
-from services.recurring_schedule import next_occurrence
+from services.recurring_schedule import anchor_for, infer_anchor, next_occurrence
 from utils.etag import compute_user_etag
 
 # (period, cycle length in days, accepted median-gap range, minimum charges)
@@ -150,6 +150,8 @@ class Suggestion:
     merchant_key: Optional[str]
     last_transaction_id: int
     is_income: bool = False
+    # The day of the month it falls on; null for weekly charges.
+    anchor_day: Optional[int] = None
     transaction_ids: list[int] = field(default_factory=list)
 
 
@@ -331,7 +333,11 @@ def _evaluate(
     if (today - dates[-1]).days > cycle_days * 1.6 + 5:
         return None
 
-    next_date = next_occurrence(latest.transaction_date, period)
+    # Charges on Jan 31 and Feb 28 are the 31st, not the 28th. Where the dates do
+    # not all agree on a day, the latest charge's own day stands.
+    anchor = infer_anchor(c.transaction_date for c in recent)
+    next_date = next_occurrence(latest.transaction_date, period, anchor)
+    anchor_day = anchor_for(next_date, period, chosen=anchor or latest.transaction_date.day)
     amount_abs = Decimal(str(median([abs(c.amount) for c in charges[-3:]]))) if is_variable else abs(latest.amount)
     amount = amount_abs if is_income else -amount_abs
 
@@ -356,6 +362,7 @@ def _evaluate(
         amount=amount,
         period=period,
         next_date=next_date,
+        anchor_day=anchor_day,
         last_date=latest.transaction_date,
         is_variable=is_variable,
         group_key=group_key,

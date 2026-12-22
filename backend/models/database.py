@@ -479,6 +479,10 @@ class RecurringTransaction(Base):
     description = Column(Text, nullable=True)
     period = Column(String(20), nullable=False)
     next_date = Column(Date, nullable=False)
+    # The day of the month the bill falls on, kept because a short month clamps
+    # `next_date` (the 31st becomes Feb 28). Null for weekly bills and where the
+    # day is not known; see `services.recurring_schedule`.
+    anchor_day = Column(Integer, nullable=True)
     is_active = Column(Boolean, default=True)
     is_variable = Column(Boolean, default=False)
     created_at = Column(DateTime, default=utc_now)

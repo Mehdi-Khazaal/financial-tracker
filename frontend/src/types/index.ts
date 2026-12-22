@@ -200,7 +200,7 @@ export interface Payday {
   amount: Money;
   deposits: { name: string; amount: Money; account_id: number }[];
   next_payday: string;
-  bills: { name: string; amount: Money; date: string; paid: boolean }[];
+  bills: { name: string; amount: Money; date: string; paid: boolean; overdue?: boolean }[];
   bills_total: Money;
   lines: PaydayLine[];
   planned_total: Money;
@@ -237,6 +237,8 @@ export interface TransferSuggestion {
   from_account_id: number | null;
   to_account_id: number | null;
   descriptions: string[];
+  /** `investment-deposit` only: the tax years it may count for, newest first. */
+  years?: number[];
 }
 
 /** A card payment or transfer a bank has that the ledger does not (see `GET /plaid/missing-transfers`). */
@@ -326,6 +328,8 @@ export interface RecurringTransaction {
   description: string | null;
   period: RecurringPeriod;
   next_date: string;
+  /** The day of the month it falls on; a short month clamps `next_date`, not this. */
+  anchor_day?: number | null;
   is_active: boolean;
   is_variable: boolean;
   created_at: string;

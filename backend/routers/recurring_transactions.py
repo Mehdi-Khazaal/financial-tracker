@@ -24,7 +24,7 @@ from models.schemas import (
 )
 from services import merchants, recurring_bills, recurring_detection, recurring_groups
 from services.ledger import LedgerResourceNotFound, LedgerService
-from services.recurring_schedule import UnsupportedPeriodError, next_occurrence
+from services.recurring_schedule import UnsupportedPeriodError, advance, anchor_for, ensure_supported
 from utils.auth import get_current_user
 from utils.dates import user_today
 from utils.logging import get_logger, kv
@@ -93,6 +93,7 @@ def create_recurring(data: RecurringTransactionCreate, db: Session = Depends(get
     category = _owned_category(db, data.category_id, current_user.id)
     values = data.model_dump()
     rec = RecurringTransaction(**values, user_id=current_user.id)
+    rec.anchor_day = anchor_for(data.next_date, data.period, chosen=data.anchor_day)
     rec.source = "manual"
     rec.merchant_key = merchants.merchant_key(rec.description) or None
     if rec.group_key is None:
@@ -116,8 +117,14 @@ def update_recurring(rec_id: int, data: RecurringTransactionUpdate, db: Session 
     if "group_key" in changes and changes["group_key"] is None:
         # Null would mean "derive again"; a move is always to a real group.
         changes.pop("group_key")
+    chosen_day = changes.pop("anchor_day", None)
+    moved = any(k in changes and changes[k] != getattr(rec, k) for k in ("next_date", "period"))
     for k, v in changes.items():
         setattr(rec, k, v)
+    # A new date or cadence sets the day the bill falls on. Saving the form with
+    # neither changed keeps what is stored, known or not.
+    if moved or chosen_day is not None:
+        rec.anchor_day = anchor_for(rec.next_date, rec.period, chosen=chosen_day, previous=rec.anchor_day)
     # A detected bill keeps the identity its charges were found under; a
     # renamed manual bill should match charges under its new name.
     if "description" in changes and rec.source != "detected":
@@ -295,6 +302,7 @@ def confirm_suggestion(data: ConfirmSuggestionRequest, db: Session = Depends(get
         description=(data.name or match.name).strip()[:120] or match.name,
         period=match.period,
         next_date=match.next_date,
+        anchor_day=match.anchor_day,
         is_variable=match.is_variable,
         is_active=True,
         group_key="income" if match.is_income else (data.group_key or match.group_key),
@@ -369,13 +377,13 @@ def process_due(background: BackgroundTasks, db: Session = Depends(get_db), curr
         category = _find_owned_category(db, rec.category_id, rec.user_id) if rec.category_id is not None else None
         if rec.category_id is not None and not category:
             continue
-        # Work out the next date *before* writing anything. A row whose period
+        # Make sure the date can move on *before* writing anything. A row whose period
         # this build cannot schedule (legacy data, direct DB edit) is skipped
         # entirely rather than materialized: creating the transaction and then
         # failing to advance `next_date` is exactly the loop that produced
         # duplicate transactions and balance drift on every subsequent call.
         try:
-            advanced = next_occurrence(rec.next_date, rec.period)
+            ensure_supported(rec.period)
         except UnsupportedPeriodError:
             logger.warning(
                 "recurring_skipped_unsupported_period %s",
@@ -401,7 +409,7 @@ def process_due(background: BackgroundTasks, db: Session = Depends(get_db), curr
         rec.last_paid_date = rec.next_date
         rec.last_paid_amount = abs(Decimal(str(rec.amount)))
         rec.last_transaction_id = tx.id
-        rec.next_date = advanced
+        advance(rec)
         created.append(tx)
     db.commit()
     for tx in created:
@@ -435,13 +443,13 @@ def log_variable(
     account = _owned_account(db, rec.account_id, current_user.id)
     category = _owned_category(db, rec.category_id, current_user.id)
 
-    # Resolve the next date before writing anything — an unschedulable period
+    # Check the period before writing anything — an unschedulable period
     # must fail before any transaction exists or any balance moves, so the
     # request is a clean 422 rather than a half-applied write. The charge is
     # still dated to the cycle being logged, not to the advanced date.
     due_date = rec.next_date
     try:
-        advanced = next_occurrence(due_date, rec.period)
+        ensure_supported(rec.period)
     except UnsupportedPeriodError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -463,7 +471,7 @@ def log_variable(
         rec.last_paid_date = tx_date
         rec.last_paid_amount = abs(Decimal(str(data.amount)))
         rec.last_transaction_id = tx.id
-        rec.next_date = advanced
+        advance(rec)
         db.commit()
     except LedgerResourceNotFound as error:
         db.rollback()

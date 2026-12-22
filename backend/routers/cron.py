@@ -12,7 +12,7 @@ from services import investment_accounts, merchants, recurring_bills, user_prefe
 from services import weekly_summary as weekly_summary_service
 from services.balance_snapshots import prune_snapshots_older_than, refresh_snapshots_for_user
 from services.ledger import LedgerResourceNotFound, LedgerService
-from services.recurring_schedule import UnsupportedPeriodError, next_occurrence
+from services.recurring_schedule import UnsupportedPeriodError, advance, ensure_supported
 from utils.dates import user_today
 from utils.logging import get_logger, kv
 from utils.push_sender import send_push_to_user
@@ -48,7 +48,7 @@ def cron_process_recurring(request: Request, db: Session = Depends(get_db)):
     1. **Due-ness is per user.** Whether a bill is due today depends on the
        user's calendar day, not the server's. Rows are over-selected by a day
        and then filtered with `user_today`.
-    2. **A row that cannot advance is never materialized.** `next_occurrence`
+    2. **A row that cannot advance is never materialized.** `ensure_supported`
        raises on an unschedulable period rather than returning the date
        unchanged. Skipping such a row is essential: creating its transaction
        and then failing to move `next_date` would leave it permanently due, so
@@ -98,9 +98,9 @@ def cron_process_recurring(request: Request, db: Session = Depends(get_db)):
             if not category:
                 continue
 
-        # Resolve the next date before writing anything.
+        # Make sure the date can move on before writing anything.
         try:
-            advanced = next_occurrence(rec.next_date, rec.period)
+            ensure_supported(rec.period)
         except UnsupportedPeriodError:
             skipped_unsupported += 1
             logger.warning(
@@ -128,7 +128,7 @@ def cron_process_recurring(request: Request, db: Session = Depends(get_db)):
         rec.last_paid_date = rec.next_date
         rec.last_paid_amount = abs(Decimal(str(rec.amount)))
         rec.last_transaction_id = tx.id
-        rec.next_date = advanced
+        advance(rec)
         created += 1
 
     db.commit()
