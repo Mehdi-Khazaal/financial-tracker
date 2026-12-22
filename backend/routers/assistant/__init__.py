@@ -13,6 +13,7 @@ registry; the behaviour lives in the submodules and is re-exported here so
 - `tools`          read + analytical tool implementations, READ/WRITE registries
 - `readers`        the paycheck plan, the year, categories and bank connections
 - `model_specs`    prices and accepted parameters per model, and the tier overrides
+- `writes`         every change: its preview, its checks and its execution
 - `routing`        tier selection (quick / standard / deep) and server tools
 - `schemas`        tool schemas sent to Claude, request bodies, action summaries
 - `prompt`         the cached system prompt and message assembly
@@ -94,7 +95,6 @@ from routers.assistant.tools import (  # noqa: E402,F401
     MAX_MEMORIES,
     MAX_MEMORY_CHARS,
     READ_TOOLS,
-    WRITE_TOOLS,
     _add_months,
     _average_monthly,
     _month_floor,
@@ -118,6 +118,7 @@ from routers.assistant.tools import (  # noqa: E402,F401
     _t_spending_by_category,
     _untrusted_tool_result,
 )
+from routers.assistant.writes import WRITE_TOOLS, WRITES  # noqa: E402,F401
 from routers.assistant.routing import (  # noqa: E402,F401
     QUICK_TOOL_NAMES,
     _DEEP_SIGNALS,

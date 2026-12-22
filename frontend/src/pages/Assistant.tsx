@@ -49,6 +49,14 @@ const SUGGESTIONS = [
 
 const ACTION_LABELS: Record<string, string> = {
   add_transaction: 'Transaction',
+  recategorize_transactions: 'Category',
+  mark_one_off: 'One-off',
+  record_transfer: 'Transfer',
+  set_aside_for_goal: 'Goal money',
+  add_recurring_bill: 'Recurring bill',
+  pause_recurring_bill: 'Recurring bill',
+  record_fund_trade: 'Fund',
+  add_to_collection: 'Collection',
   add_account: 'Account',
   add_savings_goal: 'Savings goal',
   add_loan: 'Loan',

@@ -102,64 +102,74 @@ class LedgerService:
         transaction_id: int,
         changes: Mapping[str, Any],
     ) -> Transaction:
+        """Change one transaction and commit. The single-write entry point."""
         try:
-            transaction = self._get_transaction(user_id, transaction_id)
-            changes = dict(changes)
-            self._validate_category_change(user_id, changes)
-
-            # A category the user set by hand is marked as theirs, so a later
-            # Plaid sync can tell a deliberate choice from an inferred one and
-            # leave it alone.
-            if "category_id" in changes:
-                changes["category_source"] = (
-                    SOURCE_USER if changes["category_id"] is not None else None
-                )
-            # Re-derive merchant identity when the description changes, so the
-            # stored key never drifts from the text it was derived from.
-            if "description" in changes:
-                identity = resolve_transaction_merchant(
-                    changes["description"],
-                    plaid_merchant_entity_id=transaction.plaid_merchant_entity_id,
-                )
-                changes["merchant_key"] = identity.key or None
-
-            old_account_id = transaction.account_id
-            new_account_id = changes.get("account_id", old_account_id)
-            old_amount = self._as_decimal(transaction.amount)
-            new_amount = self._as_decimal(changes.get("amount", old_amount))
-            accounts = self._get_accounts(user_id, [old_account_id, new_account_id])
-
-            # What the row counts for in each balance before and after; zero
-            # where the bank's figure already covers it (`bank_balance`).
-            before = self._effect(accounts[old_account_id], transaction)
-            after = self._effect(
-                accounts[new_account_id], transaction,
-                amount=new_amount, on=changes.get("transaction_date", transaction.transaction_date),
-            )
-            if old_account_id == new_account_id:
-                self._adjust_balance(accounts[old_account_id], after - before)
-            else:
-                self._adjust_balance(accounts[old_account_id], -before)
-                self._adjust_balance(accounts[new_account_id], after)
-            if transaction.plaid_tx_id:
-                self._remember_bank_values(transaction, changes)
-
-            # A split is only valid for the amount it was made for, and filing
-            # the whole transaction under a different category un-splits it.
-            recategorised = "category_id" in changes and changes["category_id"] != transaction.category_id
-            if new_amount != old_amount or recategorised:
-                from services import splits as split_service
-                split_service.clear(transaction)
-
-            for field, value in changes.items():
-                setattr(transaction, field, value)
-
+            transaction = self.stage_update(user_id, transaction_id, changes)
             self._session.commit()
             self._session.refresh(transaction)
             return transaction
         except Exception:
             self._session.rollback()
             raise
+
+    def stage_update(self, user_id: int, transaction_id: int, changes: Mapping[str, Any]) -> Transaction:
+        """`update_transaction` without the commit, for changing several rows as one.
+
+        The caller commits once, and rolls back on error.
+        """
+        transaction = self._get_transaction(user_id, transaction_id)
+        changes = dict(changes)
+        self._validate_category_change(user_id, changes)
+
+        # A category the user set by hand is marked as theirs, so a later
+        # Plaid sync can tell a deliberate choice from an inferred one and
+        # leave it alone.
+        if "category_id" in changes:
+            changes["category_source"] = (
+                SOURCE_USER if changes["category_id"] is not None else None
+            )
+        # Re-derive merchant identity when the description changes, so the
+        # stored key never drifts from the text it was derived from.
+        if "description" in changes:
+            identity = resolve_transaction_merchant(
+                changes["description"],
+                plaid_merchant_entity_id=transaction.plaid_merchant_entity_id,
+            )
+            changes["merchant_key"] = identity.key or None
+
+        old_account_id = transaction.account_id
+        new_account_id = changes.get("account_id", old_account_id)
+        old_amount = self._as_decimal(transaction.amount)
+        new_amount = self._as_decimal(changes.get("amount", old_amount))
+        accounts = self._get_accounts(user_id, [old_account_id, new_account_id])
+
+        # What the row counts for in each balance before and after; zero
+        # where the bank's figure already covers it (`bank_balance`).
+        before = self._effect(accounts[old_account_id], transaction)
+        after = self._effect(
+            accounts[new_account_id], transaction,
+            amount=new_amount, on=changes.get("transaction_date", transaction.transaction_date),
+        )
+        if old_account_id == new_account_id:
+            self._adjust_balance(accounts[old_account_id], after - before)
+        else:
+            self._adjust_balance(accounts[old_account_id], -before)
+            self._adjust_balance(accounts[new_account_id], after)
+        if transaction.plaid_tx_id:
+            self._remember_bank_values(transaction, changes)
+
+        # A split is only valid for the amount it was made for, and filing
+        # the whole transaction under a different category un-splits it.
+        recategorised = "category_id" in changes and changes["category_id"] != transaction.category_id
+        if new_amount != old_amount or recategorised:
+            from services import splits as split_service
+            split_service.clear(transaction)
+
+        for field, value in changes.items():
+            setattr(transaction, field, value)
+        # Flushed so the next row of a batch builds on the stored balance.
+        self._session.flush()
+        return transaction
 
     def delete_transaction(self, user_id: int, transaction_id: int) -> None:
         try:

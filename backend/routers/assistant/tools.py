@@ -3,7 +3,8 @@
 Read tools run immediately against the signed-in user's data. The
 analytical tools keep the arithmetic here rather than in the model, because
 projections and rates are exactly what an LLM gets subtly wrong. `_save_memory`
-is the one write in this module and it runs only from a confirmed `/execute`.
+is the one write in this module and it runs only from a confirmed `/execute`;
+every other write is in `writes`.
 """
 
 from datetime import date, timedelta
@@ -1361,8 +1362,3 @@ READ_TOOLS = {
     "get_bank_status": _t_get_bank_status,
     "year_summary": _t_year_summary,
 }
-
-# Every tool that changes stored state, including memory. None of these run
-# inside the model loop; they surface as confirmation cards and execute only
-# through `/execute` with a server-issued action token.
-WRITE_TOOLS = {"add_transaction", "add_account", "add_savings_goal", "add_loan", "set_budget", "add_rule", "save_memory"}

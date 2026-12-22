@@ -11,12 +11,8 @@ from sqlalchemy.orm import Session
 
 from models.auth import User
 from models.database import (
-    Account,
     AssistantConversation,
     AssistantMessage,
-    Category,
-    Loan,
-    SavingsGoal,
     get_db,
     utc_now,
 )
@@ -27,20 +23,17 @@ from routers.assistant import (
     TIERS,
     TURN_DEADLINE_SECONDS,
     _clean_timezone,
-    _user_today,
 )
-from routers.assistant.helpers import _clean_text, _num, _parse_date
 from routers.assistant.model_specs import model_for
 from routers.assistant.pending import _consume_pending_action, _register_pending_action
 from routers.assistant.prompt import _assemble_messages, _build_system_blocks, _live_context_text
 from routers.assistant.routing import QUICK_TOOL_NAMES, _route_request, _server_tools
 from routers.assistant.schemas import ChatRequest, ExecuteRequest, _action_summary, _tool_schemas
-from routers.assistant.tools import WRITE_TOOLS, _save_memory
 from routers.assistant.turn import Turn
 from routers.assistant.conversations import _get_conversation, _prune_conversation_messages
 from routers.assistant.usage import _price_usage
+from routers.assistant.writes import WRITE_TOOLS, execute as execute_write
 from services import assistant_usage
-from services.ledger import LedgerResourceNotFound, LedgerService
 from utils.auth import get_current_user
 from utils.limiter import limiter
 from utils.logging import get_logger, kv
@@ -200,72 +193,6 @@ def chat(
     }
 
 
-def _category_named(db: Session, user: User, name, *, expense_only: bool = False) -> Category:
-    cleaned = _clean_text(name, "category", 100)
-    query = (
-        db.query(Category)
-        .filter(func.lower(Category.name) == cleaned.lower())
-        .filter((Category.user_id == user.id) | (Category.user_id.is_(None)))
-    )
-    if expense_only:
-        query = query.filter(Category.type == "expense")
-    category = query.first()
-    if category is None:
-        kind = "expense category" if expense_only else "category"
-        raise HTTPException(status_code=404, detail=f"No {kind} called \"{cleaned}\"")
-    return category
-
-
-def _execute_set_budget(db: Session, user: User, inp: dict) -> str:
-    """Create the category's budget, or change the one it has. Money stays Decimal."""
-    from models.database import Budget
-    from services.budgets import CENTS
-
-    amount = _num(inp.get("amount")).quantize(CENTS)
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="amount must be greater than zero")
-    category = _category_named(db, user, inp.get("category"), expense_only=True)
-    budget = db.query(Budget).filter(Budget.user_id == user.id, Budget.category_id == category.id).first()
-    if budget is None:
-        budget = Budget(
-            user_id=user.id, category_id=category.id, amount=amount,
-            rollover=bool(inp.get("rollover", False)), starts_on=_user_today(user).replace(day=1), is_active=True,
-        )
-        db.add(budget)
-        verb = "set"
-    else:
-        budget.amount = amount
-        budget.is_active = True
-        if "rollover" in inp:
-            budget.rollover = bool(inp.get("rollover"))
-        verb = "updated"
-    db.commit()
-    return f"Budget {verb}: ${amount:,.2f} a month for {category.name}."
-
-
-def _execute_add_rule(db: Session, user: User, inp: dict) -> str:
-    from models.database import CategorizationRule
-    from services import categorization_rules as rules_service
-
-    pattern = _clean_text(inp.get("pattern"), "pattern", rules_service.MAX_PATTERN_LENGTH)
-    field = inp.get("field") or "description"
-    try:
-        rules_service.validate(field, "contains", pattern)
-    except rules_service.InvalidRule as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    category = _category_named(db, user, inp.get("category"))
-    rule = CategorizationRule(
-        user_id=user.id, category_id=category.id, field=field, match_type="contains",
-        pattern=pattern, priority=100, is_active=True, applied_count=0,
-    )
-    db.add(rule)
-    db.flush()
-    changed = rules_service.apply_to_past(db, user.id, rule) if inp.get("apply_to_past") else 0
-    db.commit()
-    tail = f" {changed} past transaction{'s' if changed != 1 else ''} filed." if inp.get("apply_to_past") else ""
-    return f"Rule added: \"{pattern}\" → {category.name}.{tail}"
-
-
 @router.post("/execute")
 @limiter.limit("30/minute")
 def execute_action(
@@ -283,107 +210,7 @@ def execute_action(
     if tool not in WRITE_TOOLS:
         raise HTTPException(status_code=400, detail=f"'{tool}' is not an executable action")
 
-    if tool == "add_transaction":
-        account = db.query(Account).filter(Account.id == inp.get("account_id"), Account.user_id == current_user.id).first()
-        if not account:
-            raise HTTPException(status_code=404, detail="Account not found")
-        amount = abs(_num(inp.get("amount")))
-        if amount == 0:
-            raise HTTPException(status_code=400, detail="amount must be greater than zero")
-        direction = inp.get("direction")
-        if direction not in {"income", "expense"}:
-            raise HTTPException(status_code=400, detail="direction must be income or expense")
-        signed = amount if direction == "income" else -amount
-        category_id = None
-        if inp.get("category"):
-            category_name = _clean_text(inp["category"], "category", 100)
-            cat = (
-                db.query(Category)
-                .filter(func.lower(Category.name) == category_name.lower())
-                .filter((Category.user_id == current_user.id) | (Category.user_id.is_(None)))
-                .first()
-            )
-            category_id = cat.id if cat else None
-        tx_date = _parse_date(inp.get("transaction_date"))
-        if tx_date is None:
-            raise HTTPException(status_code=400, detail="transaction_date is required")
-        # Same path as a hand-entered transaction: ownership, enrichment and
-        # an atomic balance update all come from the ledger service.
-        try:
-            LedgerService(db).stage_transaction(
-                current_user.id,
-                {
-                    "account_id": account.id,
-                    "category_id": category_id,
-                    "amount": signed,
-                    "description": _clean_text(inp.get("description"), "description", 500, required=False),
-                    "transaction_date": tx_date,
-                },
-            )
-            db.commit()
-        except LedgerResourceNotFound as error:
-            db.rollback()
-            raise HTTPException(status_code=404, detail=error.detail) from error
-        except Exception:
-            db.rollback()
-            raise
-        message = "Transaction recorded."
-
-    elif tool == "add_account":
-        account_type = inp.get("type")
-        if account_type not in {"checking", "savings", "credit_card", "cash", "investment"}:
-            raise HTTPException(status_code=400, detail="Invalid account type")
-        acc = Account(
-            user_id=current_user.id,
-            name=_clean_text(inp.get("name"), "name", 100),
-            type=account_type,
-            balance=_num(inp.get("balance", 0)),
-        )
-        db.add(acc)
-        db.commit()
-        message = "Account created."
-
-    elif tool == "add_savings_goal":
-        target_amount = _num(inp.get("target_amount"))
-        if target_amount <= 0:
-            raise HTTPException(status_code=400, detail="target_amount must be greater than zero")
-        goal = SavingsGoal(
-            user_id=current_user.id,
-            name=_clean_text(inp.get("name"), "name", 100),
-            target_amount=target_amount,
-            deadline=_parse_date(inp.get("deadline")),
-        )
-        db.add(goal)
-        db.commit()
-        message = "Savings goal created."
-
-    elif tool == "add_loan":
-        loan_amount = _num(inp.get("amount"))
-        if loan_amount <= 0:
-            raise HTTPException(status_code=400, detail="amount must be greater than zero")
-        loan = Loan(
-            user_id=current_user.id,
-            borrower_name=_clean_text(inp.get("borrower_name"), "borrower_name", 100),
-            amount=loan_amount,
-            note=_clean_text(inp.get("note"), "note", 1000, required=False),
-            loan_date=_parse_date(inp.get("loan_date")) or _user_today(current_user),
-            due_date=_parse_date(inp.get("due_date")),
-        )
-        db.add(loan)
-        db.commit()
-        message = "Loan recorded."
-
-    elif tool == "set_budget":
-        message = _execute_set_budget(db, current_user, inp)
-
-    elif tool == "add_rule":
-        message = _execute_add_rule(db, current_user, inp)
-
-    elif tool == "save_memory":
-        message = _save_memory(db, current_user, inp.get("content"))
-
-    else:  # pragma: no cover
-        raise HTTPException(status_code=400, detail="Unsupported action")
+    message = execute_write(db, current_user, tool, inp)
 
     # Leave a breadcrumb in the conversation so follow-up turns have context.
     if req.conversation_id:

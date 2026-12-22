@@ -287,9 +287,132 @@ def _all_tool_schemas() -> list:
                     "direction": {"type": "string", "enum": ["income", "expense"]},
                     "description": {"type": "string"},
                     "transaction_date": {"type": "string", "description": "ISO date YYYY-MM-DD"},
-                    "category": {"type": "string", "description": "Optional category name to match."},
+                    "category": {"type": "string", "description": "Exact category name; an unknown one is refused"},
                 },
                 "required": ["account_id", "amount", "direction", "transaction_date"],
+            },
+        },
+        {
+            "name": "recategorize_transactions",
+            "description": (
+                "Propose filing one or many transactions (at most 100) under a category. Choose them by id or by "
+                "filters that combine. For new transactions too, propose add_rule."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "description": "Exact name of the category to file them under"},
+                    "transaction_ids": {"type": "array", "items": {"type": "integer"}, "description": "Ids from list_transactions. Or leave out and use the filters."},
+                    "search": {"type": "string", "description": "Every transaction with this merchant or description text"},
+                    "in_category": {"type": "string", "description": "Every transaction now in this category, or 'uncategorized'"},
+                    "account": {"type": "string"},
+                    "date_from": {"type": "string"},
+                    "date_to": {"type": "string"},
+                },
+                "required": ["category"],
+            },
+        },
+        {
+            "name": "mark_one_off",
+            "description": "Propose leaving purchases out of the usual month (one_off true), or counting them in it (false).",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "transaction_ids": {"type": "array", "items": {"type": "integer"}},
+                    "one_off": {"type": "boolean"},
+                },
+                "required": ["transaction_ids", "one_off"],
+            },
+        },
+        {
+            "name": "record_transfer",
+            "description": (
+                "Propose recording money moved between two of the user's own accounts, retirement accounts "
+                "included. A record only: Fintrack never moves real money."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "from_account": {"type": "string", "description": "Account name"},
+                    "to_account": {"type": "string", "description": "Account name"},
+                    "amount": {"type": "number"},
+                    "transfer_date": {"type": "string", "description": "YYYY-MM-DD, default today"},
+                    "contribution_year": {"type": "integer", "description": "Into an IRA: the tax year it counts for, if not the year it was made"},
+                    "note": {"type": "string"},
+                },
+                "required": ["from_account", "to_account", "amount"],
+            },
+        },
+        {
+            "name": "set_aside_for_goal",
+            "description": "Propose setting more money aside for a savings goal, out of what an account holds that is not set aside yet.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "Goal name"},
+                    "account": {"type": "string", "description": "Checking, savings or cash account it is kept in"},
+                    "amount": {"type": "number", "description": "How much to add"},
+                },
+                "required": ["goal", "account", "amount"],
+            },
+        },
+        {
+            "name": "add_recurring_bill",
+            "description": "Propose a new recurring bill, subscription or regular income. Check list_recurring first.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "amount": {"type": "number", "description": "Positive"},
+                    "direction": {"type": "string", "enum": ["expense", "income"], "description": "Default expense"},
+                    "period": {"type": "string", "enum": ["weekly", "biweekly", "monthly", "quarterly", "yearly"]},
+                    "next_date": {"type": "string", "description": "YYYY-MM-DD it is next due"},
+                    "account": {"type": "string", "description": "Account it is paid from"},
+                    "category": {"type": "string"},
+                    "is_variable": {"type": "boolean", "description": "The amount changes each time"},
+                },
+                "required": ["description", "amount", "period", "next_date", "account"],
+            },
+        },
+        {
+            "name": "pause_recurring_bill",
+            "description": "Propose pausing a recurring bill in Fintrack. It does not cancel anything with the company.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"bill": {"type": "string", "description": "Its description in list_recurring"}},
+                "required": ["bill"],
+            },
+        },
+        {
+            "name": "record_fund_trade",
+            "description": "Propose recording a fund bought or sold in a retirement or investment account, in dollars of the user's own money.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Ticker"},
+                    "amount": {"type": "number", "description": "Dollars"},
+                    "side": {"type": "string", "enum": ["buy", "sell"]},
+                    "traded_on": {"type": "string", "description": "YYYY-MM-DD, default today"},
+                    "account": {"type": "string", "description": "Needed when there is more than one"},
+                },
+                "required": ["symbol", "amount", "side"],
+            },
+        },
+        {
+            "name": "add_to_collection",
+            "description": "Propose adding transactions to a collection (a trip, a move). Choose them by id or by filters that combine.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "collection": {"type": "string", "description": "Its name in list_collections"},
+                    "transaction_ids": {"type": "array", "items": {"type": "integer"}, "description": "Ids from list_transactions. Or leave out and use the filters."},
+                    "search": {"type": "string", "description": "Every transaction with this merchant or description text"},
+                    "in_category": {"type": "string", "description": "Every transaction now in this category, or 'uncategorized'"},
+                    "account": {"type": "string"},
+                    "date_from": {"type": "string"},
+                    "date_to": {"type": "string"},
+                },
+                "required": ["collection"],
             },
         },
         {
@@ -373,6 +496,9 @@ def _all_tool_schemas() -> list:
 
 
 def _action_summary(tool: str, inp: dict) -> str:
+    """What a change is, in one line. A proposal carries its own; the rest is for one without."""
+    if inp.get("summary"):
+        return str(inp["summary"])
     if tool == "add_transaction":
         sign = "income" if inp.get("direction") == "income" else "expense"
         return f"Record {sign} of {inp.get('amount')} — \"{inp.get('description') or 'No note'}\" on {inp.get('transaction_date')}"

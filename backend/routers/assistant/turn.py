@@ -20,9 +20,9 @@ from models.auth import User
 from routers import assistant as config
 from routers.assistant.helpers import _dump, _visual_block_for_tool
 from routers.assistant.model_specs import request_options
-from routers.assistant.schemas import _action_summary
-from routers.assistant.tools import READ_TOOLS, WRITE_TOOLS, _untrusted_tool_result
+from routers.assistant.tools import READ_TOOLS, _untrusted_tool_result
 from routers.assistant.usage import _accumulate_usage, _collect_sources, _new_totals
+from routers.assistant.writes import WRITE_TOOLS, propose
 from utils.logging import get_logger, kv
 
 logger = get_logger(__name__)
@@ -229,11 +229,11 @@ class Turn:
 
     # ── Tools ─────────────────────────────────────────────────────────────────
     def _run_tool(self, name: str, tool_input: dict) -> str:
-        if name in WRITE_TOOLS:
-            return self._propose(name, tool_input)
-        if name not in READ_TOOLS:
+        if name not in READ_TOOLS and name not in WRITE_TOOLS:
             return _dump({"error": f"Unknown tool {name}"})
         try:
+            if name in WRITE_TOOLS:
+                return self._propose(name, tool_input)
             result = READ_TOOLS[name](self.db, self.user, **tool_input)
             block = _visual_block_for_tool(name, tool_input, result, as_of=config._user_today(self.user))
             if block:
@@ -247,10 +247,13 @@ class Turn:
             return _dump({"error": "The requested ledger data could not be read."})
 
     def _propose(self, name: str, tool_input: dict) -> str:
-        self.pending_actions.append({"tool": name, "input": tool_input, "summary": _action_summary(name, tool_input)})
+        card = propose(self.db, self.user, name, tool_input)
+        preview = {"summary": card.summary, "details": card.details, "warning": card.warning}
+        self.pending_actions.append({"tool": name, "input": card.input, **preview})
         return (
             "Proposed and surfaced to the user for confirmation. It is NOT executed yet — "
-            "do not say it is done. Briefly tell the user what you prepared and ask them to confirm."
+            "do not say it is done. Briefly tell the user what you prepared, repeat any warning, "
+            "and ask them to confirm. The card shows:\n" + _untrusted_tool_result(name, _dump(preview))
         )
 
     # ── The reply ─────────────────────────────────────────────────────────────
