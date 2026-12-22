@@ -51,6 +51,34 @@ export async function unsubscribeFromPush(): Promise<void> {
   }
 }
 
+let refreshedFor: number | null = null;
+
+/**
+ * Tell the server about this device's subscription again, once per app start.
+ *
+ * The browser can replace a subscription, and the server drops one a push
+ * service reported gone. Either way the switch still says "on" while nothing
+ * arrives. Posting what the browser holds now repairs both. It never asks for
+ * permission and never subscribes a device that was turned off.
+ */
+export async function refreshPushSubscription(userId: number): Promise<void> {
+  if (refreshedFor === userId || !isPushSupported() || getPushPermission() !== 'granted') return;
+  refreshedFor = userId;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager.getSubscription();
+    if (subscription) await api.post('/push/subscribe', subscription.toJSON());
+  } catch {
+    refreshedFor = null; // offline: the next page tries again
+  }
+}
+
+/** How many devices took it; null when none is registered. */
+export async function sendTestPush(): Promise<number | null> {
+  const response = await api.post<{ delivered: number | null }>('/push/test');
+  return response.data.delivered;
+}
+
 /**
  * Whether *this device* actually holds a push subscription.
  *

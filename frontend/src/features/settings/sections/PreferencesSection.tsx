@@ -314,7 +314,7 @@ const PreferencesSection: React.FC<Props> = ({ push, automation }) => (
                 ? 'Checking this device…'
                 : push.state === 'error'
                   ? 'Could not check this device'
-                  : 'Bank sync, recurring transactions, savings milestones'
+                  : 'Banks that need you, new transactions, and the alerts above'
             }
             control={(
               <Switch
@@ -329,6 +329,17 @@ const PreferencesSection: React.FC<Props> = ({ push, automation }) => (
           <p className="text-xs mt-3" style={{ color: 'var(--dim)' }}>
             This applies to this device only.
           </p>
+          {push.enabled && (
+            <button
+              type="button"
+              onClick={() => { void push.sendTest(); }}
+              disabled={push.busy}
+              className="btn-ghost mt-3 px-3 text-sm disabled:opacity-50"
+              style={{ minHeight: 44 }}
+            >
+              Send test notification
+            </button>
+          )}
         </>
       )}
     </section>

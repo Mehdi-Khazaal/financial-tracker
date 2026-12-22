@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 
@@ -22,6 +22,13 @@ const FullScreenLoader: React.FC = () => {
 
 export const RequireAuth: React.FC<RequireAuthProps> = ({ children }) => {
   const { user, loading } = useAuth();
+  const userId = user?.id;
+
+  // Keeps this device's notifications working; see `refreshPushSubscription`.
+  useEffect(() => {
+    if (userId == null || !('Notification' in window) || Notification.permission !== 'granted') return;
+    import('../../utils/push').then(push => push.refreshPushSubscription(userId)).catch(() => {});
+  }, [userId]);
 
   if (loading) {
     return <FullScreenLoader />;

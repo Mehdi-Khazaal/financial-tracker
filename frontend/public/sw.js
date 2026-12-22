@@ -75,3 +75,21 @@ self.addEventListener('notificationclick', e => {
     })
   );
 });
+
+// ── Push: the browser replaced this device's subscription ─────────────────────
+// Without this the server keeps sending to the old address until the app is
+// opened again. If the session has expired, the next app start repairs it.
+self.addEventListener('pushsubscriptionchange', e => {
+  const applicationServerKey = e.oldSubscription?.options?.applicationServerKey;
+  e.waitUntil((async () => {
+    const subscription = e.newSubscription || (applicationServerKey
+      && await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey }));
+    if (!subscription) return;
+    await fetch('/api/push/subscribe', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(subscription),
+    });
+  })().catch(() => {}));
+});
