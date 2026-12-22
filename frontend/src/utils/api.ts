@@ -3,6 +3,10 @@ import type {
   Collection, CollectionAddResult, CollectionDraft, CollectionSuggestion, HoldingsValuation, ImportRequest, MetalPrice, MetalHistoryPoint, RuleDraft, Transaction,
   TransferSuggestion, PaycheckPlan, PaycheckPlanInput, MissingTransfers, InvestmentSummary,
 } from '../types';
+import { cachedRead, clearReadCache, invalidateReads, patchRead } from './readCache';
+import { eraseDeviceCopy } from './deviceCopy';
+
+export { READ_CACHE_MS, clearReadCache } from './readCache';
 
 const api = axios.create({
   // Keep browser authentication same-origin. Production API traffic is
@@ -45,6 +49,9 @@ api.interceptors.request.use(config => {
   return config;
 });
 
+/** Dispatched on `window` once the server has rejected the session for good. */
+export const SESSION_ENDED_EVENT = 'fintrack:session-ended';
+
 /** Dispatched on `window` when a request is refused because the email is unverified. */
 export const VERIFICATION_REQUIRED_EVENT = 'fintrack:verification-required';
 
@@ -78,57 +85,114 @@ api.interceptors.response.use(
       const PUBLIC = ['/login', '/signup', '/forgot-password', '/reset-password', '/verify-email', '/privacy', '/terms'];
       try {
         await _refreshing;
-        return api(original);
-      } catch {
+      } catch (refreshError: any) {
+        // Only a 401 says the session is over. A waking server or a dropped
+        // connection says nothing about it, so pass that on as what it is.
+        if (refreshError?.response?.status !== 401) return Promise.reject(refreshError);
+        clearReadCache();
+        await eraseDeviceCopy();
+        window.dispatchEvent(new CustomEvent(SESSION_ENDED_EVENT));
         const path = window.location.pathname;
         // `/` is the public landing page for a signed-out visitor; leave them on it.
-        if (path !== '/' && !PUBLIC.some(p => path.startsWith(p))) {
-          window.location.href = '/login';
-        }
+        if (path !== '/' && !PUBLIC.some(p => path.startsWith(p))) window.location.href = '/login';
+        return Promise.reject(err);
       }
+      return api(original);
     }
     return Promise.reject(err);
   }
 );
 
-// ── Shared read cache ─────────────────────────────────────────────────────────
-// Dashboard, Transactions, Accounts and Portfolio each need the same ledger.
-// Every page used to download the whole history again on every visit, which
-// grew slower with every bank sync. Reads of the shared lists are kept for a
-// short while and handed to whichever page asks; any write clears them, so a
-// page never shows data from before a change the user just made. Pull to
-// refresh clears them too.
-export const READ_CACHE_MS = 2 * 60 * 1000;
-const readCache = new Map<string, { at: number; promise: Promise<unknown> }>();
+// ── What a write changes ──────────────────────────────────────────────────────
+// Every write used to throw the whole read cache away, so filing one import
+// downloaded the full history again. Now the row the server returns replaces
+// the one held, and only reads that could depend on it are fetched again.
+// The rule for `KEEP` lists: name a read only when the write cannot reach it.
+// Anything not described here makes every read dirty.
 
-function cachedRead<T>(key: string, load: () => Promise<T>): Promise<T> {
-  const hit = readCache.get(key);
-  if (hit && Date.now() - hit.at < READ_CACHE_MS) return hit.promise as Promise<T>;
-  const promise = load();
-  readCache.set(key, { at: Date.now(), promise });
-  // A failed read is not kept, so "Try again" really tries again.
-  promise.catch(() => {
-    if (readCache.get(key)?.promise === promise) readCache.delete(key);
+/** Never touched by a transaction. */
+const KEEP_ALWAYS = ['categories', 'assets', 'assets:investment', 'assets:physical', 'valuations', 'metal-prices', 'loans'];
+/** Also untouched when only the filing changed: no amount, account or date moved. */
+const KEEP_WHEN_FILING = [...KEEP_ALWAYS, 'accounts', 'account-histories', 'net-worth:24'];
+const FILING_FIELDS = new Set(['category_id', 'description', 'one_off']);
+/** Writes that change no list a page holds. */
+const TOUCHES_NOTHING = /^\/(auth\/|push\/|assistant\/(chat|conversations|memories)|rules\/preview|transactions\/import\/preview)/;
+
+const LEDGER = 'transactions:all';
+
+/** Newest first, then most recently added: the order the server sends. */
+const comesBefore = (a: Transaction, b: Transaction) =>
+  a.transaction_date !== b.transaction_date ? a.transaction_date > b.transaction_date : a.created_at > b.created_at;
+
+function replaceRow(id: number, row: Transaction | null): void {
+  patchRead<TransactionPage>(LEDGER, page => {
+    // Past the page cap, which rows are held depends on the ones before them.
+    if (page.truncated) return null;
+    const rows: Transaction[] = page.transactions;
+    const index = rows.findIndex(t => t.id === id);
+    const old = rows[index];
+    let next: Transaction[];
+    if (row && old && old.transaction_date === row.transaction_date) {
+      next = rows.map(t => (t.id === id ? row : t));
+    } else {
+      next = rows.filter(t => t.id !== id);
+      if (row) {
+        const at = next.findIndex(t => comesBefore(row, t));
+        next.splice(at === -1 ? next.length : at, 0, row);
+      }
+    }
+    return { transactions: next, truncated: false, loaded: next.length };
   });
-  return promise;
 }
 
-/** Forget every cached read: after a write, on pull-to-refresh, on sign-in or out. */
-export function clearReadCache(): void {
-  readCache.clear();
+function afterWrite(config: any, data?: any): void {
+  const url = String(config?.url || '').replace(/\/$/, '');
+  const method = String(config?.method || '').toLowerCase();
+  const ok = data !== undefined;
+  if (TOUCHES_NOTHING.test(url)) return;
+  if (/^\/loans(\/|$)/.test(url)) { invalidateReads(key => key === 'loans'); return; }
+  if (/^\/budgets(\/|$)/.test(url)) { invalidateReads(key => key === 'budget-progress'); return; }
+
+  const match = /^\/transactions(?:\/(\d+)(\/splits|\/collections)?)?$/.exec(url);
+  // A replayed create answers with the row as it was the first time, and a
+  // failed write may still have happened: ask the server in both cases.
+  if (!match || !ok || config._replay) { invalidateReads(); return; }
+  const id = match[1] ? Number(match[1]) : data?.id;
+  const removed = method === 'delete' && !match[2];
+  if (!id || (!removed && data?.id !== id)) { invalidateReads(); return; }
+
+  let sent: Record<string, unknown> = {};
+  try { sent = typeof config.data === 'string' ? JSON.parse(config.data) : config.data ?? {}; } catch { /* treat as unknown */ }
+  const filing = Boolean(match[2]) || (method === 'put' && Object.keys(sent).every(field => FILING_FIELDS.has(field)));
+  const keep = filing ? KEEP_WHEN_FILING : KEEP_ALWAYS;
+  invalidateReads(key => key !== LEDGER && !keep.includes(key));
+  replaceRow(id, removed ? null : data);
+}
+
+/** A write without a good answer may still have happened, with two exceptions. */
+function afterFailedWrite(err: any): void {
+  // Turned away before anything ran; it is sent again after a refresh.
+  if (err.response?.status === 401) return;
+  // Still in the queue and sent again until it is settled. Throwing the reads
+  // away each time would leave a phone with no connection nothing to show.
+  if (err.config?._queued) return;
+  afterWrite(err.config);
 }
 
 api.interceptors.response.use(
   res => {
-    if (WRITE_METHODS.has(String(res.config?.method || '').toLowerCase())) clearReadCache();
+    if (WRITE_METHODS.has(String(res.config?.method || '').toLowerCase())) afterWrite(res.config, res.data ?? null);
     return res;
   },
   err => {
-    // A failed write may still have changed something on the server.
-    if (WRITE_METHODS.has(String(err?.config?.method || '').toLowerCase())) clearReadCache();
+    if (WRITE_METHODS.has(String(err?.config?.method || '').toLowerCase())) afterFailedWrite(err);
     return Promise.reject(err);
   },
 );
+
+/** A shared GET. Only the body is kept: it is also saved on the device. */
+const sharedGet = <T = any>(key: string, url: string, config?: object): Promise<{ data: T }> =>
+  cachedRead(key, () => api.get<T>(url, config).then(res => ({ data: res.data })));
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 export const login = (identifier: string, password: string) =>
@@ -146,7 +210,8 @@ export const signup = (email: string, username: string, password: string, invite
 /** Whether new accounts are being accepted, and whether an invite code is needed. */
 export const getSignupPolicy = () => api.get<{ open: boolean; invite_required: boolean }>('/auth/signup-policy');
 export const resendVerification = () => api.post<{ message: string }>('/auth/resend-verification');
-export const getMe    = () => api.get('/auth/me');
+/** Gives up after a minute, so a request the phone lost does not wait forever. */
+export const getMe    = () => api.get('/auth/me', { timeout: 60_000 });
 export const logout   = () => api.post('/auth/logout');
 export const changePassword = (current_password: string, new_password: string) =>
   api.post('/auth/change-password', { current_password, new_password });
@@ -187,13 +252,13 @@ export const verifyEmail = (token: string) =>
   api.get('/auth/verify-email', { params: { token } });
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
-export const getAccounts    = () => cachedRead('accounts', () => api.get('/accounts'));
+export const getAccounts    = () => sharedGet('accounts', '/accounts');
 export const createAccount  = (data: any) => api.post('/accounts', data);
 export const updateAccount  = (id: number, data: any) => api.put(`/accounts/${id}`, data);
 export const deleteAccount  = (id: number) => api.delete(`/accounts/${id}`);
 
 // ── Categories ────────────────────────────────────────────────────────────────
-export const getCategories   = () => cachedRead('categories', () => api.get('/categories'));
+export const getCategories   = () => sharedGet('categories', '/categories');
 export const createCategory  = (data: any) => api.post('/categories', data);
 export const updateCategory  = (id: number, data: any) => api.put(`/categories/${id}`, data);
 export const deleteCategory  = (id: number) => api.delete(`/categories/${id}`);
@@ -241,6 +306,11 @@ export interface TransactionPage {
   truncated: boolean;
   /** How many were actually loaded, for wording like "the most recent N". */
   loaded: number;
+  /**
+   * One ETag per page of `PAGE_SIZE`, while the rows are exactly what the
+   * server sent. Gone as soon as a row is changed in place.
+   */
+  etags?: string[];
 }
 
 export const fetchAllTransactions = (
@@ -249,7 +319,7 @@ export const fetchAllTransactions = (
 ): Promise<TransactionPage> => {
   // The whole ledger is shared between pages; a filtered fetch is not.
   if (Object.keys(params).length === 0 && maxPages === MAX_TRANSACTION_PAGES) {
-    return cachedRead('transactions:all', () => fetchTransactionPages(params, maxPages));
+    return cachedRead<TransactionPage>(LEDGER, previous => fetchTransactionPages(params, maxPages, previous));
   }
   return fetchTransactionPages(params, maxPages);
 };
@@ -257,27 +327,35 @@ export const fetchAllTransactions = (
 const fetchTransactionPages = async (
   params: Record<string, any>,
   maxPages: number,
+  previous?: TransactionPage,
 ): Promise<TransactionPage> => {
   const all: any[] = [];
+  const etags: string[] = [];
   let truncated = false;
 
   for (let page = 0; page < maxPages; page += 1) {
+    const held = previous?.etags?.[page];
     const res = await api.get('/transactions', {
       params: { ...params, limit: PAGE_SIZE, skip: page * PAGE_SIZE },
+      // 304: this page is still exactly what is held, so nothing is sent.
+      ...(held ? { headers: { 'If-None-Match': held }, validateStatus: (s: number) => (s >= 200 && s < 300) || s === 304 } : {}),
     });
-    const batch = Array.isArray(res.data) ? res.data : [];
+    const batch = res.status === 304 && held
+      ? previous!.transactions.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+      : Array.isArray(res.data) ? res.data : [];
     all.push(...batch);
+    etags.push(String(res.status === 304 ? held : res.headers?.etag ?? ''));
 
     if (batch.length < PAGE_SIZE) {
       // Short page: the server has no more rows. This is the only way to
       // finish knowing the set is complete.
-      return { transactions: all, truncated: false, loaded: all.length };
+      return { transactions: all, truncated: false, loaded: all.length, etags };
     }
     // A full last page means there is more behind it.
     truncated = page === maxPages - 1;
   }
 
-  return { transactions: all, truncated, loaded: all.length };
+  return { transactions: all, truncated, loaded: all.length, etags };
 };
 export const createTransaction = (data: any) => api.post('/transactions', data);
 /** Uncategorized rows that look like moves between the user's own accounts. */
@@ -299,26 +377,22 @@ export const createTransfer = (data: any) => api.post('/transfers', data);
 export const deleteTransfer = (id: number) => api.delete(`/transfers/${id}`);
 
 // ── Assets ────────────────────────────────────────────────────────────────────
-export const getAssets   = (params?: Record<string, any>) => api.get('/assets', { params });
+export const getAssets   = (params?: { asset_class?: 'investment' | 'physical' }) =>
+  sharedGet(params?.asset_class ? `assets:${params.asset_class}` : 'assets', '/assets', { params });
 /**
  * Every holding valued with the server's stored market prices — the one
  * valuation every screen uses. `refresh` fetches every price before
  * answering (Portfolio's Refresh button) and replaces the cached read.
  */
 export const getHoldingValuations = (refresh = false) => {
-  if (!refresh) {
-    return cachedRead('valuations', () => api.get<HoldingsValuation>('/assets/valuations'));
-  }
-  const promise = api.get<HoldingsValuation>('/assets/valuations', { params: { refresh: true } });
-  readCache.set('valuations', { at: Date.now(), promise });
-  promise.catch(() => readCache.delete('valuations'));
-  return promise;
+  if (refresh) invalidateReads(key => key === 'valuations');
+  return sharedGet<HoldingsValuation>('valuations', '/assets/valuations', refresh ? { params: { refresh: true } } : undefined);
 };
 
 // ── Investment accounts (Roth IRA, 401(k)) ──────────────────────────────────
 // Tracked by what was put in; see `backend/services/investment_accounts.py`.
 // Every write answers with the account's fresh summary.
-export const getInvestmentAccounts = () => api.get<InvestmentSummary[]>('/investments/accounts');
+export const getInvestmentAccounts = () => sharedGet<InvestmentSummary[]>('investments', '/investments/accounts');
 export const getInvestmentAccount = (id: number) => api.get<InvestmentSummary>(`/investments/accounts/${id}`);
 export const addInvestmentTrade = (
   id: number, trade: { symbol: string; amount: number; traded_on: string; side: 'buy' | 'sell' },
@@ -335,7 +409,7 @@ export const removeInvestmentMovement = (id: number, transferId: number) =>
   api.delete<InvestmentSummary>(`/investments/accounts/${id}/movements/${transferId}`);
 
 // ── Paycheck plan ────────────────────────────────────────────────────────────
-export const getPaycheckPlan = () => api.get<PaycheckPlan>('/paycheck-plan');
+export const getPaycheckPlan = () => sharedGet<PaycheckPlan>('paycheck-plan', '/paycheck-plan');
 export const savePaycheckPlan = (plan: PaycheckPlanInput) => api.put<PaycheckPlan>('/paycheck-plan', plan);
 /** Mark a line done for a payday; with `setAside`, also set its money aside for the goal. */
 export const tickPaycheckLine = (payday: string, lineId: number, setAside: boolean) =>
@@ -344,18 +418,18 @@ export const untickPaycheckLine = (payday: string, lineId: number) =>
   api.delete<PaycheckPlan>(`/paycheck-plan/lines/${lineId}/ticks/${payday}`);
 
 /** Gold and silver per troy ounce, for previewing a piece's value. */
-export const getMetalPrices = () => cachedRead('metal-prices', () => api.get<MetalPrice[]>('/assets/metal-prices'));
+export const getMetalPrices = () => sharedGet<MetalPrice[]>('metal-prices', '/assets/metal-prices');
 export const getMetalHistory = (metal: 'gold' | 'silver', months = 12) =>
   api.get<MetalHistoryPoint[]>(`/assets/metal-history?metal=${metal}&months=${months}`);
 
 /** Drop the cached valuation so the next read asks the server again. */
-export const forgetHoldingValuations = () => { readCache.delete('valuations'); };
+export const forgetHoldingValuations = () => invalidateReads(key => key === 'valuations');
 export const createAsset = (data: any) => api.post('/assets', data);
 export const updateAsset = (id: number, data: any) => api.put(`/assets/${id}`, data);
 export const deleteAsset = (id: number) => api.delete(`/assets/${id}`);
 
 // ── Savings Goals ─────────────────────────────────────────────────────────────
-export const getSavingsGoals      = () => api.get('/savings-goals');
+export const getSavingsGoals      = () => sharedGet('savings-goals', '/savings-goals');
 export const createSavingsGoal    = (data: any) => api.post('/savings-goals', data);
 export const updateSavingsGoal    = (id: number, data: any) => api.put(`/savings-goals/${id}`, data);
 export const deleteSavingsGoal    = (id: number) => api.delete(`/savings-goals/${id}`);
@@ -367,12 +441,12 @@ export const spendFromGoal = (goalId: number, data: { account_id: number; amount
   api.post(`/savings-goals/${goalId}/spend`, data);
 
 // ── Recurring Transactions ────────────────────────────────────────────────────
-export const getRecurring     = () => api.get('/recurring');
+export const getRecurring     = () => sharedGet('recurring', '/recurring');
 export const createRecurring  = (data: any) => api.post('/recurring', data);
 export const updateRecurring  = (id: number, data: any) => api.patch(`/recurring/${id}`, data);
 export const deleteRecurring  = (id: number) => api.delete(`/recurring/${id}`);
 export const processDueRecurring = () => api.post('/recurring/process-due');
-export const getRecurringOverview = () => api.get('/recurring/overview');
+export const getRecurringOverview = () => sharedGet('recurring-overview', '/recurring/overview');
 export const confirmRecurringSuggestion = (identity: string, overrides: { group_key?: string; name?: string } = {}) =>
   api.post('/recurring/suggestions/confirm', { identity, ...overrides });
 export const dismissRecurringSuggestion = (identity: string) =>
@@ -381,15 +455,15 @@ export const logVariableRecurring = (id: number, amount: number, transaction_dat
   api.post(`/recurring/${id}/log`, { amount, transaction_date });
 
 // ── Loans ─────────────────────────────────────────────────────────────────────
-export const getLoans    = () => api.get('/loans');
+export const getLoans    = () => sharedGet('loans', '/loans');
 export const createLoan  = (data: any) => api.post('/loans', data);
 export const updateLoan  = (id: number, data: any) => api.patch(`/loans/${id}`, data);
 export const deleteLoan  = (id: number) => api.delete(`/loans/${id}`);
 
 // ── History ───────────────────────────────────────────────────────────────────
-export const getNetWorthHistory = (months = 12) => api.get(`/history/net-worth?months=${months}`);
+export const getNetWorthHistory = (months = 12) => sharedGet(`net-worth:${months}`, `/history/net-worth?months=${months}`);
 export const getAccountHistory  = (id: number, months = 6) => api.get(`/history/account/${id}?months=${months}`);
-export const getAccountHistories = (months = 6) => api.get(`/history/accounts?months=${months}`);
+export const getAccountHistories = (months = 6) => sharedGet(months === 6 ? 'account-histories' : `account-histories:${months}`, `/history/accounts?months=${months}`);
 
 // ── AI Assistant ──────────────────────────────────────────────────────────────
 export type AssistantRole = 'user' | 'assistant';
@@ -545,7 +619,7 @@ export const updateBudget = (id: number, data: { amount?: number | string; rollo
 export const deleteBudget = (id: number) => api.delete(`/budgets/${id}`);
 /** Spent / available per budget for one month (`YYYY-MM`), default the current one. */
 export const getBudgetProgress = (month?: string) =>
-  api.get('/budgets/progress', { params: month ? { month } : undefined });
+  (month ? api.get('/budgets/progress', { params: { month } }) : sharedGet('budget-progress', '/budgets/progress'));
 
 // ── Categorization rules ──────────────────────────────────────────────────────
 export const getRules = () => api.get('/rules');
@@ -563,7 +637,7 @@ export const importTransactions = (data: ImportRequest) => api.post('/transactio
 export const undoImport = (batchId: string) => api.delete(`/transactions/import/${batchId}`);
 
 // ── Collections ───────────────────────────────────────────────────────────────
-export const getCollections = () => cachedRead('collections', () => api.get<Collection[]>('/collections'));
+export const getCollections = () => sharedGet<Collection[]>('collections', '/collections');
 export const getCollection = (id: number) => api.get<Collection>(`/collections/${id}`);
 export const createCollection = (data: CollectionDraft) => api.post<Collection>('/collections', data);
 export const updateCollection = (id: number, data: Partial<CollectionDraft>) => api.put<Collection>(`/collections/${id}`, data);

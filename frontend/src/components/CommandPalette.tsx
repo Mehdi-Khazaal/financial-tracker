@@ -23,7 +23,8 @@ const I = ({ d }: { d: string }) => (
 );
 
 /** Global ⌘K / Ctrl+K palette — navigation, quick actions, preferences.
-    Keyboard-initiated, so it opens instantly: no entrance animation. */
+    Keyboard-initiated, so it opens instantly: no entrance animation. The
+    shortcut itself lives in `AppProviders`, which loads this on first use. */
 const CommandPalette: React.FC = () => {
   const navigate = useNavigate();
   const { logout, user } = useAuth();
@@ -36,12 +37,7 @@ const CommandPalette: React.FC = () => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPaletteOpen(!paletteOpen);
-      } else if (e.key === 'Escape' && paletteOpen) {
-        setPaletteOpen(false);
-      }
+      if (e.key === 'Escape' && paletteOpen) setPaletteOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

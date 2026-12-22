@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/SettingsPrimitives';
 import PasswordSection from './PasswordSection';
 import TwoFactorSection from './TwoFactorSection';
+import { discardAll } from '../../../utils/mutationQueue';
 import { deleteMyAccount, exportAccountJson, exportTransactionsCsv } from '../../../utils/api';
 import { useToast } from '../../../context/ToastContext';
 import { useAuth } from '../../../context/AuthContext';
@@ -94,6 +95,7 @@ const DeleteSection: React.FC = () => {
       } else {
         toast.success('Your account and all of its data have been deleted.');
       }
+      await discardAll();
       await logout();
       navigate('/', { replace: true });
     } catch (error: any) {

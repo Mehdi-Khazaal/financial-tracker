@@ -17,7 +17,13 @@ const UIContext = createContext<UIContextType>({
 });
 
 export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [privacy, setPrivacy] = useState(() => localStorage.getItem(PRIVACY_KEY) === '1');
+  const [privacy, setPrivacy] = useState(() => {
+    const on = localStorage.getItem(PRIVACY_KEY) === '1';
+    // Before the first paint: saved figures can be on screen in the first
+    // frame, and must not show for a moment before they are blurred.
+    document.body.classList.toggle('privacy-on', on);
+    return on;
+  });
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {

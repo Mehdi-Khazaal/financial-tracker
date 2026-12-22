@@ -1,16 +1,16 @@
 import React from 'react';
 import Dashboard from '../pages/Dashboard';
 import Login from '../pages/Login';
-import Signup from '../pages/Signup';
 import { useAuth } from '../context/AuthContext';
+import { ConnectionScreen, FullScreenLoader } from '../features/auth/RequireAuth';
 
 /**
  * What loads immediately, and what waits until it is asked for.
  *
  * Everything used to arrive in one bundle, so opening the login screen
  * downloaded the assistant, the portfolio and the whole transaction ledger
- * first. Three pages stay eager because they are the places people actually
- * arrive: `/login`, `/signup`, and the dashboard at `/`. Making the dashboard
+ * first. Two pages stay eager because they are the places people actually
+ * arrive: `/login` and the dashboard at `/`. Signing up happens once. Making the dashboard
  * lazy would put a spinner in front of the most-visited screen in the app to
  * save bytes on a page most sessions load anyway.
  *
@@ -27,6 +27,7 @@ const OAuthCallback = React.lazy(() => import('../pages/OAuthCallback'));
 const PortfolioPage = React.lazy(() => import('../pages/PortfolioPage'));
 const RecurringPage = React.lazy(() => import('../pages/RecurringPage'));
 const ResetPassword = React.lazy(() => import('../pages/ResetPassword'));
+const Signup = React.lazy(() => import('../pages/Signup'));
 const Settings = React.lazy(() => import('../pages/Settings'));
 const Transactions = React.lazy(() => import('../pages/Transactions'));
 const CollectionPage = React.lazy(() => import('../pages/CollectionPage'));
@@ -42,16 +43,10 @@ const Terms = React.lazy(() => import('../pages/Terms'));
  * to `/login` — is what makes the root URL shareable.
  */
 const HomeRoute: React.FC = () => {
-  const { user, loading } = useAuth();
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center" style={{ backgroundColor: 'var(--bg)', minHeight: '100dvh' }} role="status" aria-live="polite">
-        <span className="sr-only">Loading</span>
-        <div className="w-7 h-7 rounded-full border-2 border-t-transparent spin-slow" style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }} aria-hidden="true" />
-      </div>
-    );
-  }
-  return user ? <Dashboard /> : <Landing />;
+  const { user, loading, connection } = useAuth();
+  if (loading) return <FullScreenLoader />;
+  if (!user && connection === 'unreachable') return <ConnectionScreen />;
+  return user ? <Dashboard key={user.id} /> : <Landing />;
 };
 
 export type AppRouteDefinition = {

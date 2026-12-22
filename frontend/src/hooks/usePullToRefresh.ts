@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { clearReadCache } from '../utils/api';
+import { invalidateReads } from '../utils/readCache';
 
 const THRESHOLD = 65;
 
@@ -37,7 +37,7 @@ export const usePullToRefresh = (onRefresh: () => Promise<void> | void) => {
         setPullDistance(0);
         setPulling(false);
         // Pulling means "get me the latest": skip anything cached.
-        clearReadCache();
+        invalidateReads();
         try { await onRefresh(); } finally { setRefreshing(false); }
       } else {
         setPulling(false);

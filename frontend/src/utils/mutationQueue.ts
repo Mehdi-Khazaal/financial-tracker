@@ -1,20 +1,27 @@
 /**
- * IndexedDB-backed mutation queue.
+ * Entries typed on this device that the server has not confirmed yet.
  *
- * Every write goes through here. The queue persists across reloads and
- * network outages: the row appears in the UI instantly (optimistic), the
- * request is fired immediately when possible, and if it fails or the tab is
- * offline it stays in IDB until the next `online` event or manual flush.
+ * Every new transaction goes through here. It is saved on the device first,
+ * then sent, and leaves only when the server has it or the person throws it
+ * away. What happens to a send that did not work:
  *
- * Idempotency-Key is generated once per enqueued mutation and reused on
- * every retry. The backend caches (user, key) → response for 24h, so
- * duplicate submissions are safe.
+ * - No answer, 5xx, 408, 425, 429: the entry waits and is sent again, later
+ *   each time. The free server answers like this while it wakes up.
+ * - 401: it waits until the person has signed in again.
+ * - Any other 4xx: the server refused it. It is kept as `failed`, with the
+ *   reason, so the person can correct it or discard it. Never dropped quietly.
  *
- * Kept dependency-free — no `idb` wrapper. The API surface is deliberately
- * tiny so pages and modals do not have to think about IndexedDB.
+ * The Idempotency-Key is made once per entry and sent every time, so the
+ * server posts it once however often it is sent. It remembers a key for 24
+ * hours; an entry that was tried and is still here after `KEY_LIFE_MS` is
+ * therefore not sent again by itself, because it could post twice.
+ *
+ * Entries belong to the user who typed them, and are only shown to and sent as
+ * that user (`setQueueUser`).
  */
 
 import api from './api';
+import { deviceStore } from './deviceStore';
 
 export type MutationKind =
   | 'transaction.create'
@@ -28,86 +35,74 @@ export interface QueuedMutation<TPayload = any, TSnapshot = any> {
   method: 'POST' | 'PUT' | 'DELETE';
   path: string;
   payload: TPayload;
-  /** Local optimistic snapshot rendered while the server call is pending. */
+  /** What the entry looks like while the server has not confirmed it. */
   snapshot: TSnapshot;
   createdAt: number;
   attempts: number;
+  /** Absent on entries saved by an older version. */
+  userId?: number;
+  /** When it was first sent. The server may have it from then on. */
+  firstSentAt?: number;
+  /** Refused, and why. Not sent again until the person acts. */
+  failed?: boolean;
   lastError?: string;
 }
 
-const DB_NAME = 'ftrack-mutations';
-const STORE = 'queue';
-const DB_VERSION = 1;
+const store = deviceStore<QueuedMutation>('ftrack-mutations', 'queue');
 
-type Listener = () => void;
-const listeners = new Set<Listener>();
-let cache: QueuedMutation[] = [];
+const RETRY_MS = [3_000, 8_000, 20_000, 45_000, 90_000, 180_000, 300_000];
+const KEY_LIFE_MS = 23 * 60 * 60 * 1000;
+
+const listeners = new Set<() => void>();
+const callbacks = new Map<string, Pick<EnqueueOptions<any, any, any>, 'onSuccess' | 'onError'>>();
+let all: QueuedMutation[] = [];
+let visible: QueuedMutation[] = [];
+let userId: number | null = null;
+let maySend = false;
+let failures = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let running: Promise<void> | null = null;
+let again = false;
 let ready: Promise<void> | null = null;
 
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE)) {
-        db.createObjectStore(STORE, { keyPath: 'id' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function tx<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => T | Promise<T>): Promise<T> {
-  const db = await openDb();
-  return new Promise<T>((resolve, reject) => {
-    const t = db.transaction(STORE, mode);
-    const store = t.objectStore(STORE);
-    let result: T;
-    Promise.resolve(work(store)).then(r => { result = r; }, reject);
-    t.oncomplete = () => resolve(result);
-    t.onerror = () => reject(t.error);
-    t.onabort = () => reject(t.error);
-  });
-}
-
-async function loadAll(): Promise<QueuedMutation[]> {
-  return tx('readonly', store => new Promise<QueuedMutation[]>((resolve, reject) => {
-    const req = store.getAll();
-    req.onsuccess = () => resolve((req.result || []) as QueuedMutation[]);
-    req.onerror = () => reject(req.error);
-  }));
-}
-
-function notify() {
+function publish() {
+  visible = userId === null ? [] : all.filter(m => m.userId === undefined || m.userId === userId);
   listeners.forEach(fn => {
     try { fn(); } catch { /* listener errors must not break the queue */ }
   });
 }
 
-async function refreshCache(): Promise<void> {
-  cache = (await loadAll()).sort((a, b) => a.createdAt - b.createdAt);
-  notify();
-}
-
 function ensureReady(): Promise<void> {
-  if (!ready) {
-    ready = refreshCache().catch(() => { /* cache stays empty */ });
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => { void flush(); });
-    }
-  }
+  ready ??= store.all().then(
+    saved => { all = [...saved, ...all].sort((a, b) => a.createdAt - b.createdAt); },
+    () => { /* nothing saved that can be read */ },
+  ).then(() => {
+    window.addEventListener('online', () => { void flush(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void flush(); });
+    publish();
+  });
   return ready;
 }
 
-export function getPending(): QueuedMutation[] {
-  return cache;
+/** Whose entries to show, and whether the server has confirmed it is really them. */
+export function setQueueUser(id: number | null, confirmed = false): void {
+  if (id === null) { clearTimeout(timer); callbacks.clear(); }
+  userId = id;
+  maySend = id !== null && confirmed;
+  failures = 0;
+  publish();
+  if (id !== null) void flush();
 }
 
-export function subscribe(fn: Listener): () => void {
+/** This user's entries, oldest first: waiting and refused. */
+export function getPending(): QueuedMutation[] {
+  return visible;
+}
+
+export function subscribe(fn: () => void): () => void {
   listeners.add(fn);
   void ensureReady();
-  return () => listeners.delete(fn);
+  return () => { listeners.delete(fn); };
 }
 
 function newId(): string {
@@ -126,22 +121,20 @@ export interface EnqueueOptions<TPayload, TSnapshot, TResult> {
   path: string;
   payload: TPayload;
   snapshot: TSnapshot;
-  /** Called once the request finally succeeds. Receives server response. */
+  /** Called once the server has it, unless the app was reloaded in between. */
   onSuccess?: (result: TResult, snapshot: TSnapshot) => void;
-  /** Called if the request fails with a non-network error (4xx/5xx). */
+  /** Called if the server refuses it. The entry stays in the list as `failed`. */
   onError?: (message: string, snapshot: TSnapshot) => void;
 }
 
 /**
- * Enqueue a mutation. Returns immediately with the mutation record so the
- * caller can render an optimistic UI. The queue fires the request in the
- * background; on success or terminal failure the corresponding callback runs.
+ * Save an entry on this device and send it. Resolves once it is safe on the
+ * device, before the server has answered.
  */
 export async function enqueue<TPayload, TSnapshot, TResult = any>(
   opts: EnqueueOptions<TPayload, TSnapshot, TResult>,
 ): Promise<QueuedMutation<TPayload, TSnapshot>> {
   await ensureReady();
-
   const mutation: QueuedMutation<TPayload, TSnapshot> = {
     id: newId(),
     kind: opts.kind,
@@ -151,92 +144,113 @@ export async function enqueue<TPayload, TSnapshot, TResult = any>(
     snapshot: opts.snapshot,
     createdAt: Date.now(),
     attempts: 0,
+    userId: userId ?? undefined,
   };
-
-  await tx('readwrite', store => store.put(mutation));
-  cache = [...cache, mutation].sort((a, b) => a.createdAt - b.createdAt);
-  notify();
-
-  // Fire immediately; if it fails, it stays in the queue for a later flush.
-  void submit(mutation, opts as EnqueueOptions<TPayload, TSnapshot, TResult>);
-
+  await store.put(mutation);
+  callbacks.set(mutation.id, opts);
+  all = [...all, mutation];
+  publish();
+  void flush();
   return mutation;
 }
 
-const inflight = new Set<string>();
-
-function isNetworkError(err: unknown): boolean {
-  const anyErr = err as { code?: string; response?: unknown };
-  if (!anyErr) return true;
-  if (anyErr.response) return false;
-  return true;
+async function drop(id: string): Promise<void> {
+  all = all.filter(m => m.id !== id);
+  callbacks.delete(id);
+  publish();
+  await store.remove(id);
 }
 
-async function submit<TPayload, TSnapshot, TResult>(
-  mutation: QueuedMutation<TPayload, TSnapshot>,
-  opts: EnqueueOptions<TPayload, TSnapshot, TResult>,
-): Promise<void> {
-  if (inflight.has(mutation.id)) return;
-  inflight.add(mutation.id);
+/** Throw an entry away because the person asked to. */
+export const discard = (id: string): Promise<void> => drop(id);
+
+/** Throw away everything this user typed: their account is being deleted. */
+export async function discardAll(): Promise<void> {
+  await Promise.all(visible.map(m => drop(m.id).catch(() => {})));
+}
+
+async function change(id: string, values: Partial<QueuedMutation>): Promise<void> {
+  const current = all.find(m => m.id === id);
+  if (!current) return;
+  const next = { ...current, ...values };
+  all = all.map(m => (m.id === id ? next : m));
+  publish();
+  // Losing this write costs a counter, not the entry.
+  await store.put(next).catch(() => {});
+}
+
+/** The server's reason, as text. FastAPI sends a string or a list of problems. */
+function reason(err: any): string {
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail) && typeof detail[0]?.msg === 'string') return detail[0].msg;
+  return 'The server did not accept this entry.';
+}
+
+/** Send one entry. Returns how long to wait before trying the queue again, or null to go on. */
+async function send(mutation: QueuedMutation): Promise<number | null> {
+  const now = Date.now();
+  const firstSentAt = mutation.firstSentAt ?? (mutation.attempts > 0 ? mutation.createdAt : now);
+  if (now - firstSentAt > KEY_LIFE_MS) {
+    await change(mutation.id, { failed: true, lastError: 'This may already have been saved. Check your transactions before sending it again.' });
+    return null;
+  }
+  await change(mutation.id, { attempts: mutation.attempts + 1, firstSentAt });
   try {
-    const response = await api.request<TResult>({
+    const response = await api.request({
       url: mutation.path,
       method: mutation.method,
       data: mutation.method === 'DELETE' ? undefined : mutation.payload,
       headers: { 'Idempotency-Key': mutation.id },
+      // For `afterWrite` in utils/api.ts: the queue settles this one itself, and
+      // a repeat may be answered with an old copy of the row.
+      ...{ _queued: true, _replay: mutation.attempts > 0 },
     });
-    await tx('readwrite', store => store.delete(mutation.id));
-    cache = cache.filter(m => m.id !== mutation.id);
-    notify();
-    opts.onSuccess?.(response.data, mutation.snapshot);
+    const done = callbacks.get(mutation.id);
+    failures = 0;
+    await drop(mutation.id).catch(() => { /* sent; the server ignores a repeat */ });
+    done?.onSuccess?.(response.data, mutation.snapshot);
+    return null;
   } catch (err: any) {
-    mutation.attempts += 1;
-    mutation.lastError = err?.message || 'unknown';
-    if (isNetworkError(err)) {
-      // Network flake — leave it queued; `online` handler will retry.
-      await tx('readwrite', store => store.put(mutation));
-      notify();
-    } else {
-      // Terminal server error (4xx/5xx). Drop and surface to the caller.
-      await tx('readwrite', store => store.delete(mutation.id));
-      cache = cache.filter(m => m.id !== mutation.id);
-      notify();
-      const message = err?.response?.data?.detail || err?.message || 'Request failed';
-      opts.onError?.(String(message), mutation.snapshot);
+    const status: number | undefined = err?.response?.status;
+    if (status === 401) { maySend = false; return null; }
+    if (status === undefined || status >= 500 || status === 408 || status === 425 || status === 429) {
+      const asked = Number(err?.response?.headers?.['retry-after']) * 1000;
+      const wait = RETRY_MS[Math.min(failures, RETRY_MS.length - 1)];
+      failures += 1;
+      return Math.min(Math.max(wait, asked || 0), RETRY_MS[RETRY_MS.length - 1]);
     }
-  } finally {
-    inflight.delete(mutation.id);
+    const message = reason(err);
+    const waiting = callbacks.get(mutation.id);
+    callbacks.delete(mutation.id);
+    await change(mutation.id, { failed: true, lastError: message });
+    waiting?.onError?.(message, mutation.snapshot);
+    return null;
   }
 }
 
-/** Retry every queued mutation. Callbacks were only wired on the original
- * `enqueue` call — after a page reload we no longer have them, so retries
- * just try to complete the request and drop it if the server accepts.
- */
+/** Send everything that is waiting, in the order it was typed. */
 export async function flush(): Promise<void> {
   await ensureReady();
-  for (const mutation of [...cache]) {
-    if (inflight.has(mutation.id)) continue;
-    inflight.add(mutation.id);
-    try {
-      await api.request({
-        url: mutation.path,
-        method: mutation.method,
-        data: mutation.method === 'DELETE' ? undefined : mutation.payload,
-        headers: { 'Idempotency-Key': mutation.id },
-      });
-      await tx('readwrite', store => store.delete(mutation.id));
-      cache = cache.filter(m => m.id !== mutation.id);
-      notify();
-    } catch (err: any) {
-      if (!isNetworkError(err)) {
-        // Terminal — drop so we do not spin forever on a broken mutation.
-        await tx('readwrite', store => store.delete(mutation.id));
-        cache = cache.filter(m => m.id !== mutation.id);
-        notify();
+  if (running) { again = true; return running; }
+  running = (async () => {
+    clearTimeout(timer);
+    do {
+      again = false;
+      const tried = new Set<string>();
+      for (;;) {
+        // `online` brings it back; sending now would only mark it as tried.
+        if (!maySend || navigator.onLine === false) return;
+        const next = visible.find(m => !m.failed && !tried.has(m.id));
+        if (!next) break;
+        tried.add(next.id);
+        const wait = await send(next);
+        if (wait !== null) {
+          timer = setTimeout(() => { void flush(); }, wait);
+          return;
+        }
       }
-    } finally {
-      inflight.delete(mutation.id);
-    }
-  }
+    } while (again);
+  })().finally(() => { running = null; again = false; });
+  return running;
 }
