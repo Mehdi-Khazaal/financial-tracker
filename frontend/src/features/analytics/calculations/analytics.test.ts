@@ -13,7 +13,7 @@ import { calculateSavingsMetrics, selectPrimaryGoal } from './savings';
 import { calculateNetWorthChange } from './netWorth';
 import { buildCashFlow } from './cashflow';
 import {
-  buildRecurringOutlook, groupRecurringCharges, suggestionsToDetected,
+  buildRecurringOutlook, suggestionsToDetected,
   monthlyEquivalent, monthlyRecurringExpense,
 } from './recurring';
 import { KIND_LABELS, expandSplits } from './transactions';
@@ -637,7 +637,6 @@ describe('recurring', () => {
       recurring: [], transactions: [], accounts, categories, ctx, today: TODAY,
     });
     expect(outlook.subscriptions.detected).toEqual([]);
-    expect(outlook.subscriptions.thisMonth).toBeNull();
   });
 
   it('expands short-cycle bills across the 30-day window', () => {
@@ -943,9 +942,6 @@ describe('definitions agree across surfaces', () => {
     // 30/month + 120/year → 30 + 10 = 40.
     expect(outlook.subscriptions.monthlyTotal).toBeCloseTo(40, 6);
     expect(monthlyRecurringExpense(recurringRows)).toBe(outlook.subscriptions.monthlyTotal);
-    // And the grouped view must add up to the same number.
-    const grouped = outlook.subscriptions.groups.reduce((s, g) => s + g.monthlyTotal, 0);
-    expect(grouped).toBeCloseTo(outlook.subscriptions.monthlyTotal, 6);
   });
 
   it('excludes the card payment from income on every surface', () => {
@@ -953,38 +949,6 @@ describe('definitions agree across surfaces', () => {
     expect(metrics.cardPayments).toBe(400);
     const flow = buildCashFlow({ transactions, recurring: [], period: p, ctx });
     expect(flow.income).toBe(4000);
-  });
-});
-
-describe('groupRecurringCharges', () => {
-  const make = (over: Partial<RecurringTransaction>): RecurringTransaction => ({
-    id: 1, user_id: 1, account_id: CHECKING, category_id: null, amount: -20,
-    description: 'Thing', period: 'monthly', next_date: '2026-08-01',
-    is_active: true, is_variable: false, created_at: '', ...over,
-  });
-
-  it('groups by the server-assigned group, in page order', () => {
-    const groups = groupRecurringCharges([
-      make({ id: 1, description: 'Streamflix', group_key: 'subscriptions' }),
-      make({ id: 2, description: 'Electricity', is_variable: true, group_key: 'utilities' }),
-      make({ id: 3, description: 'Rent', amount: -1500, group_key: 'housing' }),
-    ], categories);
-
-    expect(groups.map(g => g.kind)).toEqual(['housing', 'utilities', 'subscriptions']);
-    expect(groups.find(g => g.kind === 'utilities')?.charges[0].name).toBe('Electricity');
-  });
-
-  it('files a row the server has not grouped yet under other', () => {
-    const groups = groupRecurringCharges([make({ group_key: null })], categories);
-    expect(groups.map(g => g.kind)).toEqual(['other']);
-  });
-
-  it('leaves out income schedules and inactive rows', () => {
-    const groups = groupRecurringCharges([
-      make({ id: 1, amount: 3000, description: 'Payday' }),
-      make({ id: 2, is_active: false, description: 'Cancelled' }),
-    ], categories);
-    expect(groups).toHaveLength(0);
   });
 });
 

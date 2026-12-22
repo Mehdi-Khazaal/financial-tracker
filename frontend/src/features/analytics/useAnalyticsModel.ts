@@ -47,7 +47,6 @@ import { monthTrend } from './calculations/oneOffs';
 import { calculateNetWorthChange } from './calculations/netWorth';
 import { buildCashFlow } from './calculations/cashflow';
 import { buildRecurringOutlook } from './calculations/recurring';
-import { monthFromOverview } from '../recurring/calculations';
 import { generateDeterministicInsights } from './calculations/insights';
 import { periodCollectionSpending } from '../collections/calculations/periods';
 import { buildPeriodSummary } from './calculations/summary';
@@ -192,7 +191,6 @@ export function useAnalyticsModel(
       ctx,
       today,
       suggestions: recurringOverview?.suggestions ?? [],
-      thisMonth: monthFromOverview(recurringOverview),
     });
 
     const baselineMetrics = baseline.length >= 3 ? monthlyMetrics(transactions, baseline, ctx) : [];

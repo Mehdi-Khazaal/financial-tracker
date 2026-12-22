@@ -144,7 +144,7 @@ describe('AnalyticsTab', () => {
   it('reads as a report, one titled section after another', () => {
     renderTab();
     ['Cash flow', 'Statement', 'What to look at next', 'How your position has moved',
-      'Charges due in the next 30 days', 'What repeats on a schedule', 'Key ratios'].forEach(name => {
+      'Recurring charges', 'Key ratios'].forEach(name => {
       expect(screen.getByRole('heading', { name })).toBeInTheDocument();
     });
     // The views the statement replaced are gone rather than repeated below it.
@@ -166,15 +166,37 @@ describe('AnalyticsTab', () => {
     localStorage.setItem('ft_analytics_period', 'this-month');
   });
 
-  it('keeps the schedule collapsed until asked, and really hidden', () => {
+  it('says what repeats in one section, and leaves the bills to Recurring', () => {
+    const bill = (id: number, description: string, amount: number, next: string, period: RecurringTransaction['period'] = 'monthly'): RecurringTransaction =>
+      ({ ...recurring[0], id, description, amount, next_date: next, period });
+    const charge = (date: string, amount: number) => ({ ...tx(date, amount, 10), description: 'Netflix' });
+    renderTab({
+      recurring: [
+        bill(1, 'Rent', -1200, dayIn(-1, 1)), bill(2, 'Netflix', -20, dayIn(0, 10)),
+        bill(3, 'Netflix Extra', -120, dayIn(-1, 5), 'yearly'),
+      ],
+      transactions: [...populated.transactions, charge(dayIn(2, 10), -15), charge(dayIn(1, 10), -20)],
+    });
+    const section = screen.getByRole('heading', { name: 'Recurring charges' }).closest('section')!;
+    expect(section).toHaveTextContent('$1,230.00 a month across 3 charges, $14,760 a year.');
+    // Rent and the yearly one, plus Netflix again next month.
+    expect(section).toHaveTextContent('$1,340.00 due in the next 30 days (3 charges), starting with Rent.');
+    expect(section).toHaveTextContent('1 overdue charge, $20.00.');
+    expect(section).toHaveTextContent('Netflix went up from $15.00 to $20.00.');
+    expect(section).toHaveTextContent('Netflix and Netflix Extra could be the same service.');
+    expect(screen.getByRole('link', { name: 'Open Recurring →' })).toHaveAttribute('href', '/recurring');
+    expect(screen.queryByText('What repeats on a schedule')).not.toBeInTheDocument();
+  });
+
+  it('reads a year to date from the first recorded month', () => {
     renderTab();
-    const toggle = screen.getByRole('button', { name: 'What repeats on a schedule' });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    // A stylesheet `display: flex` once beat the user-agent `[hidden]` rule
-    // and left a "collapsed" panel fully visible.
-    expect(document.getElementById('analytics-recurring-body')).not.toBeVisible();
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'This year' }));
+    expect(screen.getByRole('heading', { name: 'Statement' }).parentElement?.parentElement)
+      .toHaveTextContent('Since July 2026 so far');
+    expect(screen.getByRole('row', { name: /^Income/ })).toHaveTextContent('$20,000.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Last year' }));
+    expect(screen.getByText('No activity recorded for 2025')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'This month' }));
   });
 
   it('survives a completely empty account', () => {

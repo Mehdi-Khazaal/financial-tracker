@@ -32,7 +32,7 @@ const savings = (over: Partial<SavingsMetrics> = {}): SavingsMetrics => ({
 
 const recurring = (increased: RecurringOutlook['subscriptions']['increased'] = []): RecurringOutlook => ({
   upcoming: [], next30DaysTotal: 0, next30DaysCount: 0,
-  subscriptions: { monthlyTotal: 0, previousMonthlyTotal: null, annualized: 0, count: 0, groups: [], increased, possibleDuplicates: [], detected: [], thisMonth: null },
+  subscriptions: { monthlyTotal: 0, previousMonthlyTotal: null, annualized: 0, count: 0, increased, possibleDuplicates: [], detected: [] },
 });
 
 const netWorth = (over: Partial<NetWorthAnalysis> = {}): NetWorthAnalysis => ({

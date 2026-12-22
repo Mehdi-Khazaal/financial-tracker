@@ -9,13 +9,9 @@
  */
 
 import type { Account, Category, RecurringSuggestion, RecurringTransaction, Transaction } from '../../../types';
-import { RECURRING_GROUPS, groupOf } from '../../recurring/groups';
 import type {
   ClassificationContext,
   DetectedSubscription,
-  RecurringCharge,
-  RecurringGroup,
-  RecurringMonth,
   RecurringOutlook,
   SubscriptionInsight,
   UpcomingBill,
@@ -166,53 +162,6 @@ function findPossibleDuplicates(names: string[]): SubscriptionInsight['possibleD
   return out.slice(0, 2);
 }
 
-/**
- * Group declared recurring charges by what they are — housing, utilities,
- * subscriptions — using the group the server assigned (and the user may have
- * moved), in the same order the Recurring page lists them.
- */
-export function groupRecurringCharges(
-  recurring: RecurringTransaction[],
-  categories: Category[],
-): RecurringGroup[] {
-  const categoryById = new Map(categories.map(c => [c.id, c]));
-
-  const charges: RecurringCharge[] = recurring
-    .filter(r => r.is_active && Number(r.amount) < 0)
-    .map(r => {
-      const category = r.category_id != null ? categoryById.get(r.category_id) : undefined;
-      const amount = Math.abs(Number(r.amount));
-      return {
-        id: r.id,
-        name: r.description || category?.name || 'Recurring charge',
-        kind: groupOf(r),
-        amount,
-        monthlyAmount: monthlyEquivalent(amount, r.period),
-        period: r.period,
-        isVariable: r.is_variable,
-        categoryName: category?.name ?? null,
-        categoryColor: category?.color ?? 'var(--muted)',
-        nextDate: r.next_date.slice(0, 10),
-      };
-    });
-
-  return RECURRING_GROUPS
-    .filter(group => group.key !== 'income')
-    .map(group => {
-      const matching = charges
-        .filter(c => c.kind === group.key)
-        .sort((a, b) => b.monthlyAmount - a.monthlyAmount);
-      return {
-        kind: group.key,
-        label: group.label,
-        description: '',
-        charges: matching,
-        monthlyTotal: matching.reduce((s, c) => s + c.monthlyAmount, 0),
-      };
-    })
-    .filter(group => group.charges.length > 0);
-}
-
 export function buildRecurringOutlook(options: {
   recurring: RecurringTransaction[];
   transactions: Transaction[];
@@ -222,10 +171,8 @@ export function buildRecurringOutlook(options: {
   today: Date;
   /** Undeclared recurring charges found by the server; omitted when unavailable. */
   suggestions?: RecurringSuggestion[];
-  /** This calendar month's recurring cost from the server, when available. */
-  thisMonth?: RecurringMonth | null;
 }): RecurringOutlook {
-  const { recurring, transactions, accounts, categories, ctx, today, suggestions = [], thisMonth = null } = options;
+  const { recurring, transactions, accounts, categories, ctx, today, suggestions = [] } = options;
 
   const upcoming = upcomingBills(recurring, { accounts, categories, today });
   const within30 = upcoming.filter(b => b.daysUntil >= 0 && b.daysUntil <= 30);
@@ -244,13 +191,11 @@ export function buildRecurringOutlook(options: {
     previousMonthlyTotal,
     annualized: monthlyTotal * 12,
     count: activeExpenses.length,
-    groups: groupRecurringCharges(recurring, categories),
     increased,
     possibleDuplicates: findPossibleDuplicates(
       activeExpenses.map(r => r.description ?? '').filter(Boolean),
     ),
     detected: suggestionsToDetected(suggestions),
-    thisMonth,
   };
 
   return {

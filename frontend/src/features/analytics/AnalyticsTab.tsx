@@ -22,8 +22,7 @@ import StatementCard from './components/StatementCard';
 import RecommendedInsights from './components/RecommendedInsights';
 import CategoryDetailDrawer from './components/CategoryDetailDrawer';
 import NetWorthTrendCard from './components/NetWorthTrendCard';
-import RecurringBillsPreview from './components/RecurringBillsPreview';
-import RecurringChargesCard from './components/RecurringChargesCard';
+import RecurringSummaryCard from './components/RecurringSummaryCard';
 import KeyRatiosCard from './components/KeyRatiosCard';
 import ForecastCard from './components/ForecastCard';
 import BudgetProgressCard from './components/BudgetProgressCard';
@@ -298,11 +297,7 @@ const AnalyticsTab: React.FC<Props> = ({
         onWindowChange={setNetWorthWindow}
       />
 
-      <RecurringBillsPreview outlook={model.recurring} onNavigate={handleNavigate} />
-      <RecurringChargesCard
-        subscriptions={model.recurring.subscriptions}
-        onNavigate={handleNavigate}
-      />
+      <RecurringSummaryCard outlook={model.recurring} />
 
       {onManageBudgets && (
         <BudgetProgressCard

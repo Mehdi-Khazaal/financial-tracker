@@ -10,7 +10,6 @@
 import type {
   Account,
   Category,
-  RecurringGroupKey,
   RecurringTransaction,
   SavingsGoal,
   Transaction,
@@ -294,45 +293,16 @@ export interface DetectedSubscription {
   lastSeen: string;
 }
 
-/** A declared charge's group — assigned by the server, movable by the user. */
-export type RecurringKind = RecurringGroupKey;
-
-export interface RecurringCharge {
-  id: number;
-  name: string;
-  kind: RecurringKind;
-  /** Positive dollar amount per cycle. */
-  amount: number;
-  /** Monthly-normalised equivalent. */
-  monthlyAmount: number;
-  period: RecurringTransaction['period'];
-  isVariable: boolean;
-  categoryName: string | null;
-  categoryColor: string;
-  nextDate: string;
-}
-
-export interface RecurringGroup {
-  kind: RecurringKind;
-  label: string;
-  description: string;
-  charges: RecurringCharge[];
-  monthlyTotal: number;
-}
-
 export interface SubscriptionInsight {
   /** Monthly-normalised total of every declared recurring expense. */
   monthlyTotal: number;
   previousMonthlyTotal: number | null;
   annualized: number;
   count: number;
-  groups: RecurringGroup[];
   increased: { name: string; from: number; to: number; delta: number }[];
   possibleDuplicates: { names: string[]; note: string }[];
   /** Repeating charges found in history that the user has not confirmed. */
   detected: DetectedSubscription[];
-  /** This calendar month's recurring cost, from the server. Null when unavailable. */
-  thisMonth: RecurringMonth | null;
 }
 
 /** Recurring bills this calendar month: already paid plus still due. */

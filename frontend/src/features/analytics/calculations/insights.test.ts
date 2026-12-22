@@ -37,8 +37,8 @@ const savings = (over: Partial<SavingsMetrics> = {}): SavingsMetrics => ({
 const recurring = (over: Partial<RecurringOutlook['subscriptions']> = {}, upcoming: UpcomingBill[] = []): RecurringOutlook => ({
   upcoming, next30DaysTotal: 0, next30DaysCount: 0,
   subscriptions: {
-    monthlyTotal: 0, previousMonthlyTotal: null, annualized: 0, count: 0, groups: [], increased: [],
-    possibleDuplicates: [], detected: [], thisMonth: null, ...over,
+    monthlyTotal: 0, previousMonthlyTotal: null, annualized: 0, count: 0, increased: [],
+    possibleDuplicates: [], detected: [], ...over,
   },
 });
 
