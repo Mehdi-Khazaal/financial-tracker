@@ -7,6 +7,7 @@
  * proportions, so the page, the Overview tile and Analytics cannot disagree.
  */
 
+import { shortDay } from '../../utils/date';
 import type { RecurringMonth } from '../analytics/types';
 import type {
   RecurringBill,
@@ -49,13 +50,8 @@ export const TONE_COLOR: Record<StatusTone, string> = {
   muted: 'var(--dim)',
 };
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/** `2026-09-03` → `Sep 3`. Parsed by hand so no timezone can shift the day. */
-export const shortDate = (iso: string): string => {
-  const [, m, d] = iso.slice(0, 10).split('-').map(Number);
-  return m && d ? `${MONTHS[m - 1]} ${d}` : iso;
-};
+/** `2026-09-03` → `Sep 3`, with the year when it is not this one. */
+export const shortDate = (iso: string, today?: string): string => shortDay(iso, today);
 
 /**
  * The one line under a bill's name that says where it stands.

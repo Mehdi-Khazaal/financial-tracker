@@ -8,6 +8,8 @@
  *      "less spending" reads as positive or negative in context.
  */
 
+import { shortDay } from '../../utils/date';
+
 export const MINUS = '−';
 
 /** `1234.5` → `"1,234.50"`. Always the absolute value; sign is a caller concern. */
@@ -115,12 +117,14 @@ export const monthTick = (ym: string): string => {
   return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short' });
 };
 
-/** `"2026-07-18"` → `"Jul 18"`. */
-export const dayLabel = (iso: string): string => {
-  const d = new Date(`${iso}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-};
+/** `"2026-07-18"` → `"Jul 18"`, or `"Jul 18, 2025"` when that is not this year. */
+export const dayLabel = (iso: string, today?: string): string => shortDay(iso, today);
+
+/** `"2026-07-18"` → `"Jul 18, 2026"`, whatever year it is now. */
+export const fullDayLabel = (iso: string): string => shortDay(iso, '');
+
+/** `"2027-01"` → `"Jan '27"`. The apostrophe keeps it from reading as January 27. */
+export const compactMonthLabel = (ym: string): string => `${monthTick(ym)} '${ym.slice(2, 4)}`;
 
 /** `"2026-07-18"` → `"Saturday, July 18"`. Used in tooltips and aria labels. */
 export const longDayLabel = (iso: string): string => {

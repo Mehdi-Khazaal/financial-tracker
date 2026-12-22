@@ -15,7 +15,7 @@ import type {
   NetWorthContributor,
   NetWorthPoint,
 } from '../types';
-import { shortMonthLabel } from '../format';
+import { compactMonthLabel, shortMonthLabel } from '../format';
 import { calculatePeriodMetrics } from './metrics';
 import { classifyTransaction, merchantDisplayName, pctChange } from './transactions';
 
@@ -53,7 +53,7 @@ export function calculateNetWorthChange(
       : null;
     return {
       month: snap.month,
-      label: shortMonthLabel(snap.month),
+      label: compactMonthLabel(snap.month),
       value,
       change: prev == null ? null : value - prev,
       pctChange: prev == null ? null : pctChange(value, prev),

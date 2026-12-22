@@ -70,6 +70,10 @@ const renderTab = (overrides: Partial<typeof baseProps> = {}) =>
     </TabProvider>,
   );
 
+// Labels leave the year out only in the current one, so the clock is held still.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 2, 12) }); });
+afterEach(() => { vi.useRealTimers(); });
+
 describe('OverviewTab — beginning of month', () => {
   const julyOnly = [
     tx('2026-07-15', 3000, { category_id: 11 }),

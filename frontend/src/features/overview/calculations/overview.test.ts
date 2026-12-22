@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import type { Account, Category, SavingsGoal, Transaction } from '../../../types';
 import { buildClassificationContext } from '../../analytics/calculations/transactions';
 import { calculatePeriodMetrics } from '../../analytics/calculations/metrics';
@@ -61,6 +62,10 @@ const goal = (overrides: Partial<SavingsGoal> = {}): SavingsGoal => ({
 });
 
 // ── Month activity ────────────────────────────────────────────────────────────
+
+// Labels leave the year out only in the current one, so the clock is held still.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 2, 12) }); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('buildMonthActivity', () => {
   const base = {

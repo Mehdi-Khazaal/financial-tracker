@@ -1,6 +1,7 @@
 import React from 'react';
 import { Account, Transaction } from '../../types';
 import { cleanDescription } from '../../utils/api';
+import { shortDay } from '../../utils/date';
 import type { TransactionKind } from '../../features/analytics/types';
 import { KIND_COLORS, KIND_LABELS } from '../../features/analytics/calculations/transactions';
 
@@ -69,10 +70,7 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
 }) => {
   const pos = Number(tx.amount) >= 0;
   const accountName = accounts.find(a => a.id === tx.account_id)?.name ?? '';
-  const shortDate = new Date(`${tx.transaction_date}T00:00:00`).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  });
+  const shortDate = shortDay(tx.transaction_date);
   const amountStr = `${pos ? '+' : '-'}$${fmt(Math.abs(Number(tx.amount)))}`;
   const description = cleanDescription(tx.description);
   const showKind = kind != null && NEEDS_LABEL.includes(kind);

@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import { billAmount, dueLine, needsAttention, num, paidShare, priceRise, shortDate } from './calculations';
 import type { RecurringBill, RecurringOverview } from '../../types';
 
@@ -9,6 +10,10 @@ const bill = (overrides: Partial<RecurringBill>): RecurringBill => ({
   paid_this_month: '0', remaining_this_month: '0', last_paid_date: null, previous_amount: null,
   ...overrides,
 });
+
+// Labels leave the year out only in the current one, so the clock is held still.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 8, 15, 12) }); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('recurring calculations', () => {
   it('parses API decimal strings safely', () => {
