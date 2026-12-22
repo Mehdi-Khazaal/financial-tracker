@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -6,21 +7,24 @@ import pytest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.backup import fintrack_backup as backup  # noqa: E402
-from scripts.backup.fintrack_backup import (  # noqa: E402
-    BackupError,
-    FORMAT_VERSION,
-    HEADER,
-    MAGIC,
-    decrypt_file,
-    direct_database_url,
-    encrypt_file,
-    prune_backups,
-    require_local_database,
-    scrub_secrets,
-)
+# Loaded from its path: `backend/scripts` is also called `scripts`, and which
+# of the two an import finds depends on the tests that ran before.
+_spec = importlib.util.spec_from_file_location("fintrack_backup", PROJECT_ROOT / "scripts" / "backup" / "fintrack_backup.py")
+backup = importlib.util.module_from_spec(_spec)
+sys.modules["fintrack_backup"] = backup
+_spec.loader.exec_module(backup)
+
+BackupError = backup.BackupError
+FORMAT_VERSION = backup.FORMAT_VERSION
+HEADER = backup.HEADER
+MAGIC = backup.MAGIC
+decrypt_file = backup.decrypt_file
+direct_database_url = backup.direct_database_url
+encrypt_file = backup.encrypt_file
+prune_backups = backup.prune_backups
+require_local_database = backup.require_local_database
+scrub_secrets = backup.scrub_secrets
 
 
 def test_crypto_round_trip(tmp_path):
