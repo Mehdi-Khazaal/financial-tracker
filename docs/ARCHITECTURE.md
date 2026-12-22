@@ -44,14 +44,15 @@ The browser only ever talks to its own origin: Vercel serves the build and forwa
 ```mermaid
 flowchart TB
   R[request] --> SH[SecurityHeaders] --> RID["RequestId<br/>(logged on every line)"] --> BO["BrowserOrigin<br/>(cookie writes need an allowed Origin)"]
-  BO --> IK["Idempotency-Key<br/>(replays a write's first response for 24 h)"] --> CORS --> RL["rate limits (slowapi)"]
+  BO --> IK["Idempotency-Key<br/>(claims the key, replays a success for 24 h)"] --> CORS --> RL["rate limits (slowapi)"]
   RL --> Router --> Auth["get_current_user<br/>JWT cookie · session_version · email-verification gate"]
   Auth --> Service["services/*"] --> ORM[(SQLAlchemy session)]
 ```
 
 - Every router scopes its queries to `current_user.id`; `tests/test_tenant_isolation.py` and `test_tenant_isolation_jobs.py` prove it route by route and for cron, jobs, push and assistant tools.
-- Collection reads send ETags; the client caches and revalidates.
-- The client queues writes offline and replays them with the same `Idempotency-Key`, so a retry cannot post twice.
+- Every response is `no-store`: nothing between the API and the app may keep a copy of someone's money. `GET /transactions` still carries an ETag, a hash of the exact rows, and the client asks with it whether the copy it holds is current (`utils/etag.py`).
+- An `Idempotency-Key` is claimed before the write runs. A repeat while the first try is running gets 425 and waits. Only successes are stored, so a repeat after a 5xx runs again. A claim whose try died gets 409, "check before adding it again".
+- New transactions are queued on the device and sent with the same key until the server answers (`frontend/src/utils/mutationQueue.ts`). No answer, 5xx, 408, 425 and 429 wait and try again; any other 4xx is kept with its reason for the user to correct or discard. "Saved" is only said after the server confirms.
 
 ## The ledger
 
@@ -206,5 +207,9 @@ flowchart TB
 - `src/pages/*` hold routes; everything except sign-in and the dashboard is lazy-loaded.
 - `src/features/<area>/calculations` hold pure, unit-tested money logic with coverage floors in CI; components and hooks sit beside them.
 - `src/utils/api.ts` is the only place that calls the backend. It adds idempotency keys, refreshes on 401 (never for sign-in attempts), and raises the verification gate.
-- The service worker caches static assets, handles push, and shows a "new version" prompt with one reload on a stale chunk.
+- `src/utils/readCache.ts` holds the last answer to each shared read. `afterWrite` in `api.ts` decides what a write makes untrustworthy: an edited row is replaced in place, what could depend on it is fetched again, and an unknown or failed write drops everything. A new write endpoint needs nothing unless it should keep more.
+- Pages read through `src/hooks/useSources.ts` (`src/utils/sources.ts` lists the reads). Each source settles alone, the last answer shows at once, and returning after five minutes refreshes. A figure that depends on a source that did not load is a dash, never a number without it.
+- `src/utils/deviceCopy.ts` keeps the Overview's reads in IndexedDB so the app opens on the last figures. The copy belongs to one user id and is erased on sign-out, a rejected session, account deletion or another user signing in. It never holds tokens or assistant chats.
+- Only a 401 means signed out. Any other failure of `/auth/me` keeps the user where they are and retries with backoff (`AuthContext`).
+- The service worker takes HTML from the network and keeps one copy for when there is no network at all. It caches static assets, handles push, and shows a "new version" prompt with one reload on a stale chunk.
 - Design tokens live in `src/index.css` and are documented in `DESIGN.md`. `e2e/a11y.spec.ts` enforces WCAG 2.2 AA on every page and sheet.
