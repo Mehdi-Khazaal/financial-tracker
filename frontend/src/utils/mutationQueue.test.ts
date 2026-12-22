@@ -21,7 +21,7 @@ const entry = (over: object = {}) => ({
   payload: { amount: -5 }, snapshot: { id: -1 }, ...over,
 });
 
-beforeEach(() => { saved.clear(); vi.useFakeTimers(); });
+beforeEach(() => { saved.clear(); localStorage.clear(); vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 it.each([[undefined], [502], [503], [408], [429], [425]])('keeps an entry after %s and sends it again with the same key', async status => {
@@ -90,6 +90,41 @@ it('sends only as the user who typed it, and only once the session is confirmed'
   queue.setQueueUser(1, true);
   await settle();
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('quarantines a legacy ownerless entry for the last known user instead of sending it', async () => {
+  localStorage.setItem('ft_device_user', '1');
+  saved.set('legacy', { ...entry(), id: 'legacy', createdAt: Date.now(), attempts: 0 });
+  const queue = await reopen();
+  queue.setQueueUser(1, true);
+  await settle();
+
+  expect(request).not.toHaveBeenCalled();
+  expect(queue.getPending()).toMatchObject([{
+    id: 'legacy', userId: 1, failed: true,
+    lastError: 'This saved entry needs your review. Edit it to send it, or discard it.',
+  }]);
+
+  queue.setQueueUser(2, true);
+  await settle();
+  expect(queue.getPending()).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('keeps a legacy ownerless entry hidden forever when no previous owner is known', async () => {
+  saved.set('legacy', { ...entry(), id: 'legacy', createdAt: Date.now(), attempts: 0 });
+  let queue = await reopen();
+  queue.setQueueUser(1, true);
+  await settle();
+  expect(queue.getPending()).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
+
+  localStorage.setItem('ft_device_user', '2');
+  queue = await reopen();
+  queue.setQueueUser(2, true);
+  await settle();
+  expect(queue.getPending()).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
 });
 
 it('holds an entry through a sign-out instead of failing it', async () => {

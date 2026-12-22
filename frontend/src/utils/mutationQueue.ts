@@ -21,6 +21,7 @@
  */
 
 import api from './api';
+import { OWNER_KEY } from './deviceCopy';
 import { deviceStore } from './deviceStore';
 
 export type MutationKind =
@@ -46,12 +47,24 @@ export interface QueuedMutation<TPayload = any, TSnapshot = any> {
   /** Refused, and why. Not sent again until the person acts. */
   failed?: boolean;
   lastError?: string;
+  /** A legacy entry existed before ownership was stored and must stay hidden. */
+  ownerUnknown?: boolean;
 }
 
 const store = deviceStore<QueuedMutation>('ftrack-mutations', 'queue');
 
 const RETRY_MS = [3_000, 8_000, 20_000, 45_000, 90_000, 180_000, 300_000];
 const KEY_LIFE_MS = 23 * 60 * 60 * 1000;
+const LEGACY_REVIEW = 'This saved entry needs your review. Edit it to send it, or discard it.';
+
+// Capture this before authentication can replace the device-copy owner. It is
+// the only persisted evidence of who created entries from pre-owner releases.
+const legacyOwnerAtLoad = (() => {
+  try {
+    const value = Number(localStorage.getItem(OWNER_KEY));
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  } catch { return null; }
+})();
 
 const listeners = new Set<() => void>();
 const callbacks = new Map<string, Pick<EnqueueOptions<any, any, any>, 'onSuccess' | 'onError'>>();
@@ -66,7 +79,7 @@ let again = false;
 let ready: Promise<void> | null = null;
 
 function publish() {
-  visible = userId === null ? [] : all.filter(m => m.userId === undefined || m.userId === userId);
+  visible = userId === null ? [] : all.filter(m => m.userId === userId);
   listeners.forEach(fn => {
     try { fn(); } catch { /* listener errors must not break the queue */ }
   });
@@ -74,7 +87,17 @@ function publish() {
 
 function ensureReady(): Promise<void> {
   ready ??= store.all().then(
-    saved => { all = [...saved, ...all].sort((a, b) => a.createdAt - b.createdAt); },
+    async saved => {
+      const migrated = saved.map(mutation => {
+        if (mutation.userId !== undefined || mutation.ownerUnknown) return mutation;
+        if (legacyOwnerAtLoad === null) {
+          return { ...mutation, failed: true, lastError: LEGACY_REVIEW, ownerUnknown: true };
+        }
+        return { ...mutation, userId: legacyOwnerAtLoad, failed: true, lastError: LEGACY_REVIEW };
+      });
+      await Promise.all(migrated.filter((m, i) => m !== saved[i]).map(m => store.put(m).catch(() => {})));
+      all = [...migrated, ...all].sort((a, b) => a.createdAt - b.createdAt);
+    },
     () => { /* nothing saved that can be read */ },
   ).then(() => {
     window.addEventListener('online', () => { void flush(); });
