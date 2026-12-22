@@ -79,8 +79,8 @@ services:
       - key: SENTRY_DSN            # leave empty to disable
         sync: false
       # ── Public launch controls (see docs/DEPLOY.md) ───────────────────────
-      - key: SIGNUPS_ENABLED       # "false" closes registration
-        value: "true"
+      - key: SIGNUPS_ENABLED       # "false" closes registration; "true" opens it
+        value: "false"
       - key: SIGNUP_INVITE_CODE    # set to require an invite code at sign-up
         sync: false
       - key: REQUIRE_EMAIL_VERIFICATION  # "true" gates data routes on a verified email
