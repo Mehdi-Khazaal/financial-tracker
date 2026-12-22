@@ -207,7 +207,7 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
           {waiting('transactions', 'categories', 'savings goals', 'recurring', 'recurring overview', 'paycheck plan') ? <Block rows={4} /> : <>
           {payday && plan && props.onPaycheckPlanChange && (
             // The placeholder is as tall as the card, so nothing below moves.
-            <React.Suspense fallback={<Skeleton h={payday === 'split' ? 175 + 61 * (plan.latest?.lines.length ?? 0) : 100} className="w-full" />}>
+            <React.Suspense fallback={<Skeleton h={payday === 'split' ? 155 + 65 * (plan.latest?.lines.length ?? 0) : 100} className="w-full" />}>
               <PaycheckPlanCard
                 plan={plan}
                 goals={goals}

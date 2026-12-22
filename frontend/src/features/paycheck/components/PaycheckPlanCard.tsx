@@ -191,7 +191,8 @@ const PaycheckPlanCard: React.FC<Props> = ({ plan, goals, accounts, today, onPla
   };
 
   return (
-    <section className="pb-6" style={{ borderBottom: '1px solid var(--line)' }} aria-labelledby="paycheck-heading">
+    // On the Dashboard the space between sections already ends the card.
+    <section className={dashboard ? undefined : 'pb-6'} style={dashboard ? undefined : { borderBottom: '1px solid var(--line)' }} aria-labelledby="paycheck-heading">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1 mb-3">
         <div>
           <h2 className="section-title" id="paycheck-heading">
