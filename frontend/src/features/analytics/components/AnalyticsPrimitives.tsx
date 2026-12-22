@@ -22,18 +22,10 @@ interface SectionHeaderProps {
   /** Heading level for the document outline. Defaults to h2. */
   as?: 'h2' | 'h3';
   id?: string;
-  /**
-   * Makes the whole section collapsible. The heading becomes the toggle, so
-   * there is one obvious control rather than a separate chevron competing
-   * with the title for attention.
-   */
-  toggle?: { open: boolean; onToggle: () => void; controls: string };
-  /** Shown beside the title when collapsed — keeps the headline value visible. */
-  collapsedSummary?: React.ReactNode;
 }
 
 export const SectionHeader: React.FC<SectionHeaderProps> = ({
-  eyebrow, title, description, hint, right, as = 'h2', id, toggle, collapsedSummary,
+  eyebrow, title, description, hint, right, as = 'h2', id,
 }) => {
   const Heading = as;
 
@@ -44,43 +36,18 @@ export const SectionHeader: React.FC<SectionHeaderProps> = ({
   );
 
   return (
-    <div className={`report-head flex flex-col sm:flex-row lg:flex-col sm:items-start sm:justify-between lg:justify-start gap-3 ${toggle && !toggle.open ? '' : 'mb-4'}`}>
+    <div className="report-head flex flex-col sm:flex-row lg:flex-col sm:items-start sm:justify-between lg:justify-start gap-3 mb-4">
       <div className="min-w-0 flex-1 lg:flex-none">
         {/* The eyebrow is kept for screen readers and as a findable section
             name, but no longer printed above every title. */}
         <p className="sr-only">{eyebrow}</p>
         <div className="flex items-center gap-1.5 min-w-0">
-          {toggle ? (
-            <button
-              type="button"
-              onClick={toggle.onToggle}
-              aria-expanded={toggle.open}
-              aria-controls={toggle.controls}
-              className="flex items-center gap-1.5 min-w-0 text-left pressable"
-              style={{ minHeight: 32 }}
-            >
-              {heading}
-              <svg
-                viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"
-                className="w-4 h-4 shrink-0"
-                style={{
-                  color: 'var(--muted)',
-                  transform: toggle.open ? 'rotate(180deg)' : 'none',
-                  transition: 'transform 180ms var(--ease-out)',
-                }}
-              >
-                <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
-              </svg>
-            </button>
-          ) : heading}
+          {heading}
           {/* Section titles are phrases ("What was left this month"), so "How … is calculated" read badly. */}
           {hint && <InfoHint label={`About "${title}"`} text={hint} />}
         </div>
-        {description && (toggle ? toggle.open : true) && (
+        {description && (
           <p className="text-[13px] mt-1 leading-relaxed" style={{ color: 'var(--muted)' }}>{description}</p>
-        )}
-        {toggle && !toggle.open && collapsedSummary && (
-          <p className="text-xs mt-1" style={{ color: 'var(--muted)' }}>{collapsedSummary}</p>
         )}
       </div>
       {right && <div className="shrink-0 self-start">{right}</div>}
