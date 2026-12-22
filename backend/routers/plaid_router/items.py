@@ -5,11 +5,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from models.auth import User
-from models.database import Transaction, get_db
+from models.database import Account, Transaction, get_db
 from routers import plaid_router as facade
 from routers.plaid_router import (
     PLAID_DAYS_REQUESTED,
+    PLAID_ITEM_NOT_FOUND,
     SYNC_SOURCE_MANUAL,
+    PlaidAPIError,
     PlaidItemNotFound,
 )
 from routers.plaid_router import account_links, attention
@@ -191,6 +193,44 @@ def _owned_item(db: Session, item_id: int, user_id: int) -> PlaidItem:
     return item
 
 
+def _tag_accounts_before_disconnect(db: Session, item: PlaidItem, access_token: str) -> None:
+    """Identify pre-migration accounts while this Item can still answer."""
+    untagged = db.query(Account).filter(
+        Account.user_id == item.user_id,
+        Account.plaid_account_id.isnot(None),
+        Account.plaid_item_id.is_(None),
+    ).all()
+    if not untagged:
+        return
+    try:
+        data = facade._plaid_post('/accounts/get', {'access_token': access_token})
+        account_links.attach_accounts(db, item, data.get('accounts', []))
+    except PlaidAPIError as exc:
+        db.rollback()
+        # A bank already gone at Plaid must still be removable here.
+        if exc.error_code not in ('ITEM_LOGIN_REQUIRED', PLAID_ITEM_NOT_FOUND):
+            raise HTTPException(
+                status_code=502,
+                detail='Could not identify this bank\'s accounts. The bank was not disconnected — try again.',
+            )
+        # With one connection every untagged linked account is necessarily
+        # this Item's. With two, assigning either bank would be a guess.
+        only_connection = db.query(PlaidItem.id).filter(
+            PlaidItem.user_id == item.user_id, PlaidItem.id != item.id,
+        ).first() is None
+        if only_connection:
+            for account in untagged:
+                account.plaid_item_id = item.id
+                account.institution_name = item.institution_name
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail='Could not identify this bank\'s accounts. The bank was not disconnected — try again.',
+        )
+    db.commit()
+
+
 @router.delete("/items/{item_id}")
 def disconnect_item(item_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Remove the connection at Plaid first, and only then locally.
@@ -212,9 +252,12 @@ def disconnect_item(item_id: int, db: Session = Depends(get_db), current_user: U
     Disconnect stops future updates; it is not Reset.
     """
     item = _owned_item(db, item_id, current_user.id)
+    access_token = facade._item_access_token(db, item)
+    _tag_accounts_before_disconnect(db, item, access_token)
+    item = _owned_item(db, item_id, current_user.id)
 
     try:
-        facade._plaid_post("/item/remove", {"access_token": facade._item_access_token(db, item)})
+        facade._plaid_post("/item/remove", {"access_token": access_token})
     except PlaidItemNotFound:
         # Already gone at Plaid. Finishing locally is the correct outcome, and
         # is also how a previous remote-success/local-failure run recovers.
@@ -229,7 +272,7 @@ def disconnect_item(item_id: int, db: Session = Depends(get_db), current_user: U
         )
         raise HTTPException(
             status_code=502,
-            detail="Could not disconnect this bank with Plaid. Nothing was changed — try again.",
+            detail="Could not disconnect this bank with Plaid. The bank is still connected — try again.",
         )
 
     try:

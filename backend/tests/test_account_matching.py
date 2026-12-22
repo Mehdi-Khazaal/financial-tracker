@@ -13,13 +13,15 @@ which is unique. Generic names make that collision ordinary, not exotic.
 Every Plaid call is mocked.
 """
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
-from models.database import Account
+from models.database import Account, Transaction
 from routers import plaid_router
 from routers.plaid_router import PlaidItem, _match_local_account
+from routers.plaid_router.account_links import claim_waiting_rows
 from utils.secret_box import encrypt_secret
 
 
@@ -187,3 +189,69 @@ def test_syncing_does_not_hijack_another_banks_account(
     original = db_session.query(Account).filter_by(id=claimed_savings.id).one()
     assert original.plaid_account_id == "plaid-first-bank-savings"
     assert original.balance == Decimal("2500")
+
+
+def _waiting(db_session, user, account, *, merchant=None, category=None):
+    row = Transaction(
+        user_id=user.id, account_id=account.id, category_id=category,
+        category_source='user' if category else None,
+        amount=Decimal('-12.34'), description='Coffee Shop', original_description='COFFEE SHOP',
+        plaid_merchant_entity_id=merchant,
+        transaction_date=date(2026, 12, 1), relink_pending=True,
+    )
+    db_session.add(row)
+    db_session.flush()
+    row.plaid_tx_id = f'old-{row.id}'
+    db_session.flush()
+    return row
+
+
+def _incoming(tx_id, merchant=None):
+    return {
+        'transaction_id': tx_id, 'amount': 12.34, 'date': '2026-12-01',
+        'name': 'COFFEE SHOP', 'merchant_name': 'Coffee Shop',
+        'merchant_entity_id': merchant,
+    }
+
+
+def test_relinking_prefers_the_equal_merchant_entity(db_session, user, account, category):
+    other = type(category)(user_id=user.id, name='Other', type=category.type, color='#123456')
+    db_session.add(other)
+    db_session.flush()
+    first = _waiting(db_session, user, account, merchant='merchant-a', category=category.id)
+    second = _waiting(db_session, user, account, merchant='merchant-b', category=other.id)
+
+    claimed = claim_waiting_rows(db_session, user.id, [
+        (_incoming('new-b', 'merchant-b'), account),
+        (_incoming('new-a', 'merchant-a'), account),
+    ])
+
+    assert claimed == {'new-a', 'new-b'}
+    assert (first.plaid_tx_id, second.plaid_tx_id) == ('new-a', 'new-b')
+
+
+def test_relinking_leaves_ambiguous_user_edited_rows_as_duplicates(db_session, user, account, category):
+    other = type(category)(user_id=user.id, name='Other', type=category.type, color='#123456')
+    db_session.add(other)
+    db_session.flush()
+    first = _waiting(db_session, user, account, category=category.id)
+    second = _waiting(db_session, user, account, category=other.id)
+
+    claimed = claim_waiting_rows(db_session, user.id, [
+        (_incoming('new-1'), account), (_incoming('new-2'), account),
+    ])
+
+    assert claimed == set()
+    assert first.relink_pending is True and second.relink_pending is True
+
+
+def test_relinking_matches_interchangeable_text_rows_in_order(db_session, user, account):
+    first = _waiting(db_session, user, account)
+    second = _waiting(db_session, user, account)
+
+    claimed = claim_waiting_rows(db_session, user.id, [
+        (_incoming('new-1'), account), (_incoming('new-2'), account),
+    ])
+
+    assert claimed == {'new-1', 'new-2'}
+    assert (first.plaid_tx_id, second.plaid_tx_id) == ('new-1', 'new-2')

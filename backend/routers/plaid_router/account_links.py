@@ -26,7 +26,7 @@ from typing import Iterable, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from models.database import Account, Transaction, utc_now
+from models.database import Account, RecurringTransaction, Transaction, Transfer, utc_now
 from routers import plaid_router as facade
 from routers.plaid_router import PLAID_TO_ACCOUNT_TYPE
 from routers.plaid_router.models import PlaidItem
@@ -255,6 +255,43 @@ def _different_merchant(tx: dict, row: Transaction) -> bool:
     return bool(new and old and new != old)
 
 
+def _user_state(db: Session, rows: list[Transaction]) -> dict[int, tuple]:
+    """Only state a reconnect must never attach to the wrong purchase."""
+    ids = [row.id for row in rows]
+    transfers = {
+        row_id: transfer_id
+        for transfer_id, row_id in db.query(Transfer.id, Transfer.source_transaction_id).filter(
+            Transfer.source_transaction_id.in_(ids),
+        )
+    }
+    recurring: dict[int, list[int]] = defaultdict(list)
+    for recurring_id, row_id in db.query(
+        RecurringTransaction.id, RecurringTransaction.last_transaction_id,
+    ).filter(RecurringTransaction.last_transaction_id.in_(ids)):
+        recurring[row_id].append(recurring_id)
+
+    signatures = {}
+    for row in rows:
+        bank_names = {_fold(row.original_description), _fold(row.plaid_merchant_name)} - {''}
+        user_description = row.description if (
+            row.description_edited or (bank_names and _fold(row.description) not in bank_names)
+        ) else None
+        signatures[row.id] = (
+            # Null sources predate category provenance, so a category there
+            # may also be a user choice and must be treated conservatively.
+            row.category_id if row.category_source in (None, 'user') else None,
+            user_description,
+            str(row.amount) if row.bank_amount is not None else None,
+            row.transaction_date if row.bank_date is not None else None,
+            row.one_off,
+            tuple((split.category_id, str(split.amount), split.note) for split in row.splits),
+            tuple(row.collection_ids),
+            transfers.get(row.id),
+            tuple(sorted(recurring.get(row.id, []))),
+        )
+    return signatures
+
+
 def claim_waiting_rows(db: Session, user_id: int, incoming: list[tuple[dict, Account]]) -> set[str]:
     """Give waiting rows their new ids. Returns the transaction ids handled.
 
@@ -297,6 +334,7 @@ def claim_waiting_rows(db: Session, user_id: int, incoming: list[tuple[dict, Acc
             txs_by_key[(account.id, amount, date.fromisoformat(tx["date"]))].append(tx)
 
     claimed: set[str] = set()
+    state = _user_state(db, waiting)
 
     def claim(tx: dict, row: Transaction) -> None:
         row.plaid_tx_id = tx["transaction_id"]
@@ -308,12 +346,15 @@ def claim_waiting_rows(db: Session, user_id: int, incoming: list[tuple[dict, Acc
         rows = rows_by_key.get(key, [])
         left = []
         for tx in txs:
-            match = next((row for row in rows if _same_name(tx, row)), None)
-            if match is None:
+            named = [row for row in rows if _same_name(tx, row) and not _different_merchant(tx, row)]
+            merchant_id = tx.get('merchant_entity_id')
+            exact = [row for row in named if merchant_id and row.plaid_merchant_entity_id == merchant_id]
+            candidates = exact or named
+            if not candidates or len({state[row.id] for row in candidates}) > 1:
                 left.append(tx)
             else:
-                rows.remove(match)
-                claim(tx, match)
+                rows.remove(candidates[0])
+                claim(tx, candidates[0])
         if len(left) == 1 and len(rows) == 1 and not _different_merchant(left[0], rows[0]):
             claim(left[0], rows[0])
     db.flush()

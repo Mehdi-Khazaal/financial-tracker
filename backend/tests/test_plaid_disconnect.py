@@ -26,7 +26,7 @@ from fastapi import HTTPException
 from models.auth import User
 from models.database import Account, Category, RecurringTransaction, Transaction
 from routers import plaid_router
-from routers.plaid_router import PlaidItem, PlaidItemNotFound
+from routers.plaid_router import PlaidAPIError, PlaidItem, PlaidItemNotFound
 from utils import auth as auth_utils
 from utils.secret_box import encrypt_secret
 
@@ -46,6 +46,9 @@ def item(db_session, user, account):
         cursor=CURSOR,
     )
     db_session.add(row)
+    db_session.flush()
+    account.plaid_item_id = row.id
+    account.institution_name = row.institution_name
     db_session.commit()
     db_session.refresh(row)
     return row
@@ -131,6 +134,77 @@ def test_remote_success_removes_the_local_row(client, auth_headers, item, db_ses
 
     db_session.expire_all()
     assert db_session.query(PlaidItem).filter_by(id=item_id).one_or_none() is None
+
+
+def test_disconnect_tags_legacy_accounts_before_removing_the_item(
+    client, auth_headers, item, db_session, user, account, monkeypatch
+):
+    other = PlaidItem(
+        user_id=user.id, access_token=encrypt_secret('other-token'),
+        item_id='other-item', institution_name='Other Bank',
+    )
+    db_session.add(other)
+    account.plaid_item_id = None
+    account.institution_name = None
+    db_session.commit()
+    calls = []
+
+    def post(path, body):
+        calls.append(path)
+        if path == '/accounts/get':
+            return {'accounts': [{
+                'account_id': account.plaid_account_id, 'name': account.name,
+                'subtype': account.type, 'mask': '1234', 'balances': {'current': 321},
+            }]}
+        return {}
+
+    monkeypatch.setattr(plaid_router, '_plaid_post', post)
+    response = client.delete(f'/plaid/items/{item.id}', headers=auth_headers)
+    assert response.status_code == 200
+    assert calls == ['/accounts/get', '/item/remove']
+    db_session.expire_all()
+    saved = db_session.query(Account).filter_by(id=account.id).one()
+    assert (saved.plaid_item_id, saved.institution_name, saved.plaid_mask) == (None, 'Capital One', '1234')
+
+
+def test_a_bank_already_gone_at_plaid_disconnects_with_untagged_accounts(
+    client, auth_headers, item, db_session, account, monkeypatch
+):
+    account.plaid_item_id = None
+    db_session.commit()
+
+    def gone(path, body):
+        raise plaid_router.PlaidItemNotFound()
+
+    monkeypatch.setattr(plaid_router, '_plaid_post', gone)
+    assert client.delete(f'/plaid/items/{item.id}', headers=auth_headers).status_code == 200
+
+
+def test_broken_login_still_disconnects_without_guessing_between_two_banks(
+    client, auth_headers, item, db_session, user, account, monkeypatch
+):
+    db_session.add(PlaidItem(
+        user_id=user.id, access_token=encrypt_secret('other-token'),
+        item_id='other-item', institution_name='Other Bank',
+    ))
+    account.plaid_item_id = None
+    account.institution_name = None
+    db_session.commit()
+    calls = []
+
+    def post(path, body):
+        calls.append(path)
+        if path == '/accounts/get':
+            raise PlaidAPIError('ITEM_LOGIN_REQUIRED')
+        return {}
+
+    monkeypatch.setattr(plaid_router, '_plaid_post', post)
+    response = client.delete(f'/plaid/items/{item.id}', headers=auth_headers)
+    assert response.status_code == 200
+    assert calls == ['/accounts/get', '/item/remove']
+    db_session.expire_all()
+    saved = db_session.query(Account).filter_by(id=account.id).one()
+    assert (saved.plaid_item_id, saved.institution_name) == (None, None)
 
 
 # --- The bug this phase fixes ------------------------------------------------
