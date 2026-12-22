@@ -1,5 +1,5 @@
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import type { Account, Asset, BudgetProgressSummary, Category, Collection, MonthSnapshot, RecurringOverview, RecurringTransaction, SavingsGoal, Transaction } from '../../types';
 import type { CategoryDetail, PeriodId } from './types';
 import { TabContext } from '../../context/TabContext';
@@ -11,6 +11,7 @@ import { buildCategoryDetail } from './calculations/categories';
 import { calculatePeriodMetrics, transactionsInRange } from './calculations/metrics';
 import { periodCollectionSpending, receivedInCollections, spendInCollections, withoutCollections } from '../collections/calculations/periods';
 import { dollars, percent } from './format';
+import { linkToYear } from '../../lib/deepLinks';
 import { useToday } from '../../hooks/useToday';
 import { useAnalyticsModel } from './useAnalyticsModel';
 
@@ -228,6 +229,8 @@ const AnalyticsTab: React.FC<Props> = ({
     );
   }
 
+  // The year being looked at: last year when that is the period.
+  const reportYear = model.year - (periodId === 'last-year' ? 1 : 0);
   const categoriesFailed = failedSources.includes('categories');
 
   return (
@@ -255,6 +258,8 @@ const AnalyticsTab: React.FC<Props> = ({
       />
 
       <PeriodSummary summary={model.summary} />
+
+      <Link to={linkToYear(reportYear)} className="section-link inline-flex items-center min-h-[44px]">Your {reportYear} on one page →</Link>
 
       <CashFlowTrendCard trend={model.trend} periodLabel={model.period.label} />
 

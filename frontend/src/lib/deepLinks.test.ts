@@ -1,5 +1,8 @@
 import {
   linkToAccount,
+  linkToAnalytics,
+  linkToTaxFolder,
+  linkToYear,
   linkToAccountTransactions,
   linkToBanking,
   linkToCards,
@@ -75,12 +78,20 @@ describe('recurring', () => {
   });
 });
 
+describe('a year', () => {
+  it('has a page, and a tax folder under it', () => {
+    expect(linkToYear(2026)).toBe('/year/2026');
+    expect(linkToTaxFolder(2026)).toBe('/year/2026/taxes');
+  });
+});
+
 describe('every link names a tab its destination actually has', () => {
   const cases: [string, string][] = [
     [linkToAccountTransactions(1), '/transactions'],
     [linkToCategoryTransactions(1), '/transactions'],
     [linkToReview(), '/transactions'],
     [linkToCategoryAnalytics(1), '/'],
+    [linkToAnalytics(), '/'],
     [linkToAccount(1), '/accounts'],
     [linkToAccount(1, true), '/accounts'],
     [linkToBanking(), '/accounts'],

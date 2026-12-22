@@ -32,6 +32,8 @@ const Settings = React.lazy(() => import('../pages/Settings'));
 const Transactions = React.lazy(() => import('../pages/Transactions'));
 const CollectionPage = React.lazy(() => import('../pages/CollectionPage'));
 const InvestmentPage = React.lazy(() => import('../pages/InvestmentPage'));
+const YearPage = React.lazy(() => import('../pages/YearPage'));
+const TaxFolderPage = React.lazy(() => import('../pages/TaxFolderPage'));
 const VerifyEmail = React.lazy(() => import('../pages/VerifyEmail'));
 const Landing = React.lazy(() => import('../pages/Landing'));
 const Privacy = React.lazy(() => import('../pages/Privacy'));
@@ -74,6 +76,8 @@ export const APP_ROUTES: AppRouteDefinition[] = [
   { path: '/transactions', element: <Transactions />, requiresAuth: true },
   { path: '/collections/:id', element: <CollectionPage />, requiresAuth: true },
   { path: '/investments/:id', element: <InvestmentPage />, requiresAuth: true },
+  { path: '/year/:year', element: <YearPage />, requiresAuth: true },
+  { path: '/year/:year/taxes', element: <TaxFolderPage />, requiresAuth: true },
   { path: '/recurring', element: <RecurringPage />, requiresAuth: true },
   { path: '/portfolio', element: <PortfolioPage />, requiresAuth: true },
   { path: '/assistant', element: <Assistant />, requiresAuth: true },

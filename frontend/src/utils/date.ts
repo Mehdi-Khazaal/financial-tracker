@@ -16,3 +16,7 @@ export const shortDay = (iso: string, today = localDateStr()): string => {
   if (!y || !m || !d || m > 12) return iso;
   return `${MONTHS[m - 1]} ${d}${iso.slice(0, 4) === today.slice(0, 4) ? '' : `, ${y}`}`;
 };
+
+/** The year people are filing for: last year until the April deadline has passed. */
+export const defaultTaxYear = (today: Date): number =>
+  today.getFullYear() - (today.getMonth() < 3 || (today.getMonth() === 3 && today.getDate() <= 15) ? 1 : 0);

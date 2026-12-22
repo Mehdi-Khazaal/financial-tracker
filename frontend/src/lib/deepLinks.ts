@@ -100,6 +100,15 @@ export const linkToCollection = (collectionId: number, review = false): string =
 /** The Recurring page — bills, subscriptions and suggestions. It has its own route. */
 export const linkToRecurring = (): string => '/recurring';
 
+/** Analytics. */
+export const linkToAnalytics = (): string => `/?${DEEP_LINK_KEYS.tab}=${ROUTE_TABS.dashboard.analytics}`;
+
+/** One year on a page. */
+export const linkToYear = (year: number): string => `/year/${year}`;
+
+/** The papers and payments to have at hand for one tax year. */
+export const linkToTaxFolder = (year: number): string => `/year/${year}/taxes`;
+
 /** Analytics with one category's detail drawer already open. */
 export const linkToCategoryAnalytics = (categoryId: number): string =>
   `/?${DEEP_LINK_KEYS.tab}=${ROUTE_TABS.dashboard.analytics}&${DEEP_LINK_KEYS.category}=${categoryId}`;

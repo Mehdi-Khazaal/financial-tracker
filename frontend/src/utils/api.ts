@@ -408,6 +408,12 @@ export const setContributionYear = (id: number, transferId: number, year: number
 export const removeInvestmentMovement = (id: number, transferId: number) =>
   api.delete<InvestmentSummary>(`/investments/accounts/${id}/movements/${transferId}`);
 
+// ── Tax folder ───────────────────────────────────────────────────────────────
+export const getTaxFolder = (year: number) => api.get<{ year: number; choices: Record<string, boolean> }>(`/tax-folder/${year}`);
+/** Only the choices named change; null forgets one. */
+export const saveTaxFolder = (year: number, choices: Record<string, boolean | null>) =>
+  api.patch<{ year: number; choices: Record<string, boolean> }>(`/tax-folder/${year}`, { choices });
+
 // ── Paycheck plan ────────────────────────────────────────────────────────────
 export const getPaycheckPlan = () => sharedGet<PaycheckPlan>('paycheck-plan', '/paycheck-plan');
 export const savePaycheckPlan = (plan: PaycheckPlanInput) => api.put<PaycheckPlan>('/paycheck-plan', plan);

@@ -26,7 +26,7 @@ import GoalsList from './components/GoalsList';
 import BudgetsCard from './components/BudgetsCard';
 import CollectionsNowCard from './components/CollectionsNowCard';
 import { dateKey } from '../analytics/period';
-import { linkToBanking } from '../../lib/deepLinks';
+import { linkToBanking, linkToYear } from '../../lib/deepLinks';
 
 // Only a new account sees it, so nobody else downloads it on arrival.
 const SetupChecklist = React.lazy(() => import('./components/SetupChecklist'));
@@ -120,6 +120,10 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
     ? 0
     : goals.reduce((sum, g) => sum + (Number(g.current_amount) || 0), 0);
 
+  const lastYear = today.getFullYear() - 1;
+  const showLastYear = today.getMonth() === 0
+    && props.transactions.some(t => t.transaction_date.startsWith(`${lastYear}-`));
+
   return (
     <div>
       {/* ── First run ── */}
@@ -134,6 +138,10 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
           />
           </React.Suspense>
         </div>
+      )}
+
+      {showLastYear && (
+        <Link to={linkToYear(lastYear)} className="section-link inline-flex items-center min-h-[44px]">Your {lastYear} on one page →</Link>
       )}
 
       {/* ── Primary: what you are worth, then this month in one strip ── */}

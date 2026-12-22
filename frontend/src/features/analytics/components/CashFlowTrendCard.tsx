@@ -5,7 +5,8 @@ import { PanelEmpty, SectionHeader } from './AnalyticsPrimitives';
 
 interface Props {
   trend: TrendMonth[];
-  periodLabel: string;
+  /** The period drawn at full strength; leave out when every month is part of it. */
+  periodLabel?: string;
 }
 
 const INCOME = 'color-mix(in oklab, var(--fg) 22%, var(--bg))';
@@ -62,7 +63,7 @@ const CashFlowTrendCard: React.FC<Props> = ({ trend, periodLabel }) => {
         id="analytics-trend-heading"
         eyebrow="Cash flow"
         title="Cash flow"
-        description={`Income and spending each month, with what was kept underneath. ${periodLabel} is drawn at full strength.`}
+        description={`Income and spending each month, with what was kept underneath.${periodLabel ? ` ${periodLabel} is drawn at full strength.` : ''}`}
         right={hasData ? (
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]" style={{ color: 'var(--muted)' }} aria-hidden="true">
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5" style={{ background: INCOME }} />Income</span>

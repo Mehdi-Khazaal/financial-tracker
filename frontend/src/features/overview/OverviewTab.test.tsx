@@ -129,6 +129,24 @@ describe('OverviewTab — beginning of month', () => {
   });
 });
 
+describe('OverviewTab — last year', () => {
+  const link = () => screen.queryByRole('link', { name: 'Your 2026 on one page →' });
+  const lastYear = [tx('2026-12-31', -20)];
+
+  it('is offered in January, once there is a year to show', () => {
+    renderTab({ transactions: lastYear, today: new Date(2027, 0, 1) });
+    expect(link()).toHaveAttribute('href', '/year/2026');
+  });
+
+  it('is gone in February, and in a January with nothing behind it', () => {
+    const { unmount } = renderTab({ transactions: lastYear, today: new Date(2027, 1, 1) });
+    expect(link()).toBeNull();
+    unmount();
+    renderTab({ transactions: [tx('2027-01-01', -20)], today: new Date(2027, 0, 2) });
+    expect(link()).toBeNull();
+  });
+});
+
 describe('OverviewTab — quick actions', () => {
   it('no longer offers Transfer, Withdraw or Deposit', () => {
     renderTab({ transactions: [tx('2026-08-01', -20)] });

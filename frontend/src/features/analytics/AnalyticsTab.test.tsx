@@ -190,12 +190,14 @@ describe('AnalyticsTab', () => {
 
   it('reads a year to date from the first recorded month', () => {
     renderTab();
+    expect(screen.getByRole('link', { name: 'Your 2026 on one page →' })).toHaveAttribute('href', '/year/2026');
     fireEvent.click(screen.getByRole('button', { name: 'This year' }));
     expect(screen.getByRole('heading', { name: 'Statement' }).parentElement?.parentElement)
       .toHaveTextContent('Since July 2026 so far');
     expect(screen.getByRole('row', { name: /^Income/ })).toHaveTextContent('$20,000.00');
     fireEvent.click(screen.getByRole('button', { name: 'Last year' }));
     expect(screen.getByText('No activity recorded for 2025')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Your 2025 on one page →' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'This month' }));
   });
 

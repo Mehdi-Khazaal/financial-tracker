@@ -30,6 +30,8 @@ const navItems = [
     mobileLabel: 'Home',
     icon: 'M3 4a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H4a1 1 0 01-1-1V4zM3 13a1 1 0 011-1h4a1 1 0 011 1v3a1 1 0 01-1 1H4a1 1 0 01-1-1v-3zM11 4a1 1 0 011-1h4a1 1 0 011 1v3a1 1 0 01-1 1h-4a1 1 0 01-1-1V4zM11 11a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1h-4a1 1 0 01-1-1v-5z',
     matchPaths: ['/', '/analytics'],
+    // A year's page is reached from Analytics.
+    matchPrefixes: ['/year/'],
   },
   {
     path: '/transactions',

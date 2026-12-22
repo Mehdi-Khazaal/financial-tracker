@@ -26,6 +26,8 @@ const SIGNED_IN = [
   '/accounts',
   '/portfolio',
   '/recurring',
+  `/year/${new Date().getFullYear()}`,
+  `/year/${new Date().getFullYear()}/taxes`,
   '/settings?tab=account',
   '/settings?tab=preferences',
   '/settings?tab=rules',

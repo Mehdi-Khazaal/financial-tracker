@@ -7,6 +7,9 @@ import { discardAll } from '../../../utils/mutationQueue';
 import { deleteMyAccount, exportAccountJson, exportTransactionsCsv } from '../../../utils/api';
 import { useToast } from '../../../context/ToastContext';
 import { useAuth } from '../../../context/AuthContext';
+import { useToday } from '../../../hooks/useToday';
+import { linkToTaxFolder } from '../../../lib/deepLinks';
+import { defaultTaxYear } from '../../../utils/date';
 
 /**
  * Account: who you are signed in as, your password, your data, and the way
@@ -40,6 +43,7 @@ function saveBlob(blob: Blob, fallbackName: string, disposition?: string) {
 const DataSection: React.FC = () => {
   const toast = useToast();
   const [busy, setBusy] = useState<'json' | 'csv' | null>(null);
+  const taxYear = defaultTaxYear(useToday());
 
   const run = async (kind: 'json' | 'csv') => {
     setBusy(kind);
@@ -68,6 +72,7 @@ const DataSection: React.FC = () => {
           {busy === 'csv' ? 'Preparing…' : 'Export CSV'}
         </button>
       </div>
+      <Link to={linkToTaxFolder(taxYear)} className="section-link inline-flex items-center min-h-[44px] mt-2">Tax folder for {taxYear} →</Link>
     </section>
   );
 };
