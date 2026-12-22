@@ -1,4 +1,4 @@
-const CACHE = 'fintrack-v5';
+const CACHE = 'fintrack-v6';
 
 // ── Install ───────────────────────────────────────────────────────────────────
 self.addEventListener('install', () => self.skipWaiting());
@@ -12,7 +12,7 @@ self.addEventListener('activate', e => {
   );
 });
 
-// ── Fetch: only cache static assets, never API calls, never HTML ─────────────
+// ── Fetch: static assets are cached, API calls never, HTML only as a fallback ──
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
 
@@ -21,13 +21,28 @@ self.addEventListener('fetch', e => {
   if (url.pathname.startsWith('/api/')) return;
   if (url.origin !== self.location.origin) return;
 
-  // Never cache navigation / HTML requests. Serving a stale index.html would
-  // pin the PWA to an old fingerprinted JS bundle even after we deploy new
-  // code — the reason the app can revert to the pre-redesign UI until the
-  // user force-closes and reopens the installed PWA.
+  // HTML always comes from the network when there is one. Serving a stored
+  // index.html while online would pin the PWA to an old fingerprinted JS
+  // bundle even after we deploy new code — the reason the app could revert to
+  // the pre-redesign UI until the user force-closed and reopened it.
+  // So the copy kept here is used in one case only: the network failed, and
+  // the choice is between the last version and a browser error page. Every
+  // route is the same document, so one copy (under `/`) is enough. It is the
+  // empty app shell; no data is in it.
   const isDocument = e.request.mode === 'navigate' || e.request.destination === 'document';
   if (isDocument) {
-    e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+    e.respondWith(
+      fetch(e.request)
+        .then(res => {
+          const html = (res.headers.get('content-type') || '').includes('text/html');
+          if (res.ok && html && !res.redirected) {
+            const clone = res.clone();
+            e.waitUntil(caches.open(CACHE).then(c => c.put('/', clone)).catch(() => {}));
+          }
+          return res;
+        })
+        .catch(() => caches.match('/').then(saved => saved || Response.error()))
+    );
     return;
   }
 
