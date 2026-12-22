@@ -2,8 +2,9 @@
 
 Two things a person must be able to do without asking anyone:
 
-* **Export** everything Fintrack holds about them — as JSON (every table,
-  every field the API exposes) and as a CSV of transactions for a spreadsheet.
+* **Export** all portable user-owned data Fintrack holds about them — as JSON
+  (with security and operational exclusions documented below) and as a CSV of
+  transactions for a spreadsheet.
 * **Delete** the account. Bank connections are removed at Plaid first
   (best effort, because a live Item at Plaid after the person is gone is
   the worse failure), push subscriptions and every row cascade with the user,
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -24,24 +25,38 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from models.auth import AuthFailure, User
+from models.auth import AuthFailure, RecoveryCode, User
 from models.database import (
     Account,
+    AccountBalanceSnapshot,
     Asset,
+    AssistantPendingAction,
+    AssistantUsageDaily,
     Budget,
     CategorizationRule,
     Collection,
     CollectionTransaction,
-    TransactionSplit,
     AssistantConversation,
     AssistantMemory,
     AssistantMessage,
     Category,
+    IdempotencyKey,
+    InvestmentTrade,
+    Job,
     Loan,
+    MarketPrice,
+    MerchantAlias,
+    MerchantCanonical,
+    PaycheckCheckoff,
+    PaycheckLine,
+    PaycheckPlan,
+    PaycheckSource,
+    RecurringDismissal,
     RecurringTransaction,
     SavingsGoal,
     SavingsGoalAllocation,
     Transaction,
+    TransactionSplit,
     Transfer,
     UserPreferences,
     get_db,
@@ -59,6 +74,107 @@ logger = get_logger(__name__)
 EXPORT_VERSION = 1
 
 
+# Export policy is deliberately next to the exporter rather than hidden in a
+# test.  New SQLAlchemy tables and columns make the coverage test fail until a
+# maintainer either exports them or records why they are operational/security
+# state instead of portable user data.
+EXPORTED_MODELS = {
+    model.__tablename__: model
+    for model in (
+        User,
+        Account,
+        Category,
+        Transaction,
+        TransactionSplit,
+        Transfer,
+        InvestmentTrade,
+        Asset,
+        SavingsGoal,
+        SavingsGoalAllocation,
+        RecurringTransaction,
+        RecurringDismissal,
+        Loan,
+        PlaidItem,
+        AssistantMemory,
+        AssistantConversation,
+        AssistantMessage,
+        UserPreferences,
+        Budget,
+        CategorizationRule,
+        Collection,
+        CollectionTransaction,
+        PaycheckPlan,
+        PaycheckSource,
+        PaycheckLine,
+        PaycheckCheckoff,
+        AccountBalanceSnapshot,
+    )
+}
+
+# Entire tables which are not portable user content.  Each reason is security
+# documentation and part of the schema-drift guard in the tests.
+EXCLUDED_TABLES = {
+    AuthFailure.__tablename__: "login-throttle security bookkeeping, keyed by an identifier rather than a user",
+    RecoveryCode.__tablename__: "hashed authentication recovery secrets",
+    PushSubscription.__tablename__: "push endpoints and encryption keys are delivery credentials",
+    AssistantPendingAction.__tablename__: "short-lived confirmation tokens and pending session state",
+    AssistantUsageDaily.__tablename__: "internal rate-limit and cost-accounting bookkeeping",
+    IdempotencyKey.__tablename__: "short-lived request replay cache containing request hashes and response bodies",
+    Job.__tablename__: "internal background-worker queue and retry bookkeeping",
+    MarketPrice.__tablename__: "shared market-data cache, not owned by a user",
+    MerchantCanonical.__tablename__: "shared canonical merchant dictionary, not owned by a user",
+    MerchantAlias.__tablename__: "shared canonical merchant dictionary, not owned by a user",
+}
+
+# Columns excluded from otherwise exported tables.  `user_id` is a tenant
+# boundary, not portable content, and was never present in the public export.
+# It is listed once and applied to every user-owned model.
+COMMON_COLUMN_EXCLUSIONS = {
+    "user_id": "tenant boundary; every query is already scoped to the exporting user",
+}
+EXCLUDED_COLUMNS = {
+    "users": {
+        "hashed_password": "password verifier",
+        "is_verified": "internal authentication state",
+        "is_admin": "internal authorization state",
+        "session_version": "session-revocation bookkeeping",
+        "totp_secret": "encrypted two-factor credential",
+        "totp_pending_secret": "temporary encrypted two-factor credential",
+        "totp_last_step": "two-factor replay-prevention state",
+    },
+    "accounts": {
+        "low_balance_notified_on": "notification de-duplication bookkeeping",
+        "idle_cash_notified_on": "notification de-duplication bookkeeping",
+    },
+    "budgets": {"notified_month": "notification de-duplication bookkeeping"},
+    "collections": {
+        "suggestions_reviewed_at": "suggestion-engine bookkeeping",
+        "updated_at": "record-maintenance bookkeeping; omitted from the legacy collection shape",
+    },
+    "savings_goals": {"milestone_notified": "notification de-duplication bookkeeping"},
+    "recurring_transactions": {
+        "reminder_sent_for": "notification de-duplication bookkeeping",
+        "missed_alert_sent_for": "notification de-duplication bookkeeping",
+        "price_alert_sent_on": "notification de-duplication bookkeeping",
+    },
+    "paycheck_plans": {"last_notified_payday": "notification de-duplication bookkeeping"},
+    "user_preferences": {"weekly_summary_sent_on": "notification de-duplication bookkeeping"},
+    "plaid_items": {
+        "access_token": "encrypted bank-connection credential",
+        "item_id": "provider-side bank-connection identifier",
+        "cursor": "provider sync cursor",
+        "last_webhook_at": "sync-health bookkeeping",
+        "last_webhook_code": "sync-health bookkeeping",
+        "last_sync_source": "sync-health bookkeeping",
+        "last_sync_ok": "sync-health bookkeeping",
+        "last_sync_error": "sync-health bookkeeping which may contain provider diagnostics",
+        "last_added_count": "sync-health bookkeeping",
+        "last_modified_count": "sync-health bookkeeping",
+        "last_removed_count": "sync-health bookkeeping",
+    },
+}
+
+
 def _plain(value):
     if isinstance(value, Decimal):
         return str(value)
@@ -67,114 +183,99 @@ def _plain(value):
     return value
 
 
-def _rows(query, columns: tuple[str, ...]) -> list[dict]:
+def _rows(query, columns) -> list[dict]:
     return [{name: _plain(getattr(row, name)) for name in columns} for row in query]
+
+
+def exported_columns(model) -> tuple[str, ...]:
+    """Model-derived portable columns, with every omission documented above."""
+    excluded = set(COMMON_COLUMN_EXCLUSIONS) | set(EXCLUDED_COLUMNS.get(model.__tablename__, {}))
+    return tuple(column.name for column in model.__table__.columns if column.name not in excluded)
+
+
+def _owned_rows(db: Session, model, uid: int, *order_by) -> list[dict]:
+    query = db.query(model).filter(model.user_id == uid)
+    if order_by:
+        query = query.order_by(*order_by)
+    else:
+        query = query.order_by(*model.__table__.primary_key.columns)
+    return _rows(query, exported_columns(model))
 
 
 def build_export(db: Session, user: User) -> dict:
     """Everything, as plain JSON. Money as decimal strings, dates as ISO."""
     uid = user.id
+    user_data = {name: _plain(getattr(user, name)) for name in exported_columns(User)}
+    # Preserve the original public name instead of exposing the implementation
+    # column name.  The coverage test treats this as an exported alias.
+    user_data["two_factor_enabled"] = bool(user_data.pop("totp_enabled"))
+
+    goals = _owned_rows(db, SavingsGoal, uid, SavingsGoal.id)
+    for goal in goals:
+        goal["allocations"] = _rows(
+            db.query(SavingsGoalAllocation)
+            .filter(SavingsGoalAllocation.user_id == uid, SavingsGoalAllocation.goal_id == goal["id"])
+            .order_by(SavingsGoalAllocation.id),
+            exported_columns(SavingsGoalAllocation),
+        )
+
+    conversations = _owned_rows(db, AssistantConversation, uid, AssistantConversation.id)
+    for conversation in conversations:
+        conversation["messages"] = _rows(
+            db.query(AssistantMessage)
+            .filter(AssistantMessage.user_id == uid, AssistantMessage.conversation_id == conversation["id"])
+            .order_by(AssistantMessage.id),
+            exported_columns(AssistantMessage),
+        )
+
+    collections = _owned_rows(db, Collection, uid, Collection.id)
+    for collection in collections:
+        collection["transaction_ids"] = [
+            transaction_id
+            for (transaction_id,) in db.query(CollectionTransaction.transaction_id)
+            .filter(
+                CollectionTransaction.user_id == uid,
+                CollectionTransaction.collection_id == collection["id"],
+            )
+            .order_by(CollectionTransaction.transaction_id)
+        ]
+
     return {
         "export_version": EXPORT_VERSION,
-        "exported_at": datetime.utcnow().isoformat() + "Z",
-        "user": {
-            "id": user.id, "email": user.email, "username": user.username, "timezone": user.timezone,
-            "two_factor_enabled": bool(user.totp_enabled), "created_at": _plain(user.created_at),
-        },
-        "accounts": _rows(
-            db.query(Account).filter(Account.user_id == uid).order_by(Account.id),
-            ("id", "name", "type", "balance", "credit_limit", "currency", "plaid_account_id", "created_at", "updated_at"),
-        ),
-        "categories": _rows(
-            db.query(Category).filter(Category.user_id == uid).order_by(Category.id),
-            ("id", "name", "type", "color", "is_system", "created_at"),
-        ),
-        "transactions": _rows(
-            db.query(Transaction).filter(Transaction.user_id == uid).order_by(Transaction.transaction_date, Transaction.id),
-            (
-                "id", "account_id", "category_id", "amount", "description", "transaction_date", "plaid_tx_id",
-                "plaid_merchant_name", "merchant_key", "category_source", "payment_channel", "iso_currency_code", "created_at",
-            ),
-        ),
-        "transaction_splits": _rows(
-            db.query(TransactionSplit).filter(TransactionSplit.user_id == uid).order_by(TransactionSplit.transaction_id, TransactionSplit.id),
-            ("id", "transaction_id", "category_id", "amount", "note"),
-        ),
-        "transfers": _rows(
-            db.query(Transfer).filter(Transfer.user_id == uid).order_by(Transfer.id),
-            ("id", "from_account_id", "to_account_id", "amount", "note", "transfer_date", "created_at"),
-        ),
-        "assets": _rows(
-            db.query(Asset).filter(Asset.user_id == uid).order_by(Asset.id),
-            ("id", "name", "type", "asset_class", "quantity", "value_per_unit", "total_value", "currency", "purchase_date", "created_at"),
-        ),
-        "savings_goals": [
-            {
-                **row,
-                "allocations": _rows(
-                    db.query(SavingsGoalAllocation).filter(SavingsGoalAllocation.goal_id == row["id"]),
-                    ("id", "account_id", "amount"),
-                ),
-            }
-            for row in _rows(
-                db.query(SavingsGoal).filter(SavingsGoal.user_id == uid).order_by(SavingsGoal.id),
-                ("id", "name", "target_amount", "deadline", "created_at"),
-            )
-        ],
-        "recurring": _rows(
-            db.query(RecurringTransaction).filter(RecurringTransaction.user_id == uid).order_by(RecurringTransaction.id),
-            ("id", "account_id", "category_id", "amount", "description", "period", "next_date", "anchor_day", "is_active", "is_variable", "group_key", "source", "last_paid_date", "last_paid_amount", "created_at"),
-        ),
-        "loans": _rows(
-            db.query(Loan).filter(Loan.user_id == uid).order_by(Loan.id),
-            ("id", "borrower_name", "amount", "amount_repaid", "note", "loan_date", "due_date", "status", "created_at"),
-        ),
-        "bank_connections": _rows(
-            db.query(PlaidItem).filter(PlaidItem.user_id == uid).order_by(PlaidItem.id),
-            ("id", "institution_name", "created_at", "last_sync_at"),
-        ),
+        "exported_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "user": user_data,
+        "accounts": _owned_rows(db, Account, uid, Account.id),
+        "categories": _owned_rows(db, Category, uid, Category.id),
+        "transactions": _owned_rows(db, Transaction, uid, Transaction.transaction_date, Transaction.id),
+        "transaction_splits": _owned_rows(db, TransactionSplit, uid, TransactionSplit.transaction_id, TransactionSplit.id),
+        "transfers": _owned_rows(db, Transfer, uid, Transfer.id),
+        "investment_trades": _owned_rows(db, InvestmentTrade, uid, InvestmentTrade.id),
+        "assets": _owned_rows(db, Asset, uid, Asset.id),
+        "savings_goals": goals,
+        "recurring": _owned_rows(db, RecurringTransaction, uid, RecurringTransaction.id),
+        "recurring_dismissals": _owned_rows(db, RecurringDismissal, uid, RecurringDismissal.id),
+        "loans": _owned_rows(db, Loan, uid, Loan.id),
+        "bank_connections": _owned_rows(db, PlaidItem, uid, PlaidItem.id),
         "assistant": {
-            "memories": _rows(db.query(AssistantMemory).filter(AssistantMemory.user_id == uid).order_by(AssistantMemory.id), ("id", "content", "created_at")),
-            "conversations": [
-                {
-                    **conv,
-                    "messages": _rows(
-                        db.query(AssistantMessage).filter(AssistantMessage.conversation_id == conv["id"]).order_by(AssistantMessage.id),
-                        ("role", "content", "created_at"),
-                    ),
-                }
-                for conv in _rows(
-                    db.query(AssistantConversation).filter(AssistantConversation.user_id == uid).order_by(AssistantConversation.id),
-                    ("id", "title", "created_at", "updated_at"),
-                )
-            ],
+            "memories": _owned_rows(db, AssistantMemory, uid, AssistantMemory.id),
+            "conversations": conversations,
         },
-        "preferences": _rows(
-            db.query(UserPreferences).filter(UserPreferences.user_id == uid),
-            ("automatic_categorization_enabled", "bill_reminders_enabled", "budget_alerts_enabled", "low_balance_alerts_enabled", "low_balance_threshold"),
+        "preferences": _owned_rows(db, UserPreferences, uid, UserPreferences.id),
+        "budgets": _owned_rows(db, Budget, uid, Budget.id),
+        "categorization_rules": _owned_rows(db, CategorizationRule, uid, CategorizationRule.priority, CategorizationRule.id),
+        "collections": collections,
+        # Keep `transaction_ids` above for existing consumers while exporting
+        # every join-row field here as well.
+        "collection_transactions": _owned_rows(
+            db, CollectionTransaction, uid, CollectionTransaction.collection_id, CollectionTransaction.transaction_id
         ),
-        "budgets": _rows(
-            db.query(Budget).filter(Budget.user_id == uid).order_by(Budget.id),
-            ("id", "category_id", "amount", "rollover", "starts_on", "is_active", "created_at"),
+        "paycheck_plans": _owned_rows(db, PaycheckPlan, uid, PaycheckPlan.id),
+        "paycheck_sources": _owned_rows(db, PaycheckSource, uid, PaycheckSource.id),
+        "paycheck_lines": _owned_rows(db, PaycheckLine, uid, PaycheckLine.position, PaycheckLine.id),
+        "paycheck_checkoffs": _owned_rows(db, PaycheckCheckoff, uid, PaycheckCheckoff.payday, PaycheckCheckoff.id),
+        "balance_snapshots": _owned_rows(
+            db, AccountBalanceSnapshot, uid, AccountBalanceSnapshot.snapshot_date, AccountBalanceSnapshot.id
         ),
-        "categorization_rules": _rows(
-            db.query(CategorizationRule).filter(CategorizationRule.user_id == uid).order_by(CategorizationRule.priority, CategorizationRule.id),
-            ("id", "category_id", "field", "match_type", "pattern", "priority", "is_active", "applied_count", "created_at"),
-        ),
-        "collections": [
-            {
-                **row,
-                "transaction_ids": [
-                    tid for (tid,) in db.query(CollectionTransaction.transaction_id)
-                    .filter(CollectionTransaction.user_id == uid, CollectionTransaction.collection_id == row["id"])
-                    .order_by(CollectionTransaction.transaction_id)
-                ],
-            }
-            for row in _rows(
-                db.query(Collection).filter(Collection.user_id == uid).order_by(Collection.id),
-                ("id", "name", "emoji", "color", "note", "start_date", "end_date", "budget", "is_archived", "created_at"),
-            )
-        ],
     }
 
 
