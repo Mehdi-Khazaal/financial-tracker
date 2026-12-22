@@ -40,3 +40,4 @@ skills-lock.json
 
 # Launch-video renders (brag skill output)
 brag-output*/
+scripts/**/__pycache__/
