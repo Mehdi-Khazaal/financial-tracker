@@ -16,7 +16,7 @@
 import type { Transaction } from '../../../types';
 import type { ClassificationContext } from '../../analytics/types';
 import { calculatePeriodMetrics } from '../../analytics/calculations/metrics';
-import { addMonths, dateKey } from '../../analytics/period';
+import { addMonths, dateKey, daysInMonth, sameStretchEnd } from '../../analytics/period';
 import { dollars } from '../../analytics/format';
 import type { SpendingComparison } from '../types';
 
@@ -24,12 +24,6 @@ const monthNameOf = (month: string): string => {
   const [y, m] = month.split('-').map(Number);
   if (!y || !m) return month;
   return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long' });
-};
-
-const daysInMonthOf = (month: string): number => {
-  const [y, m] = month.split('-').map(Number);
-  if (!y || !m) return 30;
-  return new Date(y, m, 0).getDate();
 };
 
 export interface SpendingComparisonOptions {
@@ -50,17 +44,17 @@ export function buildSpendingComparison(options: SpendingComparisonOptions): Spe
   const todayKey = dateKey(today);
 
   const isCurrentMonth = todayKey.slice(0, 7) === month;
-  const daysInMonth = daysInMonthOf(month);
-  const dayOfMonth = isCurrentMonth ? today.getDate() : daysInMonth;
-  const isPartialMonth = isCurrentMonth && dayOfMonth < daysInMonth;
+  const monthLength = daysInMonth(month);
+  const dayOfMonth = isCurrentMonth ? today.getDate() : monthLength;
+  const isPartialMonth = isCurrentMonth && dayOfMonth < monthLength;
 
   const previousTx = transactions.filter(t => t.transaction_date.slice(0, 7) === previousMonth);
   const previousTotal = calculatePeriodMetrics(previousTx, ctx).expenses;
 
   // Same stretch of the previous month. February has no 30th, so the cutoff is
   // clamped — which simply means the whole of the shorter month is in scope.
-  const previousCutoffDay = Math.min(dayOfMonth, daysInMonthOf(previousMonth));
-  const previousCutoff = `${previousMonth}-${String(previousCutoffDay).padStart(2, '0')}`;
+  const previousCutoff = sameStretchEnd(previousMonth, dayOfMonth);
+  const previousCutoffDay = Number(previousCutoff.slice(8));
   const previousToDate = calculatePeriodMetrics(
     previousTx.filter(t => t.transaction_date.slice(0, 10) <= previousCutoff),
     ctx,

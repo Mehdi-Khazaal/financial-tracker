@@ -14,6 +14,9 @@ const period: ResolvedPeriod = {
   isSingleMonth: true, isIncomplete: true, elapsed: 0.6, daysElapsed: 18, daysTotal: 31, shortLabel: 'Jul', previous: null,
 };
 
+/** The same month once it is over: only then is it compared with whole ones. */
+const finished: ResolvedPeriod = { ...period, isIncomplete: false, elapsed: 1, daysElapsed: 31 };
+
 const metrics = (over: Partial<PeriodMetrics> = {}): PeriodMetrics => ({
   income: 4000, expenses: 90, grossExpenses: 90, refunds: 0, cardPayments: 0, investments: 0, net: 3910,
   savingsRate: 0.97, transactionCount: 10, uncategorizedCount: 0, uncategorizedSpend: 0,
@@ -81,9 +84,11 @@ describe('generateDeterministicInsights', () => {
   });
 
   it('notices savings well above or below the recent pace', () => {
-    expect(ids(base({ savings: savings({ saved: 1500 }) }))).toEqual(['savings-above']);
-    expect(ids(base({ savings: savings({ saved: 300 }) }))).toEqual(['savings-below']);
-    expect(ids(base({ savings: savings({ saved: 300, averageMonths: 2 }) }))).toEqual([]);
+    expect(ids(base({ period: finished, savings: savings({ saved: 1500 }) }))).toEqual(['savings-above']);
+    expect(ids(base({ period: finished, savings: savings({ saved: 300 }) }))).toEqual(['savings-below']);
+    expect(ids(base({ period: finished, savings: savings({ saved: 300, averageMonths: 2 }) }))).toEqual([]);
+    // Part of a month is always below a whole one: not news.
+    expect(ids(base({ savings: savings({ saved: 300 }) }))).toEqual([]);
   });
 
   it('points out one category dominating spending only when spending is material', () => {
@@ -98,7 +103,7 @@ describe('generateDeterministicInsights', () => {
   });
 
   it('credits a category that genuinely came down, with the yearly value', () => {
-    const [insight] = generateDeterministicInsights(base({ categories: [category({ current: 50, deltaVsAverage: -50, pctVsAverage: -0.5 })] }));
+    const [insight] = generateDeterministicInsights(base({ period: finished, categories: [category({ current: 50, deltaVsAverage: -50, pctVsAverage: -0.5 })] }));
     expect(insight.id).toBe('improved-10');
     expect(insight.body).toContain('$600.00 a year');
   });

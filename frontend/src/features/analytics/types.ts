@@ -28,6 +28,11 @@ export interface PeriodRange {
   /** Month keys (`YYYY-MM`) the range touches, ascending. */
   months: string[];
   label: string;
+  /**
+   * Only the first part of those months: the same stretch a period in progress
+   * has covered so far. Its label names the days ("Nov 1–22").
+   */
+  partial?: boolean;
 }
 
 export interface ResolvedPeriod extends PeriodRange {
@@ -43,7 +48,10 @@ export interface ResolvedPeriod extends PeriodRange {
   /** Total days in the range. */
   daysTotal: number;
   shortLabel: string;
-  /** The immediately preceding range of equal length, or null for all-time. */
+  /**
+   * The range just before, to compare against: whole months for a finished
+   * period, the same stretch of them for one in progress. Null for all-time.
+   */
   previous: PeriodRange | null;
 }
 

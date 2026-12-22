@@ -9,6 +9,7 @@
  */
 
 import type { PeriodId, PeriodRange, ResolvedPeriod } from './types';
+import { shortDay } from '../../utils/date';
 import { monthLabel, shortMonthLabel } from './format';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -38,10 +39,21 @@ export const parseDate = (iso: string): Date => new Date(`${iso.slice(0, 10)}T00
 export const startOfMonth = (ym: string): string => `${ym}-01`;
 
 /** Last day of the month `ym`, as `"YYYY-MM-DD"`. */
-export const endOfMonth = (ym: string): string => {
+export const endOfMonth = (ym: string): string => `${ym}-${pad(daysInMonth(ym))}`;
+
+/** Days in the month `ym`. */
+export const daysInMonth = (ym: string): number => {
   const [y, m] = ym.split('-').map(Number);
-  return `${ym}-${pad(new Date(y, m, 0).getDate())}`;
+  return new Date(y, m, 0).getDate();
 };
+
+/**
+ * The last day of the same stretch in another month: day 22 of December against
+ * November 22. A shorter month is taken whole (January 30 against February 28).
+ * Every part-month comparison, here and on the Overview, cuts off with this.
+ */
+export const sameStretchEnd = (ym: string, dayOfMonth: number): string =>
+  `${ym}-${pad(Math.min(dayOfMonth, daysInMonth(ym)))}`;
 
 /** Shift a month key by `delta` months. `addMonths('2026-01', -2)` → `'2025-11'`. */
 export const addMonths = (ym: string, delta: number): string => {
@@ -79,6 +91,19 @@ const buildRange = (months: string[]): PeriodRange => ({
   label: rangeLabel(months),
 });
 
+/** The part of `range` that matches the days of a period in progress. */
+const sameStretch = (range: PeriodRange, todayKey: string): PeriodRange => {
+  const end = sameStretchEnd(range.months[range.months.length - 1], Number(todayKey.slice(8, 10)));
+  const from = shortDay(range.start, todayKey);
+  const to = shortDay(end, todayKey);
+  const label = range.start === end
+    ? from
+    : range.months.length === 1
+      ? `${shortDay(range.start, range.start)}–${to.replace(/^\w+ /, '')}`
+      : `${from} – ${to}`;
+  return { ...range, end, label, partial: true };
+};
+
 /**
  * Resolve a period selection into concrete dates plus its comparison range.
  *
@@ -112,12 +137,17 @@ export function resolvePeriod(
   const todayKey = dateKey(today);
 
   // All-time has no meaningful "same length, immediately before" comparison.
-  const previous: PeriodRange | null = id === 'all-time'
+  // A period in progress is compared with the same stretch of the one before:
+  // 22 days of December against 31 of November would read as an improvement
+  // every single month.
+  const running = todayKey >= base.start && todayKey < base.end;
+  const before = id === 'all-time'
     ? null
     : buildRange(monthRange(
       addMonths(months[0], -months.length),
       addMonths(months[0], -1),
     ));
+  const previous: PeriodRange | null = before && running ? sameStretch(before, todayKey) : before;
 
   const daysTotal = daysBetween(base.start, base.end) + 1;
   const isIncomplete = todayKey < base.end;
@@ -137,6 +167,20 @@ export function resolvePeriod(
     previous,
   };
 }
+
+/** What a comparison is against, in the words used beside a figure. */
+export const comparisonLabel = (period: ResolvedPeriod): string | null => {
+  if (!period.previous) return null;
+  if (period.previous.partial) return period.previous.label;
+  return period.previous.months.length === 1 ? 'previous month' : 'previous period';
+};
+
+/** Days into a period before its comparisons say anything. */
+const EARLY_DAYS = 5;
+
+/** The first days of a period: one bill or one paycheck decides every figure. */
+export const isEarly = (period: ResolvedPeriod): boolean =>
+  period.isIncomplete && period.daysElapsed <= EARLY_DAYS;
 
 /** True when `iso` (a `YYYY-MM-DD` date) falls inside the range, inclusive. */
 export const inRange = (iso: string, range: PeriodRange): boolean => {

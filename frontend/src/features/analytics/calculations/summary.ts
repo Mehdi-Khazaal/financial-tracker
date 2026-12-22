@@ -23,6 +23,7 @@ import type {
 import {
   dollars, monthLabel, percent, rateTransition, signedPercent,
 } from '../format';
+import { isEarly } from '../period';
 import { pctChange } from './transactions';
 
 const MATERIAL_DOLLARS = 25;
@@ -50,6 +51,7 @@ const periodName = (period: ResolvedPeriod): string =>
 
 const comparisonName = (period: ResolvedPeriod): string | null => {
   if (!period.previous) return null;
+  if (period.previous.partial) return period.previous.label;
   return period.previous.months.length === 1
     ? monthLabel(period.previous.months[0])
     : period.previous.label;
@@ -72,13 +74,17 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
     };
   }
 
+  const running = period.isIncomplete;
+  // One bill or one paycheck decides the first few days, so they are described
+  // and not judged.
+  const early = isEarly(period);
   const hasComparison = !!previousMetrics && (previousMetrics.income > 0 || previousMetrics.expenses > 0);
   const expenseChange = previousMetrics ? pctChange(metrics.expenses, previousMetrics.expenses) : null;
   const incomeChange = previousMetrics ? pctChange(metrics.income, previousMetrics.income) : null;
 
   // ── Verdict ─────────────────────────────────────────────────────────────────
   let verdict: PeriodSummaryData['verdict'] = null;
-  if (hasComparison && previousMetrics) {
+  if (hasComparison && previousMetrics && !early) {
     const netDelta = metrics.net - previousMetrics.net;
     const scale = Math.max(Math.abs(previousMetrics.net), metrics.income, MATERIAL_DOLLARS * 4);
     if (netDelta > scale * 0.1) verdict = 'stronger';
@@ -89,16 +95,24 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
   // "May – Jul 2026 was a strong month" would be wrong, so the noun follows
   // the shape of the range.
   const unit = period.isSingleMonth ? 'month' : 'period';
-  const headline = verdict === 'stronger'
+  const finished = verdict === 'stronger'
     ? `${name} was a strong ${unit}.`
     : verdict === 'weaker'
       ? `${name} was a tighter ${unit} than usual.`
       : verdict === 'steady'
         ? `${name} tracked close to ${versus}.`
         : `Here is how ${name} looked.`;
+  const inProgress = verdict === 'stronger'
+    ? `${name} is ahead of ${versus} so far.`
+    : verdict === 'weaker'
+      ? `${name} is tighter than ${versus} so far.`
+      : verdict === 'steady'
+        ? `${name} is close to ${versus} so far.`
+        : `Here is how ${name} looks so far.`;
+  const headline = running ? inProgress : finished;
 
   // ── Income and expense movement ─────────────────────────────────────────────
-  if (hasComparison && previousMetrics && versus) {
+  if (hasComparison && previousMetrics && versus && !early) {
     const parts: string[] = [];
     if (expenseChange != null && Math.abs(expenseChange) >= MATERIAL_PCT
       && Math.abs(metrics.expenses - previousMetrics.expenses) >= MATERIAL_DOLLARS) {
@@ -119,12 +133,12 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
     }
   } else {
     sentences.push(
-      `You brought in ${dollars(metrics.income)} and spent ${dollars(metrics.expenses)}.`,
+      `You brought in ${dollars(metrics.income)} and spent ${dollars(metrics.expenses)}${running ? ' so far' : ''}.`,
     );
   }
 
   // ── What moved the most, and why, when a single category explains it ────────
-  const movers = [...categories]
+  const movers = (early ? [] : [...categories])
     .filter(c => Math.abs(c.deltaVsPrevious) >= MATERIAL_DOLLARS)
     .sort((a, b) => Math.abs(b.deltaVsPrevious) - Math.abs(a.deltaVsPrevious));
   const topDrop = movers.filter(c => c.deltaVsPrevious < 0)[0];
@@ -145,19 +159,22 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
   }
 
   // ── Savings ─────────────────────────────────────────────────────────────────
-  if (metrics.savingsRate != null) {
+  const tense = running ? 'is' : 'was';
+  if (early) {
+    // A rate three days in is one paycheck, or none.
+  } else if (metrics.savingsRate != null) {
     const left = `leaving ${dollars(metrics.net)} after expenses`;
     // A rate change is reported in percentage points, never as a percentage of
     // itself — 27.2% to 79.1% is a 51.9-point rise, not a 191% one.
     if (savings.rateDelta != null && savings.previousRate != null && Math.abs(savings.rateDelta) >= 0.03) {
       sentences.push(
         // "up 15.0 pp", not "up +15.0 pp": the word carries the direction.
-        `Your savings rate was ${percent(metrics.savingsRate)}, ${savings.rateDelta > 0 ? 'up' : 'down'} `
+        `Your savings rate ${tense} ${percent(metrics.savingsRate)}, ${savings.rateDelta > 0 ? 'up' : 'down'} `
         + `${(Math.abs(savings.rateDelta) * 100).toFixed(1)} pp compared with ${versus} `
         + `(${rateTransition(savings.previousRate, metrics.savingsRate)}), ${left}.`,
       );
     } else {
-      sentences.push(`Your savings rate was ${percent(metrics.savingsRate)}, ${left}.`);
+      sentences.push(`Your savings rate ${tense} ${percent(metrics.savingsRate)}, ${left}.`);
     }
   } else if (metrics.expenses > 0) {
     sentences.push('No income was recorded in this period, so a savings rate cannot be calculated.');

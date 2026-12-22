@@ -51,6 +51,28 @@ describe('buildPeriodSummary', () => {
     expect(summary.verdict).toBeNull();
   });
 
+  describe('while the month is running', () => {
+    const stretch = { start: '2026-06-01', end: '2026-06-18', months: ['2026-06'], label: 'Jun 1–18', partial: true };
+    const running = (daysElapsed: number) => period({ isIncomplete: true, daysElapsed, elapsed: daysElapsed / 31, previous: stretch });
+
+    it('compares the same days and does not talk as if it were over', () => {
+      const summary = buildPeriodSummary(ctx({
+        period: running(18), previousMetrics: metrics({ net: 200, expenses: 3800 }), savings: savings({ previousSaved: 200, savedDelta: 800 }),
+      }));
+      expect(summary.headline).toBe('July 2026 is ahead of Jun 1–18 so far.');
+      expect(summary.sentences.join(' ')).toContain('Jun 1–18');
+      expect(summary.sentences.join(' ')).toContain('Your savings rate is 25.0%');
+    });
+
+    it('gives no verdict in the first five days', () => {
+      const early = buildPeriodSummary(ctx({ period: running(5), previousMetrics: metrics({ net: 200, expenses: 3800 }) }));
+      expect(early.verdict).toBeNull();
+      expect(early.headline).toBe('Here is how July 2026 looks so far.');
+      expect(early.sentences.join(' ')).not.toMatch(/Jun|savings rate/);
+      expect(buildPeriodSummary(ctx({ period: running(6), previousMetrics: metrics({ net: 200, expenses: 3800 }) })).verdict).toBe('stronger');
+    });
+  });
+
   it('calls a steady month steady and says both held', () => {
     const summary = buildPeriodSummary(ctx());
     expect(summary.verdict).toBe('steady');

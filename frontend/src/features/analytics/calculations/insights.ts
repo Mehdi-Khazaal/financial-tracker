@@ -24,6 +24,7 @@ import type {
   SavingsMetrics,
 } from '../types';
 import { dollars, percent, plural, signedPercent, verbFor } from '../format';
+import { isEarly } from '../period';
 import { merchantDisplayName } from './transactions';
 
 export interface InsightContext {
@@ -123,7 +124,8 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
   }
 
   // ── Savings rate vs the recent norm ─────────────────────────────────────────
-  if (savings.savingsRate != null && savings.averageMonthlySaved != null && savings.averageMonths >= 3) {
+  // Only for a finished period: part of a month against a whole one is not news.
+  if (!period.isIncomplete && savings.savingsRate != null && savings.averageMonthlySaved != null && savings.averageMonths >= 3) {
     const avgRateProxy = savings.averageMonthlySaved;
     if (savings.saved > avgRateProxy * 1.2 && savings.saved - avgRateProxy >= MATERIAL_DOLLARS) {
       candidates.push({
@@ -171,7 +173,8 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
   }
 
   // ── A category that genuinely came down ─────────────────────────────────────
-  const improved = [...trustworthy]
+  // The same goes here: every category is below its monthly average on the 3rd.
+  const improved = (period.isIncomplete ? [] : [...trustworthy])
     .filter(c => c.deltaVsAverage <= -MATERIAL_DOLLARS && (c.pctVsAverage ?? 0) <= -0.25)
     .sort((a, b) => a.deltaVsAverage - b.deltaVsAverage)[0];
   if (improved) {
@@ -243,12 +246,12 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
   }
 
   // ── Income dropped sharply ──────────────────────────────────────────────────
-  if (ctx.previousMetrics && ctx.previousMetrics.income > 0 && metrics.income > 0) {
+  if (ctx.previousMetrics && ctx.previousMetrics.income > 0 && metrics.income > 0 && !isEarly(period)) {
     const drop = (metrics.income - ctx.previousMetrics.income) / ctx.previousMetrics.income;
     if (drop <= -0.25 && ctx.previousMetrics.income - metrics.income >= MATERIAL_DOLLARS * 4) {
       candidates.push({
         id: 'income-drop',
-        title: `Income was ${signedPercent(drop)} versus the previous period`,
+        title: `Income ${period.isIncomplete ? 'is' : 'was'} ${signedPercent(drop)} versus ${period.previous?.partial ? period.previous.label : 'the previous period'}`,
         body: `${dollars(metrics.income)} against ${dollars(ctx.previousMetrics.income)}. If some income is simply yet to land, this will even out.`,
         tone: 'info',
         score: 72,

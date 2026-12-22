@@ -42,11 +42,17 @@ const StatementCard: React.FC<Props> = ({
   const [showAll, setShowAll] = useState(false);
 
   const rows = categories
-    .filter(c => c.current > 0 || c.average > 0)
+    .filter(c => c.current > 0 || c.average > 0 || c.previous > 0)
     .sort((a, b) => b.current - a.current || b.average - a.average);
   const visible = showAll ? rows : rows.slice(0, FIRST_ROWS);
   const soFar = period.isIncomplete ? ' so far' : '';
   const prevLabel = period.previous?.label ?? 'Previous';
+  // While a period runs, a typical one is a whole one, so the difference is
+  // taken against the same stretch of the previous period instead.
+  const running = period.isIncomplete;
+  const wholeUnit = period.isSingleMonth ? 'month' : 'period';
+  const typicalLabel = running ? `Typical full ${wholeUnit}` : 'Typical';
+  const deltaLabel = !running ? 'vs typical' : period.previous ? `vs ${prevLabel}` : 'Change';
 
   // ── Where the income went ───────────────────────────────────────────────────
   const spent = cashFlow.fixed + cashFlow.variable;
@@ -61,6 +67,12 @@ const StatementCard: React.FC<Props> = ({
       { key: 'spent', label: 'Spending', value: spent, color: BILLS },
       { key: 'kept', label: 'Kept', value: Math.max(0, cashFlow.remaining), color: KEPT },
     ];
+
+  const delta = (
+    current: number, against: number | null, polarity: 'up-good' | 'down-good', format: 'dollars' | 'points' = 'dollars',
+  ) => (against != null
+    ? <DeltaBadge value={current - against} format={format} polarity={running ? 'neutral' : polarity} />
+    : <span style={{ color: 'var(--dim)' }}>—</span>);
 
   const line = (
     label: React.ReactNode,
@@ -77,7 +89,7 @@ const StatementCard: React.FC<Props> = ({
       <td className={`${cell} ${options.strong ? 'font-semibold' : ''}`} style={{ color: options.tone ?? 'var(--fg)' }}>{dollars(current)}</td>
       <td className={`${cell} ${PREV}`} style={{ color: 'var(--muted)' }}>{previous != null ? dollars(previous) : '—'}</td>
       <td className={`${cell} ${TYPICAL}`} style={{ color: 'var(--muted)' }}>{usual != null ? dollars(usual) : '—'}</td>
-      <td className={`${cell} pl-3`}>{usual != null ? <DeltaBadge value={current - usual} polarity={polarity} /> : <span style={{ color: 'var(--dim)' }}>—</span>}</td>
+      <td className={`${cell} pl-3`}>{delta(current, running ? previous : usual, polarity)}</td>
     </tr>
   );
 
@@ -91,7 +103,9 @@ const StatementCard: React.FC<Props> = ({
         id="analytics-statement-heading"
         eyebrow="Statement"
         title="Statement"
-        description={typical
+        description={running && period.previous
+          ? `${period.label} so far, against ${prevLabel}, the same stretch of the ${wholeUnit} before.${typical ? ` Typical is a whole ${wholeUnit}.` : ''}`
+          : typical
           ? `${period.label}${soFar}, against ${period.previous ? period.previous.label : 'nothing earlier'} and a typical period of the same length.`
           : `${period.label}${soFar}. A typical period appears once there are three completed months.`}
         hint="Transfers between your own accounts and credit-card payments are left out, so nothing is counted twice. Refunds reduce the category they came from. Typical is the average of your recent completed months, scaled to the length of this period."
@@ -138,8 +152,8 @@ const StatementCard: React.FC<Props> = ({
               <th scope="col" className="pb-2 text-left text-[13px] font-normal" style={{ color: 'var(--muted)' }}><span className="sr-only">Line</span></th>
               <th scope="col" className="pb-2 text-right text-[13px] font-semibold" style={{ color: 'var(--fg)' }}>{period.shortLabel}{soFar}</th>
               <th scope="col" className={`pb-2 text-right text-[13px] font-normal ${PREV}`} style={{ color: 'var(--muted)' }}>{prevLabel}</th>
-              <th scope="col" className={`pb-2 text-right text-[13px] font-normal ${TYPICAL}`} style={{ color: 'var(--muted)' }}>Typical</th>
-              <th scope="col" className="pb-2 pl-3 text-right text-[13px] font-normal" style={{ color: 'var(--muted)' }}>vs typical</th>
+              <th scope="col" className={`pb-2 text-right text-[13px] font-normal ${TYPICAL}`} style={{ color: 'var(--muted)' }}>{typicalLabel}</th>
+              <th scope="col" className="pb-2 pl-3 text-right text-[13px] font-normal" style={{ color: 'var(--muted)' }}>{deltaLabel}</th>
             </tr>
           </thead>
           <tbody>
@@ -180,7 +194,7 @@ const StatementCard: React.FC<Props> = ({
                 <td className={`${cell} ${PREV}`} style={{ color: 'var(--muted)' }}>{period.previous ? dollars(c.previous) : '—'}</td>
                 <td className={`${cell} ${TYPICAL}`} style={{ color: 'var(--muted)' }}>{c.baselineMonths > 0 ? dollars(c.average) : '—'}</td>
                 <td className={`${cell} pl-3`}>
-                  {c.baselineMonths > 0 ? <DeltaBadge value={c.deltaVsAverage} polarity="down-good" /> : <span style={{ color: 'var(--dim)' }}>—</span>}
+                  {delta(c.current, running ? (period.previous ? c.previous : null) : c.baselineMonths > 0 ? c.average : null, 'down-good')}
                 </td>
               </tr>
             ))}
@@ -213,9 +227,7 @@ const StatementCard: React.FC<Props> = ({
               <td className={`${cell} ${PREV}`} style={{ color: 'var(--muted)' }}>{previousRate != null ? percent(previousRate) : '—'}</td>
               <td className={`${cell} ${TYPICAL}`} style={{ color: 'var(--muted)' }}>{typicalRate != null ? percent(typicalRate) : '—'}</td>
               <td className={`${cell} pl-3`}>
-                {currentRate != null && typicalRate != null
-                  ? <DeltaBadge value={currentRate - typicalRate} format="points" polarity="up-good" />
-                  : <span style={{ color: 'var(--dim)' }}>—</span>}
+                {delta(currentRate ?? 0, currentRate == null ? null : running ? previousRate : typicalRate, 'up-good', 'points')}
               </td>
             </tr>
           </tbody>

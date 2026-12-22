@@ -2,6 +2,7 @@ import React from 'react';
 import type { Account, Transaction } from '../../../types';
 import type { CategoryDetail, ClassificationContext, ResolvedPeriod } from '../types';
 import { dayLabel, dollars, percent, plural } from '../format';
+import { comparisonLabel } from '../period';
 import { cleanDescription } from '../../../utils/api';
 import BottomSheet from '../../../components/BottomSheet';
 import Sparkline from '../../../components/Sparkline';
@@ -40,9 +41,10 @@ const CategoryDetailDrawer: React.FC<Props> = ({
   if (!detail) return null;
 
   const accountName = (id: number) => accounts.find(a => a.id === id)?.name ?? 'Unknown account';
-  const comparisonLabel = period.previous
-    ? (period.previous.months.length === 1 ? 'previous month' : 'previous period')
-    : null;
+  const against = comparisonLabel(period);
+  const againstPhrase = against == null
+    ? 'the previous period'
+    : period.previous?.partial ? against : `the ${against}`;
 
   // A trend needs at least two months that actually had spending — otherwise
   // it is a flat line with one spike, which looks broken rather than empty.
@@ -82,10 +84,10 @@ const CategoryDetailDrawer: React.FC<Props> = ({
         {/* ── Comparisons ── */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div className="ledger-cell p-3.5">
-            <p className="label mb-2">Compared with the {comparisonLabel ?? 'previous period'}</p>
-            {comparisonLabel ? (
+            <p className="label mb-2">Compared with {againstPhrase}</p>
+            {against ? (
               <>
-                <DeltaBadge value={detail.deltaVsPrevious} polarity="down-good" size="md" />
+                <DeltaBadge value={detail.deltaVsPrevious} polarity={period.isIncomplete ? 'neutral' : 'down-good'} size="md" />
                 <p className="font-mono tabular-nums text-[11px] mt-2" style={{ color: 'var(--dim)' }}>
                   was {dollars(detail.previous)}
                 </p>
@@ -105,9 +107,14 @@ const CategoryDetailDrawer: React.FC<Props> = ({
             </div>
             {detail.baselineMonths > 0 ? (
               <>
-                <DeltaBadge value={detail.deltaVsAverage} polarity="down-good" size="md" />
+                {period.isIncomplete ? (
+                  // Part of a month against a whole one has no fair difference.
+                  <p className="font-mono tabular-nums text-[13px] font-semibold" style={{ color: 'var(--fg)' }}>{dollars(detail.current)} so far</p>
+                ) : (
+                  <DeltaBadge value={detail.deltaVsAverage} polarity="down-good" size="md" />
+                )}
                 <p className="font-mono tabular-nums text-[11px] mt-2" style={{ color: 'var(--dim)' }}>
-                  usually {dollars(detail.average)}
+                  usually {dollars(detail.average)}{period.isIncomplete ? ` in a full ${period.isSingleMonth ? 'month' : 'period'}` : ''}
                 </p>
               </>
             ) : (

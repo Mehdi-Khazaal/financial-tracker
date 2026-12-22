@@ -3,6 +3,7 @@ import type { NetWorthAnalysis, PeriodMetrics, ResolvedPeriod, SavingsMetrics } 
 import { dollars, percent, rateTransition } from '../format';
 import { SAVINGS_DEFINITION } from '../calculations/savings';
 import { DeltaBadge, InfoHint } from './AnalyticsPrimitives';
+import { comparisonLabel } from '../period';
 import { pctChange } from '../calculations/transactions';
 
 interface Props {
@@ -41,9 +42,10 @@ const AnalyticsMetricGrid: React.FC<Props> = ({
   metrics, previousMetrics, savings, netWorth, currentNetWorth, period,
   investedThisYear, year,
 }) => {
-  const comparisonName = period.previous
-    ? (period.previous.months.length === 1 ? 'previous month' : 'previous period')
-    : null;
+  const comparisonName = comparisonLabel(period);
+  // Neither direction is a verdict while the period is running: a big bill, or
+  // a paycheck, may simply not have landed yet.
+  const verdict = <T,>(polarity: T): T | 'neutral' => (period.isIncomplete ? 'neutral' : polarity);
 
   const incomeChange = previousMetrics ? pctChange(metrics.income, previousMetrics.income) : null;
   const expenseChange = previousMetrics ? pctChange(metrics.expenses, previousMetrics.expenses) : null;
@@ -78,7 +80,7 @@ const AnalyticsMetricGrid: React.FC<Props> = ({
       accent: 'var(--pos)',
       hint: 'Money received from outside your accounts. Transfers between your own accounts and credit-card payments are excluded, since neither is new money.',
       delta: incomeChange != null
-        ? <DeltaBadge value={incomeChange} format="percent" polarity="up-good" />
+        ? <DeltaBadge value={incomeChange} format="percent" polarity={verdict('up-good')} />
         : undefined,
       footnote: comparisonName && incomeChange != null ? `vs ${comparisonName}` : undefined,
     },
@@ -93,7 +95,7 @@ const AnalyticsMetricGrid: React.FC<Props> = ({
         ? `Money spent, with ${dollars(metrics.refunds)} of refunds already subtracted from the categories they came back to.`
         : 'Money spent. Refunds are subtracted from the category they came back to rather than counted as income.',
       delta: expenseChange != null
-        ? <DeltaBadge value={expenseChange} format="percent" polarity="down-good" />
+        ? <DeltaBadge value={expenseChange} format="percent" polarity={verdict('down-good')} />
         : undefined,
       footnote: comparisonName && expenseChange != null ? `vs ${comparisonName}` : undefined,
     },
@@ -111,7 +113,7 @@ const AnalyticsMetricGrid: React.FC<Props> = ({
         ? `${SAVINGS_DEFINITION} Of this, ${dollars(metrics.investments)} went into assets rather than staying as cash.`
         : SAVINGS_DEFINITION,
       delta: savings.savedDelta != null
-        ? <DeltaBadge value={savings.savedDelta} polarity="up-good" />
+        ? <DeltaBadge value={savings.savedDelta} polarity={verdict('up-good')} />
         : undefined,
       footnote: comparisonName && savings.savedDelta != null ? `vs ${comparisonName}` : undefined,
     },
@@ -126,7 +128,7 @@ const AnalyticsMetricGrid: React.FC<Props> = ({
       hint: 'The share of income left after expenses. Changes are shown in percentage points — the gap between two rates — because expressing a rate change as a percentage of itself overstates it. Shown as a dash when no income was recorded, since there is nothing to take a share of.',
       // Percentage points, not percent change. See the hint above.
       delta: savings.rateDelta != null
-        ? <DeltaBadge value={savings.rateDelta} format="points" polarity="up-good" />
+        ? <DeltaBadge value={savings.rateDelta} format="points" polarity={verdict('up-good')} />
         : undefined,
       footnote: metrics.savingsRate == null
         ? 'No income recorded'
@@ -150,7 +152,7 @@ const AnalyticsMetricGrid: React.FC<Props> = ({
         + 'It is counted in neither income nor expenses, because it changed form rather than leaving, so it does not '
         + 'reduce what is left over or your savings rate.',
       delta: investedChange != null && investedChange !== 0
-        ? <DeltaBadge value={investedChange} polarity="up-good" />
+        ? <DeltaBadge value={investedChange} polarity={verdict('up-good')} />
         : undefined,
       footnote: `${dollars(investedThisYear)} in ${year}`,
     });

@@ -404,8 +404,16 @@ describe('StatementCard', () => {
     expect(onOpenCategory).toHaveBeenCalledWith(1);
   });
 
-  it('closes with what was kept and the savings rate, each against typical', () => {
+  it('compares a running month with the same stretch of the one before, not a whole typical one', () => {
     render(statement());
+    expect(screen.getByRole('columnheader', { name: 'Typical full month' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: `vs ${PERIOD.previous!.label}` })).toBeInTheDocument();
+    // $2,800 kept so far against $2,400 by the same day of June.
+    expect(within(screen.getByRole('row', { name: /^Kept/ })).getByText(/\+\$400\.00/)).toBeInTheDocument();
+  });
+
+  it('closes with what was kept and the savings rate, each against typical', () => {
+    render(statement({ period: { ...PERIOD, isIncomplete: false } }));
     const kept = screen.getByRole('row', { name: /^Kept/ });
     expect(within(kept).getByText('$2,800.00')).toBeInTheDocument();
     expect(within(kept).getByText(/\+\$100\.00/)).toBeInTheDocument();
