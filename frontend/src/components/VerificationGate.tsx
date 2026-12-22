@@ -11,9 +11,9 @@ import { VERIFICATION_REQUIRED_EVENT, resendVerification } from '../utils/api';
  * than a plain explanation with the two things that help — resend the mail,
  * or sign out. The gate closes itself once the session says verified.
  */
-const VerificationGate: React.FC = () => {
+const VerificationGate: React.FC<{ defaultOpen?: boolean }> = ({ defaultOpen = false }) => {
   const { user, logout, refresh } = useAuth();
-  const [required, setRequired] = useState(false);
+  const [required, setRequired] = useState(defaultOpen);
   const [sent, setSent] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 

@@ -24,10 +24,12 @@ import ImportReviewCard from './components/ImportReviewCard';
 import AccountsGrid from './components/AccountsGrid';
 import GoalsList from './components/GoalsList';
 import BudgetsCard from './components/BudgetsCard';
-import SetupChecklist from './components/SetupChecklist';
 import CollectionsNowCard from './components/CollectionsNowCard';
 import { dateKey } from '../analytics/period';
 import { linkToBanking } from '../../lib/deepLinks';
+
+// Only a new account sees it, so nobody else downloads it on arrival.
+const SetupChecklist = React.lazy(() => import('./components/SetupChecklist'));
 
 // Only someone with a Roth IRA or other capital account sees this card, so it
 // loads on its own rather than growing the Dashboard's first download.
@@ -123,12 +125,14 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
       {/* ── First run ── */}
       {props.userId != null && props.onManageBudgets && !waiting('budgets') && !failedSources.includes('budgets') && (
         <div className="mb-6">
+          <React.Suspense fallback={null}>
           <SetupChecklist
             userId={props.userId}
             hasAccounts={accounts.length > 0}
             hasBudget={(props.budgets?.budgets.length ?? 0) > 0}
             onSetBudget={props.onManageBudgets}
           />
+          </React.Suspense>
         </div>
       )}
 

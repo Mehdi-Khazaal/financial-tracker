@@ -1,6 +1,5 @@
 import React from 'react';
 import Dashboard from '../pages/Dashboard';
-import Login from '../pages/Login';
 import { useAuth } from '../context/AuthContext';
 import { ConnectionScreen, FullScreenLoader } from '../features/auth/RequireAuth';
 
@@ -9,8 +8,8 @@ import { ConnectionScreen, FullScreenLoader } from '../features/auth/RequireAuth
  *
  * Everything used to arrive in one bundle, so opening the login screen
  * downloaded the assistant, the portfolio and the whole transaction ledger
- * first. Two pages stay eager because they are the places people actually
- * arrive: `/login` and the dashboard at `/`. Signing up happens once. Making the dashboard
+ * first. The dashboard at `/` stays eager because it is where people arrive;
+ * signing in happens once in a long while on a given device. Making the dashboard
  * lazy would put a spinner in front of the most-visited screen in the app to
  * save bytes on a page most sessions load anyway.
  *
@@ -23,6 +22,7 @@ import { ConnectionScreen, FullScreenLoader } from '../features/auth/RequireAuth
 const AccountsPage = React.lazy(() => import('../pages/AccountsPage'));
 const Assistant = React.lazy(() => import('../pages/Assistant'));
 const ForgotPassword = React.lazy(() => import('../pages/ForgotPassword'));
+const Login = React.lazy(() => import('../pages/Login'));
 const OAuthCallback = React.lazy(() => import('../pages/OAuthCallback'));
 const PortfolioPage = React.lazy(() => import('../pages/PortfolioPage'));
 const RecurringPage = React.lazy(() => import('../pages/RecurringPage'));
