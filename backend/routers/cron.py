@@ -3,12 +3,18 @@ import hmac
 from datetime import date, timedelta
 from decimal import Decimal
 from time import monotonic
+from typing import Callable
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import get_db, RecurringTransaction, Account, Category
+from routers import plaid_router
+from routers.plaid_router import attention
+from routers.plaid_router.models import PlaidItem
 from services import alerts as alert_service
-from services import investment_accounts, merchants, recurring_bills, user_preferences
+from services import cron_runs, investment_accounts, merchants, recurring_bills, user_preferences
 from services import weekly_summary as weekly_summary_service
 from services.balance_snapshots import prune_snapshots_older_than, refresh_snapshots_for_user
 from services.ledger import LedgerResourceNotFound, LedgerService
@@ -28,6 +34,29 @@ def _require_cron_secret(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Forbidden")
 
 
+def _run(job: str, db: Session, work: Callable[[], dict]):
+    """Run one job and record it. Every route below goes through here.
+
+    A job handles its users one by one and counts the ones that failed, so the
+    rest still get theirs; any failure then answers 500, which is what makes
+    the scheduler notice. The recorded error is a count or an exception type.
+    """
+    cron_runs.started(db, job)
+    try:
+        result = work()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("cron_job_failed %s", kv(job=job))
+        cron_runs.failed(db, job, type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Job failed")
+    failed = int(result.get("failed") or 0)
+    if failed:
+        cron_runs.failed(db, job, f"{failed} failed")
+        return JSONResponse(status_code=500, content=jsonable_encoder(result))
+    cron_runs.succeeded(db, job)
+    return result
+
+
 # The widest offset any IANA zone is ahead of UTC. Candidate rows are selected
 # with this margin and then filtered against each user's own calendar day, so a
 # user east of UTC is not skipped for a day.
@@ -43,7 +72,7 @@ SNAPSHOT_TIME_BUDGET_SECONDS = float(os.getenv("CRON_TIME_BUDGET_SECONDS", "20")
 def cron_process_recurring(request: Request, db: Session = Depends(get_db)):
     """Process all users' due fixed recurring transactions. Secured by CRON_SECRET.
 
-    Two properties this must hold, both learned the hard way:
+    Properties this must hold, both learned the hard way:
 
     1. **Due-ness is per user.** Whether a bill is due today depends on the
        user's calendar day, not the server's. Rows are over-selected by a day
@@ -60,7 +89,10 @@ def cron_process_recurring(request: Request, db: Session = Depends(get_db)):
        due-soon, missed and price-rise alerts go out once per cycle.
     """
     _require_cron_secret(request)
+    return _run("process-recurring", db, lambda: _process_recurring(db))
 
+
+def _process_recurring(db: Session) -> dict:
     utc_today = date.today()
     candidates = (
         db.query(RecurringTransaction)
@@ -72,17 +104,82 @@ def cron_process_recurring(request: Request, db: Session = Depends(get_db)):
         .all()
     )
 
+    by_user: dict[int, list[RecurringTransaction]] = {}
+    for rec in candidates:
+        by_user.setdefault(rec.user_id, []).append(rec)
+
     users: dict[int, User] = {}
     created = 0
     skipped_unsupported = 0
-    for rec in candidates:
-        owner = users.get(rec.user_id)
-        if owner is None:
-            owner = db.query(User).filter(User.id == rec.user_id).first()
+    failed_users: set[int] = set()
+    for user_id, bills in by_user.items():
+        # One commit per user: a bill that fails takes back its own user's
+        # bills, which the next run posts, and nobody else's.
+        try:
+            owner = db.query(User).filter(User.id == user_id).first()
             if owner is None:
                 continue
-            users[rec.user_id] = owner
-        if rec.next_date > user_today(owner):
+            users[user_id] = owner
+            posted, unsupported = _post_due_bills(db, owner, bills)
+            db.commit()
+        except Exception:
+            db.rollback()
+            failed_users.add(user_id)
+            logger.exception("cron_recurring_post_failed %s", kv(user_id=user_id))
+            continue
+        created += posted
+        skipped_unsupported += unsupported
+
+    # Reconcile and alert every user who tracks a bill.
+    reconciled = 0
+    alerts_sent = 0
+    user_ids = [
+        row[0] for row in db.query(RecurringTransaction.user_id)
+        .filter(RecurringTransaction.is_active == True)  # noqa: E712
+        .distinct()
+        .all()
+    ]
+    for user_id in user_ids:
+        owner = users.get(user_id) or db.query(User).filter(User.id == user_id).first()
+        if owner is None:
+            continue
+        try:
+            today = user_today(owner)
+            reconciled += recurring_bills.reconcile_user(db, owner, today=today)
+            # A user who turned reminders off gets none — and nothing is marked
+            # as sent, so turning them back on resumes from the next cycle.
+            alerts = recurring_bills.collect_alerts(db, owner, today) if user_preferences.alerts_enabled(db, owner.id, "bill") else []
+            db.commit()
+        except Exception:
+            db.rollback()
+            failed_users.add(user_id)
+            logger.exception("cron_recurring_reconcile_failed %s", kv(user_id=user_id))
+            continue
+        for alert in alerts:
+            if send_push_to_user(db, owner.id, alert.title, alert.body, url="/recurring", tag=alert.tag) == 0:
+                # There are devices and none got it: not sent, so try again.
+                alert.unmark()
+                db.commit()
+                continue
+            alerts_sent += 1
+
+    return {
+        "processed": created,
+        "skipped_unsupported_period": skipped_unsupported,
+        "reconciled": reconciled,
+        "alerts": alerts_sent,
+        "failed": len(failed_users),
+        "date": str(utc_today),
+    }
+
+
+def _post_due_bills(db: Session, owner: User, bills: list[RecurringTransaction]) -> tuple[int, int]:
+    """Stage one user's due manual bills. Returns (posted, unschedulable). No commit."""
+    created = 0
+    skipped_unsupported = 0
+    today = user_today(owner)
+    for rec in bills:
+        if rec.next_date > today:
             continue
 
         account = db.query(Account).filter(Account.id == rec.account_id, Account.user_id == rec.user_id).first()
@@ -131,43 +228,63 @@ def cron_process_recurring(request: Request, db: Session = Depends(get_db)):
         advance(rec)
         created += 1
 
-    db.commit()
+    return created, skipped_unsupported
 
-    # Reconcile and alert every user who tracks a bill.
-    reconciled = 0
-    alerts_sent = 0
-    user_ids = [
-        row[0] for row in db.query(RecurringTransaction.user_id)
-        .filter(RecurringTransaction.is_active == True)  # noqa: E712
-        .distinct()
-        .all()
-    ]
-    for user_id in user_ids:
-        owner = users.get(user_id) or db.query(User).filter(User.id == user_id).first()
-        if owner is None:
+
+# A nightly job a little early must not skip a night, hence under 24 hours.
+BANK_SYNC_AFTER = timedelta(hours=20)
+
+
+@router.post("/sync-banks")
+def cron_sync_banks(request: Request, db: Session = Depends(get_db)):
+    """Sync every bank that has not synced for about a day. Nightly.
+
+    The backstop for a webhook that never came. A bank that needs the user to
+    sign in again is not a failure of this job: it is counted apart, and the
+    user has been told once. Any other error counts as failed.
+    """
+    _require_cron_secret(request)
+    return _run("sync-banks", db, lambda: _sync_banks(db))
+
+
+def _sync_banks(db: Session) -> dict:
+    due = attention.due_for_sync(db, BANK_SYNC_AFTER)
+    counts = {"synced": 0, "needs_attention": 0, "failed": 0}
+    deadline = monotonic() + SNAPSHOT_TIME_BUDGET_SECONDS
+    tried = 0
+    for item_id in due:
+        if monotonic() > deadline:
+            break
+        tried += 1
+        item = db.query(PlaidItem).filter(PlaidItem.id == item_id).first()
+        if item is None:
             continue
+        user_id = item.user_id
+        db.commit()  # give the connection back while the bank is asked
+        outcome = plaid_router._do_sync_and_notify(item_id, user_id, plaid_router.SYNC_SOURCE_NIGHTLY)
+        if outcome == "failed":
+            counts["failed"] += 1
+        elif outcome == "attention":
+            counts["needs_attention"] += 1
+        else:
+            counts["synced"] += 1
+
+    # Every bank, not only those tried: a stale one is flagged even when the
+    # time ran out, and an alert no device took is sent again.
+    stale = 0
+    for (item_id,) in db.query(PlaidItem.id).order_by(PlaidItem.id).all():
         try:
-            today = user_today(owner)
-            reconciled += recurring_bills.reconcile_user(db, owner, today=today)
-            # A user who turned reminders off gets none — and nothing is marked
-            # as sent, so turning them back on resumes from the next cycle.
-            alerts = recurring_bills.collect_alerts(db, owner, today) if user_preferences.alerts_enabled(db, owner.id, "bill") else []
-            db.commit()
+            item = db.query(PlaidItem).filter(PlaidItem.id == item_id).populate_existing().first()
+            if item is None:
+                continue
+            attention.flag_if_stale(db, item)
+            stale += attention.stale_days(item) is not None
+            attention.notify(db, item_id)
         except Exception:
             db.rollback()
-            logger.exception("cron_recurring_reconcile_failed %s", kv(user_id=user_id))
-            continue
-        for alert in alerts:
-            send_push_to_user(db, owner.id, alert.title, alert.body, url="/recurring", tag=alert.tag)
-            alerts_sent += 1
-
-    return {
-        "processed": created,
-        "skipped_unsupported_period": skipped_unsupported,
-        "reconciled": reconciled,
-        "alerts": alerts_sent,
-        "date": str(utc_today),
-    }
+            counts["failed"] += 1
+            logger.exception("cron_bank_alert_failed %s", kv(item_id=item_id))
+    return {"due": len(due), **counts, "remaining": len(due) - tried, "stale": stale}
 
 
 @router.post("/refresh-balance-snapshots")
@@ -179,7 +296,10 @@ def cron_refresh_balance_snapshots(request: Request, db: Session = Depends(get_d
     fast even as transaction history grows.
     """
     _require_cron_secret(request)
+    return _run("refresh-balance-snapshots", db, lambda: _refresh_balance_snapshots(db))
 
+
+def _refresh_balance_snapshots(db: Session) -> dict:
     users = db.query(User).order_by(User.id).all()
     total_rows = 0
     refreshed = 0
@@ -223,6 +343,10 @@ def cron_refresh_merchant_categories(request: Request, db: Session = Depends(get
     majority category across all user transactions. Runs nightly.
     """
     _require_cron_secret(request)
+    return _run("refresh-merchant-categories", db, lambda: _refresh_merchant_categories(db))
+
+
+def _refresh_merchant_categories(db: Session) -> dict:
     from services import merchants as _merchants
     updated = _merchants.refresh_canonical_defaults(db)
     return {"canonical_updated": updated}
@@ -238,11 +362,15 @@ def cron_check_budgets(request: Request, db: Session = Depends(get_db)):
     number of times is safe.
     """
     _require_cron_secret(request)
+    return _run("check-budgets", db, lambda: _check_budgets(db))
+
+
+def _check_budgets(db: Session) -> dict:
     from models.database import Budget
     from services import budgets as budget_service
 
     user_ids = [row[0] for row in db.query(Budget.user_id).filter(Budget.is_active.is_(True)).distinct().all()]
-    sent = 0
+    sent = failed = 0
     for user_id in user_ids:
         owner = db.query(User).filter(User.id == user_id).first()
         if owner is None:
@@ -251,8 +379,9 @@ def cron_check_budgets(request: Request, db: Session = Depends(get_db)):
             sent += budget_service.notify_over_budget(db, owner, send_push_to_user)
         except Exception:
             db.rollback()
+            failed += 1
             logger.exception("cron_budget_check_failed %s", kv(user_id=user_id))
-    return {"users": len(user_ids), "alerts": sent}
+    return {"users": len(user_ids), "alerts": sent, "failed": failed}
 
 
 @router.post("/weekly-summary")
@@ -263,7 +392,7 @@ def cron_weekly_summary(request: Request, db: Session = Depends(get_db)):
     run in the same week sends nothing; a quiet week sends nothing either.
     """
     _require_cron_secret(request)
-    return weekly_summary_service.send_weekly_summaries(db, send_push_to_user)
+    return _run("weekly-summary", db, lambda: weekly_summary_service.send_weekly_summaries(db, send_push_to_user))
 
 
 @router.post("/check-balances")
@@ -275,9 +404,13 @@ def cron_check_balances(request: Request, db: Session = Depends(get_db)):
     Also the "cash not invested yet" push for investment accounts (Roth IRA,
     401(k)), which is once per deposit that sits, by the same rule."""
     _require_cron_secret(request)
+    return _run("check-balances", db, lambda: _check_balances(db))
+
+
+def _check_balances(db: Session) -> dict:
     result = alert_service.check_all_low_balances(db, send_push_to_user)
     idle = investment_accounts.check_all_idle_cash(db, send_push_to_user)
-    return {**result, "idle_cash_alerts": idle["alerts"]}
+    return {**result, "idle_cash_alerts": idle["alerts"], "failed": result["failed"] + idle["failed"]}
 
 
 @router.post("/prune-idempotency-keys")
@@ -289,6 +422,10 @@ def cron_prune_idempotency_keys(request: Request, db: Session = Depends(get_db))
     their own, and one scheduled call is easier to keep configured than two.
     """
     _require_cron_secret(request)
+    return _run("prune-idempotency-keys", db, lambda: _prune_idempotency_keys(db))
+
+
+def _prune_idempotency_keys(db: Session) -> dict:
     from models.database import IdempotencyKey, utc_now
     from routers.assistant.pending import prune_expired_pending_actions
     now = utc_now()
@@ -308,4 +445,4 @@ def cron_run_jobs(request: Request, db: Session = Depends(get_db)):
     """
     _require_cron_secret(request)
     from services import jobs as jobs_service
-    return jobs_service.dispatch(db, limit=25)
+    return _run("run-jobs", db, lambda: jobs_service.dispatch(db, limit=25))

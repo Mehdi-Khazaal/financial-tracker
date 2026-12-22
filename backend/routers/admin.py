@@ -45,6 +45,14 @@ def assistant_usage_summary(
     }
 
 
+@router.get("/cron")
+def cron_overview(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """When each scheduled job last ran, and which are late."""
+    from services import cron_runs
+
+    return {"jobs": cron_runs.overview(db)}
+
+
 @router.post("/users/{user_id}/disable-2fa")
 @limiter.limit("3/minute")
 def admin_disable_two_factor(
