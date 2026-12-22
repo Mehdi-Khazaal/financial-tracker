@@ -209,11 +209,21 @@ def set_allocations(
     if reached > previous:
         icon = "🎉" if reached == 100 else "🎯"
         msg = "Goal reached!" if reached == 100 else f"You're {reached}% of the way there!"
-        background.add_task(send_push_to_user, db, current_user.id,
-                            f"{icon} {result.name}",
-                            msg, url="/savings", tag=f"goal-{goal_id}")
+        background.add_task(_announce_milestone, db, current_user.id, goal_id, f"{icon} {result.name}", msg, reached, previous)
 
     return result
+
+
+def _announce_milestone(
+    db: Session, user_id: int, goal_id: int, title: str, body: str, reached: int, previous: int,
+) -> None:
+    if send_push_to_user(db, user_id, title, body, url="/savings", tag=f"goal-{goal_id}") != 0:
+        return
+    # There are devices and none got it: not announced, so the next save may.
+    db.query(SavingsGoal).filter(
+        SavingsGoal.id == goal_id, SavingsGoal.user_id == user_id, SavingsGoal.milestone_notified == reached,
+    ).update({"milestone_notified": previous}, synchronize_session=False)
+    db.commit()
 
 
 @router.post("/{goal_id}/spend", response_model=SavingsGoalResponse)

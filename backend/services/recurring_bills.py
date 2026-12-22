@@ -31,7 +31,7 @@ before it ends. The two parts never overlap — a paid cycle has already moved
 from __future__ import annotations
 
 import calendar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
@@ -259,6 +259,13 @@ class Alert:
     title: str
     body: str
     tag: str
+    # (bill, field, value before) for each "already sent" mark this alert set.
+    marks: list[tuple[RecurringTransaction, str, Optional[date]]] = field(default_factory=list)
+
+    def unmark(self) -> None:
+        """No device got it, so it was not sent. The caller commits."""
+        for bill, name, previous in self.marks:
+            setattr(bill, name, previous)
 
 
 def _money(value) -> str:
@@ -278,6 +285,7 @@ def collect_alerts(db: Session, user: User, today: date) -> list[Alert]:
     alerts: list[Alert] = []
 
     due = []
+    due_marks = []
     for rec in bills:
         if Decimal(str(rec.amount)) >= 0:
             continue
@@ -286,6 +294,7 @@ def collect_alerts(db: Session, user: User, today: date) -> list[Alert]:
 
         if 0 <= days <= REMINDER_DAYS and rec.reminder_sent_for != rec.next_date:
             due.append(rec)
+            due_marks.append((rec, "reminder_sent_for", rec.reminder_sent_for))
             rec.reminder_sent_for = rec.next_date
 
         _, after = MATCH_WINDOW.get(rec.period, (8, 10))
@@ -294,6 +303,7 @@ def collect_alerts(db: Session, user: User, today: date) -> list[Alert]:
                 title=f"No {rec.description or 'bill'} charge yet",
                 body=f"It was due {rec.next_date:%b} {rec.next_date.day} and hasn't shown up from your bank.",
                 tag=f"recurring-missed-{rec.id}",
+                marks=[(rec, "missed_alert_sent_for", rec.missed_alert_sent_for)],
             ))
             rec.missed_alert_sent_for = rec.next_date
 
@@ -308,6 +318,7 @@ def collect_alerts(db: Session, user: User, today: date) -> list[Alert]:
                 title=f"{rec.description or 'A bill'} went up",
                 body=f"Now {_money(rec.amount)}, was {_money(rec.previous_amount)}.",
                 tag=f"recurring-price-{rec.id}",
+                marks=[(rec, "price_alert_sent_on", rec.price_alert_sent_on)],
             ))
             rec.price_alert_sent_on = rec.amount_changed_on
 
@@ -320,6 +331,7 @@ def collect_alerts(db: Session, user: User, today: date) -> list[Alert]:
             title=f"{rec.description or 'A bill'} is due {when}",
             body=f"{prefix}{_money(rec.amount)}{' from ' + accounts[rec.account_id].name if rec.account_id in accounts else ''}.",
             tag="recurring-due",
+            marks=due_marks,
         ))
     elif len(due) > 1:
         total = sum((abs(Decimal(str(r.amount))) for r in due), Decimal("0"))
@@ -327,5 +339,6 @@ def collect_alerts(db: Session, user: User, today: date) -> list[Alert]:
             title=f"{len(due)} bills due in the next {REMINDER_DAYS} days",
             body=f"{_money(total)} in total: " + ", ".join(r.description or "bill" for r in due[:3]) + ("…" if len(due) > 3 else "."),
             tag="recurring-due",
+            marks=due_marks,
         ))
     return alerts

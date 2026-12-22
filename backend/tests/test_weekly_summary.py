@@ -187,7 +187,7 @@ def test_cron_reaches_only_subscribed_users_and_only_their_own_numbers(client, d
     assert client.post("/cron/weekly-summary").status_code == 403
     res = client.post("/cron/weekly-summary", headers={"X-Cron-Secret": "s"})
     assert res.status_code == 200, res.text
-    assert res.json() == {"users": 2, "sent": 2}
+    assert res.json() == {"users": 2, "sent": 2, "failed": 0}
 
     by_user = {item["user_id"]: item["body"] for item in recorder.sent}
     assert "$42.00" in by_user[user.id] and "Travel" not in by_user[user.id]
@@ -205,7 +205,7 @@ def test_one_failing_user_does_not_stop_the_rest(db_session, user, account, monk
     def boom(*_args, **_kwargs):
         raise RuntimeError("push service down")
 
-    assert weekly_summary.send_weekly_summaries(db_session, boom) == {"users": 1, "sent": 0}
+    assert weekly_summary.send_weekly_summaries(db_session, boom) == {"users": 1, "sent": 0, "failed": 1}
 
 
 # ─── The setting ──────────────────────────────────────────────────────────────

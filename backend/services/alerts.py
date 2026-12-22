@@ -42,8 +42,8 @@ def check_low_balances(db: Session, user: User, send) -> int:
     """Send low-balance pushes for this user's accounts. Returns how many.
 
     `send(db, user_id, title, body, url, tag)` is injected so the caller
-    decides delivery. Marks before sending so a delivery failure is not
-    retried every night.
+    decides delivery. Marks before sending so a crash never sends twice, and
+    takes the mark back when no device got it.
     """
     values = user_preferences.stored_values(db, user.id)
     threshold = Decimal(str(values["low_balance_threshold"])).quantize(CENTS)
@@ -74,7 +74,7 @@ def check_low_balances(db: Session, user: User, send) -> int:
             if balance >= 0 else
             f"Overdrawn by {_money(balance)}."
         )
-        send(
+        delivered = send(
             db,
             user.id,
             f"Low balance: {account.name}",
@@ -82,6 +82,11 @@ def check_low_balances(db: Session, user: User, send) -> int:
             url="/accounts",
             tag=f"low-balance-{account.id}",
         )
+        if delivered == 0:
+            # There are devices and none got it: not sent, so try again later.
+            account.low_balance_notified_on = None
+            db.commit()
+            continue
         sent += 1
     db.commit()
     if sent:
@@ -98,7 +103,7 @@ def check_all_low_balances(db: Session, send) -> dict:
         .filter(UserPreferences.low_balance_alerts_enabled.is_(True))
         .all()
     ]
-    sent = 0
+    sent = failed = 0
     for user_id in user_ids:
         owner = db.query(User).filter(User.id == user_id).first()
         if owner is None:
@@ -107,5 +112,6 @@ def check_all_low_balances(db: Session, send) -> dict:
             sent += check_low_balances(db, owner, send)
         except Exception:
             db.rollback()
+            failed += 1
             logger.exception("low_balance_check_failed %s", kv(user_id=user_id))
-    return {"users": len(user_ids), "alerts": sent}
+    return {"users": len(user_ids), "alerts": sent, "failed": failed}

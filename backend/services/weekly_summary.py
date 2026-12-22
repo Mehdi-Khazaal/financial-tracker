@@ -162,8 +162,8 @@ def send_weekly_summary(db: Session, user: User, send) -> bool:
     """Send this user's summary if it is due and has something to say.
 
     `send(db, user_id, title, body, url, tag)` is injected so the caller
-    decides delivery. Marks before sending, so a delivery failure is not
-    retried until next week.
+    decides delivery. Marks before sending, so a crash never sends twice, and
+    takes the mark back when no device got it.
     """
     if not user_preferences.stored_values(db, user.id)["weekly_summary_enabled"]:
         return False
@@ -179,7 +179,11 @@ def send_weekly_summary(db: Session, user: User, send) -> bool:
 
     user_preferences.upsert(db, user.id, {"weekly_summary_sent_on": today})
     db.commit()
-    send(db, user.id, "Your week", summary.body(), url="/?tab=analytics", tag="weekly-summary")
+    if send(db, user.id, "Your week", summary.body(), url="/?tab=analytics", tag="weekly-summary") == 0:
+        # There are devices and none got it: not sent, so a later run may.
+        user_preferences.upsert(db, user.id, {"weekly_summary_sent_on": last})
+        db.commit()
+        return False
     return True
 
 
@@ -188,7 +192,7 @@ def send_weekly_summaries(db: Session, send) -> dict:
     from models.push import PushSubscription
 
     user_ids = [row[0] for row in db.query(PushSubscription.user_id).distinct().all()]
-    sent = 0
+    sent = failed = 0
     for user_id in user_ids:
         owner = db.query(User).filter(User.id == user_id).first()
         if owner is None:
@@ -198,7 +202,8 @@ def send_weekly_summaries(db: Session, send) -> dict:
                 sent += 1
         except Exception:
             db.rollback()
+            failed += 1
             logger.exception("weekly_summary_failed %s", kv(user_id=user_id))
     if sent:
         logger.info("weekly_summaries_sent %s", kv(count=sent))
-    return {"users": len(user_ids), "sent": sent}
+    return {"users": len(user_ids), "sent": sent, "failed": failed}

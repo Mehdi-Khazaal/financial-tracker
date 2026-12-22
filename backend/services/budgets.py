@@ -174,8 +174,8 @@ def notify_over_budget(db: Session, user: User, send) -> int:
 
     `send(db, user_id, title, body, url, tag)` is injected so the caller
     decides delivery (the real push sender in production, a recorder in
-    tests). Marks each budget before sending, so a failed send is not retried
-    every night — the next month gets its own notice.
+    tests). Marks each budget before sending, so a crash part-way never sends
+    twice, and takes the mark back when no device got it.
     """
     from services import user_preferences
 
@@ -186,10 +186,11 @@ def notify_over_budget(db: Session, user: User, send) -> int:
     for item in progress_for_month(db, user, month):
         if not item.over or item.budget.notified_month == item.month:
             continue
+        previous = item.budget.notified_month
         item.budget.notified_month = item.month
         db.commit()
         over_by = (item.spent - item.available).quantize(CENTS)
-        send(
+        delivered = send(
             db,
             user.id,
             f"Over budget: {item.category_name}",
@@ -197,6 +198,11 @@ def notify_over_budget(db: Session, user: User, send) -> int:
             url="/?tab=analytics",
             tag=f"budget-{item.budget.id}-{item.month}",
         )
+        if delivered == 0:
+            # There are devices and none got it: not sent, so try again later.
+            item.budget.notified_month = previous
+            db.commit()
+            continue
         sent += 1
     if sent:
         logger.info("budget_alerts_sent %s", kv(user_id=user.id, count=sent))

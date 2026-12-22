@@ -1,13 +1,16 @@
 import ipaddress
+from typing import Optional
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field, field_validator
 from models.database import get_db
 from models.push import PushSubscription
 from models.auth import User
 from utils.auth import get_current_user
+from utils.limiter import limiter
+from utils.push_sender import send_push_to_user
 
 router = APIRouter(prefix="/push", tags=["push"])
 
@@ -70,6 +73,11 @@ class SubscribeRequest(BaseModel):
         return value
 
 
+class TestPushResponse(BaseModel):
+    # Null when no device is subscribed, or push is not set up on the server.
+    delivered: Optional[int]
+
+
 class UnsubscribeRequest(BaseModel):
     endpoint: str = Field(min_length=1, max_length=MAX_ENDPOINT_LENGTH)
 
@@ -101,3 +109,14 @@ def unsubscribe(body: UnsubscribeRequest, db: Session = Depends(get_db), current
         PushSubscription.user_id == current_user.id,
     ).delete()
     db.commit()
+
+
+@router.post("/test", response_model=TestPushResponse)
+@limiter.limit("5/minute")
+def send_test_push(request: Request, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Send one notification to the caller's own devices, and say how many took it."""
+    del request  # used by the rate limiter
+    return TestPushResponse(delivered=send_push_to_user(
+        db, current_user.id, "Fintrack notifications work", "This is the test you asked for.",
+        url="/settings?tab=preferences", tag="push-test",
+    ))

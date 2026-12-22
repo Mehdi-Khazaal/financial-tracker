@@ -150,7 +150,7 @@ def test_push_goes_only_to_the_addressed_users_devices(db_session, two_tenants, 
     class FakeWebPushException(Exception):
         response = None
 
-    def fake_webpush(subscription_info, data, vapid_private_key, vapid_claims):
+    def fake_webpush(subscription_info, data, vapid_private_key, vapid_claims, timeout, ttl):
         delivered.append(subscription_info["endpoint"])
 
     monkeypatch.setattr(push_sender, "VAPID_PRIVATE_KEY", "test-key")
