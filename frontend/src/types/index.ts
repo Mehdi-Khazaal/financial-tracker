@@ -60,6 +60,10 @@ export interface InvestmentMovement {
 
 export interface InvestmentTrade { id: number; symbol: string; amount: number | string; traded_on: string; }
 
+/** 401(k) money straight from a paycheck (`own`) or the employer's match. */
+export type PayrollKind = 'own' | 'employer';
+export interface PayrollContribution { id: number; date: string; amount: number | string; kind: PayrollKind; }
+
 /** A bank withdrawal that looks like money sent to this account. */
 export interface InvestmentDepositCandidate {
   transaction_id: number;
@@ -87,6 +91,7 @@ export interface InvestmentSummary {
   movements: InvestmentMovement[];
   trades: InvestmentTrade[];
   deposits_to_add: InvestmentDepositCandidate[];
+  payroll?: PayrollContribution[];
 }
 
 export interface Category {
@@ -175,9 +180,12 @@ export interface PaycheckSource {
   name: string;
 }
 
+/** Goes to a goal or into a retirement account, exactly one of the two. */
 export interface PaycheckLine {
   id: number;
-  goal_id: number;
+  goal_id: number | null;
+  investment_account_id?: number | null;
+  /** The goal's name, or the retirement account's. */
   goal_name: string;
   amount: Money;
   account_id: number | null;
@@ -188,11 +196,36 @@ export interface PaycheckSourceSuggestion extends PaycheckSource {
   count: number;
   typical_amount: Money;
   gap_days: number;
+  last_on?: string;
+}
+
+/** One open tax year of a retirement account a line can fund. */
+export interface PlanTargetYear {
+  year: number;
+  limit_estimated: boolean;
+  remaining: Money;
+  over: Money;
+  deadline: string;
+  /** Per payday, to use the room by the deadline. */
+  suggested: Money | null;
+  paydays_left: number | null;
+}
+
+export interface PlanTarget {
+  account_id: number;
+  name: string;
+  kind_label: string;
+  /** Oldest first; two between January 1 and April 15; none without a limit. */
+  years: PlanTargetYear[];
 }
 
 export interface PaydayLine extends PaycheckLine {
   done: boolean;
   set_aside: boolean;
+  /** The payday it was ticked for, which is what undoing it names. */
+  ticked_on?: string | null;
+  /** Retirement lines: recorded into the account since this payday. */
+  deposited?: Money;
 }
 
 export interface Payday {
@@ -218,12 +251,26 @@ export interface PaycheckPlan {
   gap_days: number;
   paydays_per_month: Money;
   latest: Payday | null;
+  /** The payday whose Dashboard card was put away. */
+  dismissed_payday?: string | null;
+  /** Regular deposits the plan has not heard about: perhaps a new job. */
+  new_payers?: PaycheckSourceSuggestion[];
+  /** Paycheck sources that have not paid for about 45 days. */
+  quiet_payers?: (PaycheckSource & { last_on: string | null })[];
+  investment_targets?: PlanTarget[];
 }
+
+export type PayerAnswer = 'paycheck' | 'not_paycheck' | 'retire' | 'keep';
 
 export interface PaycheckPlanInput {
   sources: PaycheckSource[];
-  lines: { goal_id: number; amount: number; account_id: number | null }[];
+  lines: (
+    | { goal_id: number; amount: number; account_id: number | null }
+    | { investment_account_id: number; amount: number }
+  )[];
   notify: boolean;
+  /** Payers just unticked, so they are not asked about again. */
+  not_paychecks?: PaycheckSource[];
 }
 
 /** A row or pair the server thinks is a move between the user's own accounts. */

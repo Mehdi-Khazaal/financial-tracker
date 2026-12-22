@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { Account, InvestmentDepositCandidate, InvestmentMovement, InvestmentSummary } from '../types';
 import {
-  addInvestmentDeposit, addInvestmentTrade, deleteAccount, deleteInvestmentTrade, getInvestmentAccount,
-  removeInvestmentMovement, setContributionYear, cleanDescription,
+  addInvestmentDeposit, addInvestmentTrade, addPayrollContribution, deleteAccount, deleteInvestmentTrade, getInvestmentAccount,
+  removeInvestmentMovement, removePayrollContribution, setContributionYear, cleanDescription,
 } from '../utils/api';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
 import LoadErrorBanner from '../components/LoadErrorBanner';
@@ -12,13 +12,14 @@ import { useToast } from '../context/ToastContext';
 import { linkToInvestmentsTab } from '../lib/deepLinks';
 import { MINUS, dayLabel, dollars, percent } from '../features/analytics/format';
 import {
-  ESTIMATE_NOTE, PUT_IN_NOTE, idleCashLabel, meterAmounts, meterClosed, meterDetail, meterPercent, negativeCashNote, num,
+  ESTIMATE_NOTE, PAYROLL_LABELS, PUT_IN_NOTE, idleCashLabel, meterAmounts, meterClosed, meterDetail, meterPercent, negativeCashNote, num,
   yearChoiceLabel,
 } from '../features/investments/calculations';
 import TradeSheet from '../features/investments/components/TradeSheet';
 
 // Opened by a tap, so it loads on first open.
 const EditAccountModal = React.lazy(() => import('../components/modals/EditAccountModal'));
+const PayrollSheet = React.lazy(() => import('../features/investments/components/PayrollSheet'));
 
 /**
  * One investment account (a Roth IRA, a 401(k)): what was put in, how it is
@@ -85,6 +86,7 @@ const InvestmentPage: React.FC = () => {
   const [notFound, setNotFound] = useState(false);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [addingPayroll, setAddingPayroll] = useState(false);
   const [tradeSide, setTradeSide] = useState<'buy' | 'sell' | null>(null);
 
   const load = useCallback(async () => {
@@ -198,6 +200,7 @@ const InvestmentPage: React.FC = () => {
   const idle = idleCashLabel(summary);
   const negative = negativeCashNote(summary);
   const estimated = summary.limit_years.some(m => m.limit_estimated);
+  const payroll = summary.payroll ?? [];
   const deposits = summary.movements.filter(m => num(m.amount) > 0);
 
   const movementLabel = (m: InvestmentMovement) => {
@@ -362,6 +365,47 @@ const InvestmentPage: React.FC = () => {
             </section>
           )}
 
+          {/* ── 401(k) money that never reaches the bank ── */}
+          {(summary.kind === '401k' || payroll.length > 0) && (
+            <section aria-labelledby="investment-payroll-heading">
+              <div className="flex items-baseline justify-between gap-3 mb-1">
+                <h2 className="section-title" id="investment-payroll-heading">From your paychecks</h2>
+                {summary.kind === '401k' && (
+                  <button type="button" className="section-link min-h-[44px]" onClick={() => setAddingPayroll(true)}>Add a contribution</button>
+                )}
+              </div>
+              {payroll.length === 0 ? (
+                <p className="text-sm py-3" style={{ color: 'var(--muted)' }}>
+                  Money taken from your pay before it lands, and what your employer adds. Your bank never shows it, so add it here.
+                </p>
+              ) : (
+                <ul className="row-list">
+                  {payroll.map(c => (
+                    <li key={c.id} className="flex items-center gap-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm" style={{ color: 'var(--fg)' }}>{PAYROLL_LABELS[c.kind]}</p>
+                        <p className="text-xs" style={{ color: 'var(--dim)' }}>{dayLabel(c.date)}</p>
+                      </div>
+                      <p className="font-mono tabular-nums text-sm shrink-0" style={{ color: 'var(--fg)' }}>+{dollars(num(c.amount))}</p>
+                      <ConfirmButton
+                        label="Undo"
+                        confirmLabel="Remove"
+                        ariaLabel={`Undo ${PAYROLL_LABELS[c.kind].toLowerCase()} of ${dollars(num(c.amount))} on ${dayLabel(c.date)}`}
+                        disabled={busy != null}
+                        onConfirm={() => void write(
+                          `payroll-${c.id}`,
+                          () => removePayrollContribution(accountId, c.id),
+                          'Removed',
+                          'Could not remove this',
+                        )}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           {/* ── Deposits and withdrawals ── */}
           <section aria-labelledby="investment-movements-heading">
             <h2 className="section-title mb-2" id="investment-movements-heading">Deposits and withdrawals</h2>
@@ -497,6 +541,17 @@ const InvestmentPage: React.FC = () => {
             onClose={() => setEditing(false)}
             onSuccess={() => { void load(); }}
             account={asAccount(summary)}
+          />
+        )}
+        {addingPayroll && (
+          <PayrollSheet
+            isOpen
+            onClose={() => setAddingPayroll(false)}
+            onSave={async contribution => {
+              const res = await addPayrollContribution(accountId, contribution);
+              setSummary(res.data);
+              toast.success(`Added ${dollars(contribution.amount)}`);
+            }}
           />
         )}
       </React.Suspense>

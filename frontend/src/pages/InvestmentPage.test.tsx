@@ -5,8 +5,8 @@ import '@testing-library/jest-dom';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import InvestmentPage from './InvestmentPage';
 import {
-  addInvestmentDeposit, addInvestmentTrade, deleteAccount, deleteInvestmentTrade, getInvestmentAccount,
-  removeInvestmentMovement, setContributionYear,
+  addInvestmentDeposit, addInvestmentTrade, addPayrollContribution, deleteAccount, deleteInvestmentTrade, getInvestmentAccount,
+  removeInvestmentMovement, removePayrollContribution, setContributionYear,
 } from '../utils/api';
 import type { InvestmentSummary } from '../types';
 
@@ -18,6 +18,8 @@ vi.mock('../utils/api', () => ({
   deleteInvestmentTrade: vi.fn(),
   removeInvestmentMovement: vi.fn(),
   setContributionYear: vi.fn(),
+  addPayrollContribution: vi.fn(),
+  removePayrollContribution: vi.fn(),
   deleteAccount: vi.fn(),
   cleanDescription: (s: string) => s,
 }));
@@ -204,5 +206,34 @@ describe('InvestmentPage', () => {
     (getInvestmentAccount as Mock).mockRejectedValue(new Error('offline'));
     renderPage();
     expect(await screen.findByText('This investment account could not be loaded.')).toBeInTheDocument();
+  });
+});
+
+describe('401(k) contributions from pay', () => {
+  const work: InvestmentSummary = { ...waiting, name: 'Work 401(k)', kind: '401k', kind_label: '401(k)', limit_years: [], deposits_to_add: [], payroll: [] };
+  const added: InvestmentSummary = { ...work, put_in: '75.00', payroll: [{ id: 3, date: '2026-11-28', amount: '75.00', kind: 'employer' }] };
+
+  it('records an employer match and undoes it', async () => {
+    (getInvestmentAccount as Mock).mockResolvedValue({ data: work });
+    (addPayrollContribution as Mock).mockResolvedValue({ data: added });
+    (removePayrollContribution as Mock).mockResolvedValue({ data: work });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a contribution' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Employer match' }));
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '75' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save contribution' }));
+    await waitFor(() => expect(addPayrollContribution).toHaveBeenCalledWith(60, { amount: 75, date: '2026-11-30', kind: 'employer' }));
+
+    const undo = await screen.findByRole('button', { name: 'Undo employer match of $75.00 on Nov 28' });
+    fireEvent.click(undo);
+    fireEvent.click(undo);
+    await waitFor(() => expect(removePayrollContribution).toHaveBeenCalledWith(60, 3));
+  });
+
+  it('is not offered on a Roth IRA', async () => {
+    renderPage();
+    await screen.findByRole('heading', { name: 'Fidelity Roth IRA' });
+    expect(screen.queryByText('From your paychecks')).not.toBeInTheDocument();
   });
 });

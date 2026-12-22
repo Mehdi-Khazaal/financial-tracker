@@ -7,7 +7,7 @@
  * without pulling the Roth screen into its chunk.
  */
 
-import type { Account, InvestmentKind, InvestmentLimitYear, InvestmentSummary } from '../../types';
+import type { Account, InvestmentKind, InvestmentLimitYear, InvestmentSummary, PayrollKind } from '../../types';
 import { localDateStr } from '../../utils/date';
 import { dayLabel, dollars, fullDayLabel, plural } from '../analytics/format';
 
@@ -21,6 +21,8 @@ export const KIND_LABELS: Record<InvestmentKind, string> = {
 export const KIND_OPTIONS: { value: InvestmentKind; label: string }[] = (
   Object.keys(KIND_LABELS) as InvestmentKind[]
 ).map(value => ({ value, label: KIND_LABELS[value] }));
+
+export const PAYROLL_LABELS: Record<PayrollKind, string> = { own: 'Your contribution', employer: 'Employer match' };
 
 export const isCapital = (account: Pick<Account, 'type'> | null | undefined): boolean =>
   account?.type === 'capital';

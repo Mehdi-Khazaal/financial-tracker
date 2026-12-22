@@ -1,7 +1,7 @@
 import axios from 'axios';
 import type {
   Collection, CollectionAddResult, CollectionDraft, CollectionSuggestion, HoldingsValuation, ImportRequest, MetalPrice, MetalHistoryPoint, RuleDraft, Transaction,
-  TransferSuggestion, PaycheckPlan, PaycheckPlanInput, MissingTransfers, InvestmentSummary,
+  TransferSuggestion, PaycheckPlan, PaycheckPlanInput, PaycheckSource, PayerAnswer, PayrollKind, MissingTransfers, InvestmentSummary,
 } from '../types';
 import { cachedRead, clearReadCache, invalidateReads, patchRead } from './readCache';
 import { eraseDeviceCopy } from './deviceCopy';
@@ -408,6 +408,11 @@ export const setContributionYear = (id: number, transferId: number, year: number
 export const removeInvestmentMovement = (id: number, transferId: number) =>
   api.delete<InvestmentSummary>(`/investments/accounts/${id}/movements/${transferId}`);
 
+export const addPayrollContribution = (id: number, contribution: { amount: number; date: string; kind: PayrollKind }) =>
+  api.post<InvestmentSummary>(`/investments/accounts/${id}/payroll`, contribution);
+export const removePayrollContribution = (id: number, contributionId: number) =>
+  api.delete<InvestmentSummary>(`/investments/accounts/${id}/payroll/${contributionId}`);
+
 // ── Tax folder ───────────────────────────────────────────────────────────────
 export const getTaxFolder = (year: number) => api.get<{ year: number; choices: Record<string, boolean> }>(`/tax-folder/${year}`);
 /** Only the choices named change; null forgets one. */
@@ -422,6 +427,10 @@ export const tickPaycheckLine = (payday: string, lineId: number, setAside: boole
   api.post<PaycheckPlan>('/paycheck-plan/ticks', { payday, line_id: lineId, set_aside: setAside });
 export const untickPaycheckLine = (payday: string, lineId: number) =>
   api.delete<PaycheckPlan>(`/paycheck-plan/lines/${lineId}/ticks/${payday}`);
+/** "Is this a paycheck?" for a new payer; keep or retire a quiet one. */
+export const answerPayer = ({ merchant_key, name }: PaycheckSource, answer: PayerAnswer) =>
+  api.post<PaycheckPlan>('/paycheck-plan/payers', { merchant_key, name, answer });
+export const dismissPayday = (payday: string) => api.post<PaycheckPlan>('/paycheck-plan/dismiss', { payday });
 
 /** Gold and silver per troy ounce, for previewing a piece's value. */
 export const getMetalPrices = () => sharedGet<MetalPrice[]>('metal-prices', '/assets/metal-prices');
