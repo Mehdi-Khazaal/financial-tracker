@@ -5,6 +5,8 @@ type Props = {
   /** formats the in-flight number; defaults to 2-decimal en-US */
   format?: (n: number) => string;
   duration?: number;
+  /** Show the first value at once and only animate later changes. */
+  still?: boolean;
   className?: string;
   style?: React.CSSProperties;
 };
@@ -14,9 +16,9 @@ const defaultFormat = (n: number) =>
 
 /** Animates from the previously shown value to the new one with a strong
     ease-out — first mount runs from 0, updates run from the last value. */
-const CountUp: React.FC<Props> = ({ value, format = defaultFormat, duration = 1000, className, style }) => {
-  const [shown, setShown] = useState(0);
-  const fromRef = useRef(0);
+const CountUp: React.FC<Props> = ({ value, format = defaultFormat, duration = 1000, still = false, className, style }) => {
+  const [shown, setShown] = useState(still ? value : 0);
+  const fromRef = useRef(still ? value : 0);
   const rafRef = useRef(0);
 
   useEffect(() => {

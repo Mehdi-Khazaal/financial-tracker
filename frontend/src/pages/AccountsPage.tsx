@@ -1,13 +1,10 @@
-import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useRouteTab } from '../context/TabContext';
 import { useDeepLinkParams } from '../hooks/useDeepLinkParams';
 import { DEEP_LINK_KEYS, parseIdParam } from '../lib/deepLinks';
-import { Account, Asset, HoldingsValuation, Loan, MonthSnapshot, SavingsGoal, Transaction } from '../types';
+import { Account, Loan } from '../types';
 import {
-  getAccounts, deleteAccount, getAccountHistories,
-  getLoans, updateLoan, deleteLoan,
-  fetchAllTransactions, cleanDescription,
-  getAssets, getHoldingValuations, getSavingsGoals,
+  deleteAccount, updateLoan, deleteLoan, cleanDescription,
 } from '../utils/api';
 import { downloadCSV, printPDF } from '../utils/export';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
@@ -23,19 +20,35 @@ import DepositModal from '../components/modals/DepositModal';
 import AddLoanModal from '../components/modals/AddLoanModal';
 import { ACCOUNT_TYPE_META, AccountTypeIcon } from '../components/dashboard/DashboardPrimitives';
 import { calculateAccountTotals } from '../features/accounts/calculations/totals';
-import { NO_VALUATIONS, indexValuations, type Valuations } from '../features/portfolio/calculations/investments';
+import { indexValuations } from '../features/portfolio/calculations/investments';
 import { calculateNetWorth } from '../features/portfolio/calculations/wealth';
 import { calculateLoanTotals } from '../features/accounts/calculations/loans';
 import AccountCard from '../features/accounts/components/AccountCard';
 import AccountsSummary from '../features/accounts/components/AccountsSummary';
 import LoanCard from '../features/accounts/components/LoanCard';
-import LoadErrorBanner from '../components/LoadErrorBanner';
+import DataStatus, { UpdatedNote } from '../components/DataStatus';
+import { SOURCES } from '../utils/sources';
+import { useSources } from '../hooks/useSources';
 import { AccountsPageSkeleton } from '../components/Skeleton';
 
 // Loaded on request: it asks every bank for its whole history.
 const MissingTransfersSheet = lazy(() => import('../features/accounts/components/MissingTransfersSheet'));
 
 type Tab = 'wallet' | 'cards' | 'loans';
+
+const PAGE = {
+  accounts: SOURCES.accounts,
+  ledger: SOURCES.ledger,
+  loans: SOURCES.loans,
+  histories: SOURCES.accountHistories,
+  // Net worth counts holdings, and goals decide what is available to spend.
+  assets: SOURCES.assets,
+  goals: SOURCES.goals,
+};
+/** Quiet on failure: without prices a holding counts at its recorded value. */
+const PRICES = { valuations: SOURCES.valuations };
+const NONE: never[] = [];
+const NO_HISTORIES: Record<number, never[]> = {};
 
 const fmt = (n: number) => Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -44,14 +57,18 @@ const AccountsPage: React.FC = () => {
   const toast = useToast();
   const [tab, setTab] = useRouteTab('/accounts');
   const [focusAccountId, setFocusAccountId] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const live = useSources(PAGE);
+  const prices = useSources(PRICES);
+  const failedSources = live.missing;
+  const accounts = live.data.accounts ?? NONE;
+  const transactions = live.data.ledger?.transactions ?? NONE;
+  const loans = live.data.loans ?? NONE;
+  const histories = live.data.histories ?? NO_HISTORIES;
+  const assets = live.data.assets ?? NONE;
+  const goals = live.data.goals ?? NONE;
+  const valuations = useMemo(() => indexValuations(prices.data.valuations), [prices.data.valuations]);
 
   // Wallet / Cards state
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [histories, setHistories] = useState<Record<number, MonthSnapshot[]>>({});
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [editAccount, setEditAccount] = useState<Account | null>(null);
   const [showTransfer, setShowTransfer] = useState(false);
@@ -62,74 +79,16 @@ const AccountsPage: React.FC = () => {
   const [showMissing, setShowMissing] = useState(false);
 
   // Loans state
-  const [loans, setLoans] = useState<Loan[]>([]);
   const [showAddLoan, setShowAddLoan] = useState(false);
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [goals, setGoals] = useState<SavingsGoal[]>([]);
-  const [valuations, setValuations] = useState<Valuations>(NO_VALUATIONS);
   const [repayInput, setRepayInput] = useState<Record<number, string>>({});
   const [repaying, setRepaying] = useState<number | null>(null);
   const [showLoanExport, setShowLoanExport] = useState(false);
   const loanExportRef = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async () => {
-    setLoadError(false);
-    setFailedSources([]);
-    try {
-      // Paginated, not the API's default first 500 rows. The Cards tab slices
-      // per-card activity out of this list, so a bare fetch meant a card whose
-      // recent charges fell outside the newest 500 transactions showed nothing
-      // — or worse, an older card's charges — with no indication anything was
-      // missing.
-      // Holdings and their values are loaded quietly: net worth counts them,
-      // and without them it falls back to the accounts alone rather than
-      // raising an error over a figure this page only quotes.
-      getAssets()
-        .then(res => setAssets(Array.isArray(res.data) ? res.data : []))
-        .catch(() => setAssets([]));
-      getHoldingValuations()
-        .then(res => setValuations(indexValuations(res.data as HoldingsValuation)))
-        .catch(() => setValuations(NO_VALUATIONS));
-      // Goals decide what is available to spend: their money is promised.
-      getSavingsGoals()
-        .then(res => setGoals(Array.isArray(res.data) ? res.data : []))
-        .catch(() => setGoals([]));
-      const results = await Promise.allSettled([getAccounts(), fetchAllTransactions(), getLoans(), getAccountHistories(6)]);
-      const labels = ['accounts', 'transactions', 'loans', 'history'];
-      const failed = labels.filter((_, index) => results[index].status === 'rejected');
-      const accountsResult = results[0];
-      if (accountsResult.status === 'fulfilled') {
-        const accs: Account[] = Array.isArray(accountsResult.value.data) ? accountsResult.value.data : [];
-        setAccounts(accs);
-      }
-      const transactionsResult = results[1];
-      if (transactionsResult.status === 'fulfilled') {
-        // `fetchAllTransactions` resolves to a page object, not an Axios
-        // response. This page shows account-scoped views rather than whole-
-        // ledger totals, so the cap is not surfaced here — the Transactions
-        // page is where an incomplete ledger is stated.
-        const rows = transactionsResult.value?.transactions;
-        setTransactions(Array.isArray(rows) ? rows : []);
-      }
-      const loansResult = results[2];
-      if (loansResult.status === 'fulfilled') {
-        setLoans(Array.isArray(loansResult.value.data) ? loansResult.value.data : []);
-      }
-      const historiesResult = results[3];
-      if (historiesResult.status === 'fulfilled') {
-        const data = historiesResult.value.data;
-        setHistories(data && typeof data === 'object' && !Array.isArray(data) ? data : {});
-      }
-      setFailedSources(failed);
-      setLoadError(failed.length > 0);
-    } catch {
-      setFailedSources(['accounts', 'transactions', 'loans', 'history']);
-      setLoadError(true);
-    }
-    finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  // Reads a save has touched come back by themselves; this asks for the rest.
+  const { reload } = live;
+  const { reload: reloadPrices } = prices;
+  const load = useCallback(async () => { await Promise.all([reload(), reloadPrices()]); }, [reload, reloadPrices]);
   const { pulling, refreshing, pullDistance } = usePullToRefresh(load);
 
   // Arriving from an account named elsewhere. Waits for the accounts to load,
@@ -239,7 +198,7 @@ const AccountsPage: React.FC = () => {
     setShowLoanExport(false);
   };
 
-  if (loading) {
+  if (live.pending.includes('accounts')) {
     return (
       <AppShell>
         <PageLayout>
@@ -263,7 +222,10 @@ const AccountsPage: React.FC = () => {
 
           {/* Header */}
           <div className="product-page-header topbar-safe">
-            <h1 className="product-page-title">Accounts</h1>
+            <div>
+              <h1 className="product-page-title">Accounts</h1>
+              <UpdatedNote live={live} />
+            </div>
             <div className="product-header-actions">
               {tab === 'wallet' && (
                 <>
@@ -358,12 +320,17 @@ const AccountsPage: React.FC = () => {
             </div>
           </div>
 
-          {loadError && <LoadErrorBanner message={`Some data could not be refreshed: ${failedSources.join(', ')}. Available tabs are still shown.`} onRetry={() => void load()} />}
+          <DataStatus live={live} />
 
           {/* Wallet tab */}
           {tab === 'wallet' && !failedSources.includes('accounts') && (
             <>
-              <AccountsSummary totals={totals} netWorth={netWorth} />
+              <AccountsSummary
+                totals={totals}
+                netWorth={netWorth}
+                holdings={failedSources.includes('assets') ? 'missing' : live.pending.includes('assets') || prices.pending.length > 0 ? 'pending' : 'ready'}
+                goals={failedSources.includes('savings goals') ? 'missing' : live.pending.includes('savings goals') ? 'pending' : 'ready'}
+              />
 
               {accounts.length === 0 ? (
                 <div className="card py-12 text-center">

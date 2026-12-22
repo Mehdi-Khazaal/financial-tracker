@@ -16,7 +16,8 @@ import type {
 import { useOverviewModel } from './useOverviewModel';
 import type { Valuations } from '../portfolio/calculations/investments';
 import MorningBrief from './components/MorningBrief';
-import OverviewHero from './components/OverviewHero';
+import { Skeleton } from '../../components/Skeleton';
+import OverviewHero, { type FigureState } from './components/OverviewHero';
 import MetricRow from './components/MetricRow';
 import MonthActivityCard from './components/MonthActivityCard';
 import ImportReviewCard from './components/ImportReviewCard';
@@ -63,6 +64,8 @@ export interface OverviewTabProps {
   /** The server's valuation of each holding. */
   valuations?: Valuations;
   failedSources: string[];
+  /** Labels of sources still on their way for the first time. */
+  pendingSources?: string[];
   today: Date;
   budgets?: BudgetProgressSummary | null;
   /** Owner of the per-user setup flags. */
@@ -74,8 +77,24 @@ export interface OverviewTabProps {
   onManageBudgets?: () => void;
 }
 
+const NOTHING_PENDING: string[] = [];
+
+/** `missing` beats `pending`: waiting longer would not complete the figure. */
+const figureState = (failed: string[], pending: string[], needs: string[]): FigureState =>
+  needs.some(n => failed.includes(n)) ? 'missing' : needs.some(n => pending.includes(n)) ? 'pending' : 'ready';
+
+const Block: React.FC<{ rows: number }> = ({ rows }) => (
+  <div className="space-y-3" aria-hidden="true">
+    <Skeleton h={14} w={130} />
+    {Array.from({ length: rows }, (_, i) => <Skeleton key={i} h={13} w={`${90 - i * 12}%`} />)}
+  </div>
+);
+
 const OverviewTab: React.FC<OverviewTabProps> = props => {
   const { accounts, goals, failedSources, today } = props;
+  const pending = props.pendingSources ?? NOTHING_PENDING;
+  const waiting = (...needs: string[]) => needs.some(n => pending.includes(n));
+  const noLedger = failedSources.includes('transactions');
 
   const model = useOverviewModel(
     {
@@ -102,7 +121,7 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
   return (
     <div>
       {/* ── First run ── */}
-      {props.userId != null && props.onManageBudgets && (
+      {props.userId != null && props.onManageBudgets && !waiting('budgets') && !failedSources.includes('budgets') && (
         <div className="mb-6">
           <SetupChecklist
             userId={props.userId}
@@ -120,9 +139,19 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
         parts={model.netWorthParts}
         activity={model.activity}
         comparison={model.comparison}
+        worth={figureState(failedSources, pending, ['accounts', 'assets', 'market prices'])}
+        available={figureState(failedSources, pending, ['accounts', 'savings goals'])}
+        showActivity={!waiting('transactions', 'categories')}
       />
 
-      <MetricRow
+      {waiting('transactions', 'categories', 'savings goals', 'assets', 'market prices', 'recurring', 'recurring overview') ? (
+        <div className="metric-strip grid grid-cols-2 lg:grid-cols-4" aria-hidden="true">
+          {[0, 1, 2, 3].map(i => (
+            <div key={i} className="metric-tile space-y-2"><Skeleton h={11} w="60%" /><Skeleton h={20} w="75%" /></div>
+          ))}
+        </div>
+      ) : <MetricRow
+        missing={failedSources}
         monthName={model.activity.monthName}
         income={model.metrics.income}
         expenses={model.metrics.expenses}
@@ -137,38 +166,40 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
         goalCount={goalsFailed ? 0 : goals.length}
         recurringMonth={model.recurringMonth}
         recurringCount={model.recurringCount}
-      />
+      />}
 
       {/* ── Then what needs you, and the reference lists ── */}
       <div className="grid lg:grid-cols-[3fr_2fr] gap-x-12 gap-y-9 pt-8 items-start">
         <div className="space-y-9 min-w-0">
+          {waiting('transactions', 'categories', 'savings goals', 'recurring', 'recurring overview') ? <Block rows={4} /> : <>
           <MorningBrief
             items={model.brief}
             dateLabel={today.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
           />
-          <ImportReviewCard review={model.review} monthName={model.activity.monthName} />
-          <MonthActivityCard
+          {!noLedger && <ImportReviewCard review={model.review} monthName={model.activity.monthName} />}
+          {!noLedger && <MonthActivityCard
             activity={model.activity}
             nextCharge={model.nextCharge}
             invested={model.metrics.investments}
             showNextCharge={!model.brief.some(item => item.id === 'bill-due')}
-          />
+          />}
+          </>}
           {/* Goals sit in the wide column: a name, an amount and a bar read
               well at width, and the right column ran long while this one
               stopped halfway down the page. */}
-          {!goalsFailed && <GoalsList goals={goals} today={today} />}
+          {!goalsFailed && !waiting('savings goals') && <GoalsList goals={goals} today={today} />}
         </div>
 
         <div className="space-y-9 min-w-0">
           <CollectionsNowCard items={model.collections} todayKey={dateKey(today)} />
-          {props.onManageBudgets && (
+          {props.onManageBudgets && (waiting('budgets') ? <Block rows={2} /> : (
             <BudgetsCard
               summary={props.budgets ?? null}
               today={today}
               onManage={props.onManageBudgets}
               unavailable={failedSources.includes('budgets')}
             />
-          )}
+          ))}
           <section aria-labelledby="overview-accounts-heading">
             <div className="flex items-baseline justify-between mb-2">
               <h2 className="section-title" id="overview-accounts-heading">Accounts</h2>

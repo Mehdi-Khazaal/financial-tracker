@@ -31,6 +31,8 @@ interface Props {
   /** Total set aside against goals. */
   allocatedToGoals: number;
   goalCount: number;
+  /** Labels of sources that could not be loaded: their figures are a dash. */
+  missing?: string[];
   /** This month's recurring bills, from the server. Null hides the tile. */
   recurringMonth?: RecurringMonth | null;
   recurringCount?: number;
@@ -60,8 +62,10 @@ const Tile: React.FC<{
 const MetricRow: React.FC<Props> = ({
   monthName, income, expenses, pace, physicalAssets, investments,
   cardDebt, cardUtilization, hasCards = true, showAssets, allocatedToGoals, goalCount,
-  recurringMonth = null, recurringCount = 0,
+  recurringMonth = null, recurringCount = 0, missing = [],
 }) => {
+  const noLedger = missing.includes('transactions');
+  const noGoals = missing.includes('savings goals');
   const showRecurring = recurringMonth != null && (recurringCount > 0 || recurringMonth.expected > 0);
   const tileCount = 2 + (hasCards ? 1 : 0) + (showAssets ? 1 : 0) + (showRecurring ? 1 : 0);
   // Written out in full so Tailwind finds the class names.
@@ -75,10 +79,10 @@ const MetricRow: React.FC<Props> = ({
       to="/?tab=analytics"
     >
       <p className="metric-value">
-        {dollars(expenses)}
+        {noLedger ? '—' : dollars(expenses)}
       </p>
       <p className="metric-note">
-        {pace
+        {noLedger ? 'Could not be loaded' : pace
           ? `${percent(Math.abs(pace.delta))} ${pace.delta < 0 ? 'below' : 'above'} usual`
           : `+${dollars(income)} in`}
       </p>
@@ -139,10 +143,10 @@ const MetricRow: React.FC<Props> = ({
       to={linkToSavings()}
     >
       <p className="metric-value">
-        {dollars(allocatedToGoals)}
+        {noGoals ? '—' : dollars(allocatedToGoals)}
       </p>
       <p className="metric-note">
-        {goalCount === 0
+        {noGoals ? 'Could not be loaded' : goalCount === 0
           ? 'No goals yet'
           : `across ${goalCount === 1 ? '1 goal' : `${goalCount} goals`}`}
       </p>

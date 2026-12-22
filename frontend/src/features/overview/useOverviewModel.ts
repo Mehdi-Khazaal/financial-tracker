@@ -325,7 +325,7 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       today,
       activity,
       dataIncomplete,
-      unreviewedCount: review.unreviewed,
+      unreviewedCount: review.unfiled,
       accounts,
       primaryGoal: savings.primaryGoal,
       savingsMonths: savings.averageMonths,

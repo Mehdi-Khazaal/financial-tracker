@@ -35,7 +35,14 @@ interface Props {
   totals: AccountTotals;
   /** The one net worth: these accounts plus holdings. */
   netWorth: NetWorthBreakdown;
+  /** Whether what you hold is known; net worth is not without it. */
+  holdings?: FigureState;
+  /** Whether the goals are known; what is available to spend is not without them. */
+  goals?: FigureState;
 }
+
+type FigureState = 'ready' | 'pending' | 'missing';
+const UNKNOWN: Record<Exclude<FigureState, 'ready'>, string> = { pending: '…', missing: '—' };
 
 const Figure: React.FC<{
   label: string;
@@ -56,7 +63,7 @@ const Figure: React.FC<{
   </div>
 );
 
-const AccountsSummary: React.FC<Props> = ({ totals, netWorth }) => {
+const AccountsSummary: React.FC<Props> = ({ totals, netWorth, holdings = 'ready', goals = 'ready' }) => {
   const band = utilizationBand(totals.utilization);
 
   return (
@@ -72,11 +79,12 @@ const AccountsSummary: React.FC<Props> = ({ totals, netWorth }) => {
         </div>
         <p
           className="font-bold value-display"
-          style={{ fontSize: 'clamp(1.9rem, 4vw, 2.6rem)', color: netWorth.total < 0 ? 'var(--neg)' : 'var(--fg)' }}
+          style={{ fontSize: 'clamp(1.9rem, 4vw, 2.6rem)', color: holdings === 'ready' && netWorth.total < 0 ? 'var(--neg)' : 'var(--fg)' }}
         >
-          {netWorth.total < 0 ? '−' : ''}{dollars(Math.abs(netWorth.total))}
+          {holdings === 'ready' ? `${netWorth.total < 0 ? '−' : ''}${dollars(Math.abs(netWorth.total))}` : UNKNOWN[holdings]}
         </p>
-        {netWorth.holdingCount > 0 && (
+        {holdings === 'missing' && <p className="text-xs mt-1" style={{ color: 'var(--muted)' }}>Your holdings could not be loaded.</p>}
+        {holdings === 'ready' && netWorth.holdingCount > 0 && (
           <p className="font-mono tabular-nums text-xs mt-1" style={{ color: 'var(--dim)' }}>
             {netWorth.accounts < 0 ? '−' : ''}{dollars(Math.abs(netWorth.accounts))} in accounts · {dollars(netWorth.holdings)} in holdings
           </p>
@@ -89,9 +97,9 @@ const AccountsSummary: React.FC<Props> = ({ totals, netWorth }) => {
           <Figure
             label="Available to spend"
             hint={DEFINITIONS.availableToSpend}
-            value={dollars(totals.availableToSpend)}
-            color="var(--pos)"
-            note={totals.setAside > 0 ? `${dollars(totals.setAside)} set aside for goals` : 'Checking and cash'}
+            value={goals === 'ready' ? dollars(totals.availableToSpend) : UNKNOWN[goals]}
+            color={goals === 'ready' ? 'var(--pos)' : 'var(--fg)'}
+            note={goals === 'missing' ? 'Your goals could not be loaded' : goals === 'pending' ? 'Checking your goals' : totals.setAside > 0 ? `${dollars(totals.setAside)} set aside for goals` : 'Checking and cash'}
           />
           <Figure
             label="Liquid funds"

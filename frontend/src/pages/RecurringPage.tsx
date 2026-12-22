@@ -1,16 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
 import PullToRefresh from '../components/PullToRefresh';
-import LoadErrorBanner from '../components/LoadErrorBanner';
+import DataStatus, { UpdatedNote } from '../components/DataStatus';
+import { SOURCES } from '../utils/sources';
+import { useSources } from '../hooks/useSources';
 import { Skeleton } from '../components/Skeleton';
 import AddRecurringModal from '../components/modals/AddRecurringModal';
 import { useRouteTab, TabContext } from '../context/TabContext';
 import { useToast } from '../context/ToastContext';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
-import type { RecurringBill, RecurringGroupKey, RecurringOverview, RecurringSuggestion } from '../types';
+import type { RecurringBill, RecurringGroupKey, RecurringSuggestion } from '../types';
 import {
-  confirmRecurringSuggestion, deleteRecurring, dismissRecurringSuggestion, getRecurringOverview,
+  confirmRecurringSuggestion, deleteRecurring, dismissRecurringSuggestion,
   logVariableRecurring, processDueRecurring, updateRecurring,
 } from '../utils/api';
 import RecurringHero from '../features/recurring/components/RecurringHero';
@@ -26,6 +28,8 @@ const TRANSACTION_TABS = [
   { id: 'recurring', label: 'Recurring' },
   { id: 'collections', label: 'Collections' },
 ] as const;
+
+const PAGE = { overview: SOURCES.recurringOverview };
 
 type GroupTarget =
   | { kind: 'bill'; bill: RecurringBill }
@@ -46,9 +50,9 @@ const RecurringPage: React.FC = () => {
   const { setRouteTab } = React.useContext(TabContext);
   const [routeTab, setOwnTab] = useRouteTab('/recurring');
 
-  const [overview, setOverview] = useState<RecurringOverview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const live = useSources(PAGE);
+  const overview = live.data.overview ?? null;
+  const load = live.reload;
   const [busyIdentity, setBusyIdentity] = useState<string | null>(null);
   const [chosenGroups, setChosenGroups] = useState<Record<string, RecurringGroupKey>>({});
   const [groupTarget, setGroupTarget] = useState<GroupTarget | null>(null);
@@ -60,19 +64,6 @@ const RecurringPage: React.FC = () => {
   // The bill list, or the same bills laid out as a cash calendar.
   const [view, setView] = useState<'bills' | 'calendar'>('bills');
 
-  const load = useCallback(async () => {
-    setLoadError(false);
-    try {
-      const res = await getRecurringOverview();
-      setOverview(res.data as RecurringOverview);
-    } catch {
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
   const { pulling, refreshing, pullDistance } = usePullToRefresh(load);
 
   // The phone's context tab bar treats this page as the third Transactions
@@ -209,7 +200,7 @@ const RecurringPage: React.FC = () => {
     </div>
   );
 
-  if (loading) {
+  if (live.pending.length > 0) {
     return (
       <AppShell>
         <PageLayout scrollRegion="contained">
@@ -243,7 +234,8 @@ const RecurringPage: React.FC = () => {
 
         <div className="flex-1 overflow-y-auto mobile-tabs-spacer md:pb-10">
           <div className="page-flat px-4 md:px-5 py-4 md:py-5 space-y-4 md:space-y-5 fade-in">
-            {loadError && <LoadErrorBanner onRetry={() => void load()} />}
+            <DataStatus live={live} />
+            <UpdatedNote live={live} />
 
             {overview && !hasSide && (
               <div className="card py-14 px-6 text-center max-w-2xl mx-auto">

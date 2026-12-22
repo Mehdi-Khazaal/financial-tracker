@@ -1,18 +1,18 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useRouteTab } from '../context/TabContext';
 import { useDeepLinkParams } from '../hooks/useDeepLinkParams';
 import { DEEP_LINK_KEYS, parseIdParam } from '../lib/deepLinks';
-import { Account, Asset, Category, HoldingsValuation, InvestmentSummary, MonthSnapshot, PaycheckPlan, SavingsGoal, Transaction } from '../types';
+import { Asset, SavingsGoal } from '../types';
 import {
-  getAssets, deleteAsset, getAccounts, getSavingsGoals, deleteSavingsGoal,
-  fetchAllTransactions, getCategories, getNetWorthHistory,
-  getHoldingValuations, forgetHoldingValuations, getPaycheckPlan, getInvestmentAccounts,
+  deleteAsset, deleteSavingsGoal, getHoldingValuations, forgetHoldingValuations,
 } from '../utils/api';
 import PaycheckPlanCard from '../features/paycheck/components/PaycheckPlanCard';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
 import PullToRefresh from '../components/PullToRefresh';
 import EmptyState from '../components/EmptyState';
-import LoadErrorBanner from '../components/LoadErrorBanner';
+import DataStatus, { UpdatedNote } from '../components/DataStatus';
+import { SOURCES } from '../utils/sources';
+import { useSources } from '../hooks/useSources';
 import { Skeleton, AccountCardSkeleton } from '../components/Skeleton';
 import { useToast } from '../context/ToastContext';
 import { downloadCSV, printPDF } from '../utils/export';
@@ -33,11 +33,9 @@ import { monthKeyOf, resolvePeriod } from '../features/analytics/period';
 import { useToday } from '../hooks/useToday';
 import {
   CHANGE_SINCE_RECORDED_DEFINITION,
-  NO_VALUATIONS,
   PORTFOLIO_TOTAL_DEFINITION,
   indexValuations,
   valuePortfolio,
-  type Valuations,
 } from '../features/portfolio/calculations/investments';
 import { calculateAccountTotals } from '../features/accounts/calculations/totals';
 import { calculateNetWorth, withCurrentNetWorth } from '../features/portfolio/calculations/wealth';
@@ -47,6 +45,26 @@ import { InfoHint } from '../features/analytics/components/AnalyticsPrimitives';
 import InvestmentCard from '../features/investments/components/InvestmentCard';
 
 type Tab = 'investments' | 'assets' | 'savings';
+
+const PAGE = {
+  assets: SOURCES.assets,
+  accounts: SOURCES.accounts,
+  goals: SOURCES.goals,
+  // Transactions and categories turn a goal from a balance into a pace.
+  ledger: SOURCES.ledger,
+  categories: SOURCES.categories,
+  netWorthHistory: SOURCES.netWorthHistory,
+};
+/**
+ * Quiet on failure. A holding without a price counts at its recorded value,
+ * which the page says per holding; the other two only add a card.
+ */
+const EXTRAS = {
+  valuations: SOURCES.valuations,
+  retirement: SOURCES.investmentAccounts,
+  paycheckPlan: SOURCES.paycheckPlan,
+};
+const NONE: never[] = [];
 
 const fmt = (n: number) => Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -95,16 +113,22 @@ const PortfolioPage: React.FC = () => {
   const toast = useToast();
   const [tab, setTab] = useRouteTab('/portfolio');
   const [focusGoalId, setFocusGoalId] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const live = useSources(PAGE);
+  const extras = useSources(EXTRAS);
+  const failedSources = live.missing;
+  const accounts = live.data.accounts ?? NONE;
+  const goals = live.data.goals ?? NONE;
+  const transactions = live.data.ledger?.transactions ?? NONE;
+  const categories = live.data.categories ?? NONE;
+  const snapshots = live.data.netWorthHistory ?? NONE;
+  const investments = useMemo(() => (live.data.assets ?? NONE).filter(a => a.asset_class === 'investment'), [live.data.assets]);
+  const assets = useMemo(() => (live.data.assets ?? NONE).filter(a => a.asset_class === 'physical'), [live.data.assets]);
+  const retirement = extras.data.retirement ?? NONE;
+  const paycheckPlan = extras.data.paycheckPlan ?? null;
+  const valuations = useMemo(() => indexValuations(extras.data.valuations), [extras.data.valuations]);
+  const pricesAsOf = extras.data.valuations?.as_of ?? null;
 
   // Investments
-  const [investments, setInvestments] = useState<Asset[]>([]);
-  // Roth IRA and other capital accounts, shown above the holdings.
-  const [retirement, setRetirement] = useState<InvestmentSummary[]>([]);
-  const [valuations, setValuations] = useState<Valuations>(NO_VALUATIONS);
-  const [pricesAsOf, setPricesAsOf] = useState<string | null>(null);
   const [fetchingPrices, setFetchingPrices] = useState(false);
   const [invFilter, setInvFilter] = useState('all');
   const [showAddInv, setShowAddInv] = useState(false);
@@ -112,141 +136,38 @@ const PortfolioPage: React.FC = () => {
   const [showInvExport, setShowInvExport] = useState(false);
 
   // Assets
-  const [assets, setAssets] = useState<Asset[]>([]);
   const [showAddAsset, setShowAddAsset] = useState(false);
 
   // Savings
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [goals, setGoals] = useState<SavingsGoal[]>([]);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [snapshots, setSnapshots] = useState<MonthSnapshot[]>([]);
   const [showAddGoal, setShowAddGoal] = useState(false);
   const [editGoal, setEditGoal] = useState<SavingsGoal | null>(null);
   const [editGoalDetails, setEditGoalDetails] = useState<SavingsGoal | null>(null);
-  const [paycheckPlan, setPaycheckPlan] = useState<PaycheckPlan | null>(null);
   const [spendGoal, setSpendGoal] = useState<SavingsGoal | null>(null);
 
-  // Holdings are valued on the server from stored market prices — the same
-  // valuation the Dashboard and Fin read. When the server answers from prices
-  // that are getting old it refreshes them behind the response, so the page
-  // asks once more a few seconds later to pick the new ones up.
-  const loadValuations = useCallback(async (refresh = false) => {
-    if (refresh) setFetchingPrices(true);
-    try {
-      const res = await getHoldingValuations(refresh);
-      const data = res.data as HoldingsValuation;
-      setValuations(indexValuations(data));
-      setPricesAsOf(data.as_of ?? null);
-      if (!refresh && data.refreshing) {
-        window.setTimeout(() => {
-          forgetHoldingValuations();
-          getHoldingValuations()
-            .then(next => {
-              setValuations(indexValuations(next.data as HoldingsValuation));
-              setPricesAsOf((next.data as HoldingsValuation).as_of ?? null);
-            })
-            .catch(() => { /* keep the values already shown */ });
-        }, 4000);
-      }
-    } catch {
-      // Without a valuation every holding counts at its recorded value, which
-      // the page already says per holding.
-      setValuations(NO_VALUATIONS);
-    } finally {
-      if (refresh) setFetchingPrices(false);
-    }
-  }, []);
+  // Reads a save has touched come back by themselves; this asks for the rest.
+  const { reload } = live;
+  const { reload: reloadExtras } = extras;
+  const load = useCallback(async () => { await Promise.all([reload(), reloadExtras()]); }, [reload, reloadExtras]);
+  const { pulling, refreshing, pullDistance } = usePullToRefresh(load);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
-    setFailedSources([]);
-    try {
-      // Transactions and categories feed `calculateSavingsMetrics`, which is
-      // what turns a goal from a balance into a pace. Fetched in the same
-      // parallel batch, and a failure only costs the projection — every other
-      // figure on the page still renders.
-      const results = await Promise.allSettled([
-        getAssets({ asset_class: 'investment' }),
-        getAssets({ asset_class: 'physical' }),
-        getAccounts(),
-        getSavingsGoals(),
-        fetchAllTransactions(),
-        getCategories(),
-        getNetWorthHistory(24),
-      ]);
-      const labels = ['investments', 'assets', 'accounts', 'savings goals', 'transactions', 'categories', 'net worth history'];
-      const failed = labels.filter((_, index) => results[index].status === 'rejected');
-      const investmentsResult = results[0];
-      if (investmentsResult.status === 'fulfilled') {
-        const invs: Asset[] = Array.isArray(investmentsResult.value.data) ? investmentsResult.value.data : [];
-        setInvestments(invs);
-      }
-      const assetsResult = results[1];
-      if (assetsResult.status === 'fulfilled') {
-        setAssets(Array.isArray(assetsResult.value.data) ? assetsResult.value.data : []);
-      }
-      const accountsResult = results[2];
-      if (accountsResult.status === 'fulfilled') {
-        const rows: Account[] = Array.isArray(accountsResult.value.data) ? accountsResult.value.data : [];
-        setAccounts(rows);
-        // Asked for only when there is one. Quiet on failure: the holdings
-        // below do not depend on it, and net worth already counts it.
-        if (rows.some(a => a.type === 'capital')) {
-          getInvestmentAccounts()
-            .then(res => setRetirement(Array.isArray(res.data) ? res.data : []))
-            .catch(() => setRetirement([]));
-        } else {
-          setRetirement([]);
-        }
-      }
-      const goalsResult = results[3];
-      if (goalsResult.status === 'fulfilled') {
-        setGoals(Array.isArray(goalsResult.value.data) ? goalsResult.value.data : []);
-      }
-      const transactionsResult = results[4];
-      if (transactionsResult.status === 'fulfilled') {
-        // `fetchAllTransactions` resolves to a page object, not an Axios
-        // response. This page shows account-scoped views rather than whole-
-        // ledger totals, so the cap is not surfaced here — the Transactions
-        // page is where an incomplete ledger is stated.
-        const rows = transactionsResult.value?.transactions;
-        setTransactions(Array.isArray(rows) ? rows : []);
-      }
-      const categoriesResult = results[5];
-      if (categoriesResult.status === 'fulfilled') {
-        setCategories(Array.isArray(categoriesResult.value.data) ? categoriesResult.value.data : []);
-      }
-      const snapshotsResult = results[6];
-      if (snapshotsResult.status === 'fulfilled') {
-        setSnapshots(Array.isArray(snapshotsResult.value.data) ? snapshotsResult.value.data : []);
-      }
-      setFailedSources(failed);
-      setLoadError(failed.length > 0);
-    } catch {
-      setFailedSources(['investments', 'assets', 'accounts', 'savings goals']);
-      setLoadError(true);
-    }
-    finally { setLoading(false); }
-  }, []);
+  // Holdings are valued on the server from stored market prices, the same
+  // valuation the Dashboard and Fin read. When it answers from prices that are
+  // getting old it refreshes them behind the response, so the page asks once
+  // more a few seconds later to pick the new ones up.
+  const askedAgain = useRef(false);
+  const serverIsRefreshing = extras.data.valuations?.refreshing ?? false;
+  useEffect(() => {
+    if (!serverIsRefreshing || askedAgain.current) return undefined;
+    const timer = window.setTimeout(() => { askedAgain.current = true; forgetHoldingValuations(); }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [serverIsRefreshing]);
 
-  useEffect(() => { void loadValuations(); }, [loadValuations]);
-
-  // The paycheck plan is extra: without it the Savings tab still works, so a
-  // failure leaves the card out rather than raising the page's error banner.
-  const loadPaycheckPlan = useCallback(async () => {
-    try {
-      const res = await getPaycheckPlan();
-      setPaycheckPlan(res.data);
-    } catch {
-      setPaycheckPlan(null);
-    }
-  }, []);
-  useEffect(() => { void loadPaycheckPlan(); }, [loadPaycheckPlan]);
-
-  useEffect(() => { load(); }, [load]);
-  const { pulling, refreshing, pullDistance } = usePullToRefresh(async () => { await Promise.all([load(), loadValuations(), loadPaycheckPlan()]); });
+  const refreshPrices = async () => {
+    setFetchingPrices(true);
+    // A failure keeps the prices already on screen; they carry their time.
+    try { await getHoldingValuations(true); } catch { toast.error('Could not get new prices'); }
+    finally { setFetchingPrices(false); }
+  };
 
   // Arriving from a goal named on Overview. Waits for the goals to load so the
   // element being scrolled to actually exists.
@@ -420,7 +341,9 @@ const PortfolioPage: React.FC = () => {
     setShowInvExport(false);
   };
 
-  if (loading) {
+  const waiting = (...labels: string[]) => labels.some(l => live.pending.includes(l) || extras.pending.includes(l));
+
+  if (waiting('assets', 'accounts', 'market prices')) {
     return (
       <AppShell>
         <PageLayout>
@@ -460,7 +383,10 @@ const PortfolioPage: React.FC = () => {
 
           {/* Header */}
           <div className="product-page-header topbar-safe">
-            <h1 className="product-page-title">Portfolio</h1>
+            <div>
+              <h1 className="product-page-title">Portfolio</h1>
+              <UpdatedNote live={live} />
+            </div>
             <div className="product-header-actions">
               {tab === 'investments' && (
                 <>
@@ -527,20 +453,19 @@ const PortfolioPage: React.FC = () => {
             </div>
           </div>
 
-          {loadError && <LoadErrorBanner message={`Some data could not be refreshed: ${failedSources.join(', ')}. Available tabs are still shown.`} onRetry={() => void load()} />}
+          <DataStatus live={live} />
 
           {/* Portfolio's overview sits above the tabs: the question the whole
               page answers is how wealth is changing, and that is not specific
               to investments, assets or goals. */}
-          {failedSources.includes('net worth history') ? (
+          {waiting('net worth history') ? <Skeleton h={220} rounded="rounded-xl" className="w-full" /> : failedSources.some(f => f === 'net worth history' || f === 'accounts' || f === 'assets') ? (
             <section
               className="hero-card rounded-xl p-5 md:p-6"
               style={{ backgroundColor: 'var(--elev-1)', border: '1px solid var(--line)' }}
             >
               <p className="label mb-1">Net worth over time</p>
               <p className="text-sm" style={{ color: 'var(--muted)' }}>
-                The net-worth history could not be loaded, so the trend is unavailable. Everything
-                below is unaffected.
+                Some of what net worth is made of could not be loaded, so the trend is not shown.
               </p>
             </section>
           ) : (
@@ -548,7 +473,7 @@ const PortfolioPage: React.FC = () => {
           )}
 
           {/* Investments tab */}
-          {tab === 'investments' && !failedSources.includes('investments') && (
+          {tab === 'investments' && !failedSources.includes('assets') && (
             <>
               {/* Retirement accounts first: everything invested in one tab. */}
               <InvestmentCard accounts={retirement} layout="band" />
@@ -581,7 +506,7 @@ const PortfolioPage: React.FC = () => {
                       Live prices...
                     </span>
                   ) : (
-                    <button onClick={() => { void loadValuations(true); }}
+                    <button onClick={() => { void refreshPrices(); }}
                       className="text-xs mt-1 transition-colors"
                       style={{ color: 'var(--dim)' }}
                       onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent)')}
@@ -833,7 +758,10 @@ const PortfolioPage: React.FC = () => {
           )}
 
           {/* Savings tab */}
-          {tab === 'savings' && !failedSources.some(source => source === 'accounts' || source === 'savings goals') && (
+          {tab === 'savings' && waiting('savings goals', 'transactions', 'categories', 'paycheck plan') && (
+            <Skeleton h={260} rounded="rounded-xl" className="w-full" />
+          )}
+          {tab === 'savings' && !waiting('savings goals', 'transactions', 'categories', 'paycheck plan') && !failedSources.some(source => source === 'accounts' || source === 'savings goals') && (
             <>
               {/* Progress, not balance. "How much money do I have" is the
                   Dashboard's question; this one is "am I getting there". */}
@@ -882,7 +810,7 @@ const PortfolioPage: React.FC = () => {
                 goals={goals}
                 accounts={accounts}
                 today={savingsToday}
-                onPlanChange={setPaycheckPlan}
+                onPlanChange={next => extras.update('paycheckPlan', () => next)}
                 onGoalsChanged={() => void load()}
               />
 
@@ -891,7 +819,7 @@ const PortfolioPage: React.FC = () => {
                   plan={goalPlan}
                   oneOffs={usual.oneOffs}
                   oneOffMonthly={usual.oneOffMonthly}
-                  onReordered={setGoals}
+                  onReordered={next => live.update('goals', () => next)}
                 />
               )}
 
@@ -995,7 +923,6 @@ const PortfolioPage: React.FC = () => {
           // A holding changed, so its valuation must be asked for again.
           forgetHoldingValuations();
           load();
-          void loadValuations();
         }}
         mode="investment"
         asset={editAsset?.asset_class === 'investment' ? editAsset : null}
@@ -1006,7 +933,6 @@ const PortfolioPage: React.FC = () => {
         onSuccess={() => {
           forgetHoldingValuations();
           load();
-          void loadValuations();
         }}
         mode="physical"
         asset={editAsset?.asset_class === 'physical' ? editAsset : null}

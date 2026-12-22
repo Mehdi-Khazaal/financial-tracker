@@ -1,24 +1,20 @@
 /**
- * Imported-transaction review progress.
+ * How many transactions still need a category.
  *
- * Scoped to the current month on purpose: the Review tab on Transactions works
- * a month at a time, so quoting an all-time figure here would send the user to
- * a screen showing a different number. Anything still unfiled from earlier
- * months is reported separately rather than folded in silently.
+ * `unfiled` is the headline: the Review tab opens on every unfiled transaction
+ * whatever its month, so the count here and the queue there are the same rows.
+ * The split by month only explains the number.
  */
 
 import type { Transaction } from '../../../types';
 
 export interface ImportReview {
+  /** Every transaction without a category: the Review queue's length. */
+  unfiled: number;
   /** Transactions dated in the current month. */
   total: number;
-  /** Of those, how many carry a category. */
-  reviewed: number;
   /** Of those, how many do not. */
   unreviewed: number;
-  /** 0–100. A month with no transactions is complete, not 0%. */
-  rate: number;
-  isComplete: boolean;
   /** Uncategorized transactions dated before the current month. */
   olderUnreviewed: number;
 }
@@ -28,12 +24,14 @@ export function buildImportReview(
   month: string,
 ): ImportReview {
   let total = 0;
+  let unfiled = 0;
   let unreviewed = 0;
   let olderUnreviewed = 0;
 
   transactions.forEach(t => {
     const isCurrentMonth = t.transaction_date.slice(0, 7) === month;
     const filed = t.category_id != null;
+    if (!filed) unfiled += 1;
     if (isCurrentMonth) {
       total += 1;
       if (!filed) unreviewed += 1;
@@ -42,15 +40,5 @@ export function buildImportReview(
     }
   });
 
-  const reviewed = total - unreviewed;
-
-  return {
-    total,
-    reviewed,
-    unreviewed,
-    // Nothing to review is a finished state, not an empty progress bar.
-    rate: total === 0 ? 100 : Math.round((reviewed / total) * 100),
-    isComplete: unreviewed === 0,
-    olderUnreviewed,
-  };
+  return { unfiled, total, unreviewed, olderUnreviewed };
 }

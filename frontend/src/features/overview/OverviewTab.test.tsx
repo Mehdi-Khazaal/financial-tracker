@@ -167,14 +167,14 @@ describe('OverviewTab — imported transaction review', () => {
     expect(screen.queryByText(/Savings 0%/i)).not.toBeInTheDocument();
   });
 
-  it('only claims this month when older months still need a category', () => {
+  it('counts older months too, because the queue it opens does', () => {
     renderTab({
       transactions: [tx('2026-08-01', -20), tx('2026-07-10', -5, { category_id: null })],
     });
 
     expect(screen.queryByText('All transactions categorized')).not.toBeInTheDocument();
-    expect(screen.getByText('August is fully categorized')).toBeInTheDocument();
-    expect(screen.getByText(/1 transaction from earlier months still needs a category/)).toBeInTheDocument();
+    expect(screen.getByText('1 transaction needs a category')).toBeInTheDocument();
+    expect(screen.getByText('1 from earlier months')).toBeInTheDocument();
   });
 
   it('keeps a route into the review even when nothing is outstanding', () => {
@@ -186,13 +186,37 @@ describe('OverviewTab — imported transaction review', () => {
 
   it('expands with a clear action when imports are unresolved', () => {
     renderTab({
-      transactions: [tx('2026-08-01', -20, { category_id: null }), tx('2026-08-02', -30)],
+      transactions: [tx('2026-08-01', -20, { category_id: null }), tx('2026-07-02', -30, { category_id: null })],
     });
 
-    expect(screen.getByText('1 transaction needs a category')).toBeInTheDocument();
-    expect(
-      screen.getByLabelText(/Review uncategorized transactions\. 1 of 2 transactions in August need a category\./),
-    ).toBeInTheDocument();
+    const card = screen.getByText('2 transactions need a category').closest('a');
+    expect(card).toHaveAttribute('href', '/transactions?tab=transactions');
+    expect(card).toHaveTextContent('1 in August · 1 from earlier months');
+  });
+});
+
+describe('OverviewTab — figures that are not known yet', () => {
+  it('shows a dash for available to spend when the goals did not load, and still shows net worth', () => {
+    renderTab({ transactions: [tx('2026-08-01', -20)], failedSources: ['savings goals'] });
+
+    expect(screen.getByText('Available to spend could not be worked out')).toBeInTheDocument();
+    expect(screen.queryByText('$4,200.00', { selector: 'p.text-base' })).not.toBeInTheDocument();
+    expect(document.querySelector('.value-display')).toHaveTextContent('$3,986.63');
+  });
+
+  it('shows a dash for net worth when holdings did not load', () => {
+    renderTab({ transactions: [tx('2026-08-01', -20)], failedSources: ['assets'] });
+
+    expect(screen.getByText('Net worth could not be worked out')).toBeInTheDocument();
+  });
+
+  it('shows net worth while the transactions are still on their way', () => {
+    render(<TabProvider><OverviewTab {...baseProps} pendingSources={['transactions']} /></TabProvider>);
+
+    expect(document.querySelector('.value-display')).toHaveTextContent('$3,986.63');
+    // Nothing below may talk about the month before its transactions are here.
+    expect(screen.queryByText(/No transactions yet|No posted activity/)).not.toBeInTheDocument();
+    expect(screen.queryByText('August spending')).not.toBeInTheDocument();
   });
 });
 

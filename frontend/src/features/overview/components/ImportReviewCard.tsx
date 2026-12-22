@@ -4,6 +4,15 @@ import { plural, verbFor } from '../../analytics/format';
 import type { ImportReview } from '../calculations/review';
 import { linkToReview } from '../../../lib/deepLinks';
 
+/** "3 in August · 4 from earlier months". Empty when one part says it all. */
+function breakdown(review: ImportReview, monthName: string): string {
+  const parts = [
+    review.unreviewed > 0 ? `${review.unreviewed} in ${monthName}` : null,
+    review.olderUnreviewed > 0 ? `${review.olderUnreviewed} from earlier months` : null,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
 /**
  * Compact when there is nothing to do, expanded when there is.
  *
@@ -22,7 +31,7 @@ interface Props {
 }
 
 const ImportReviewCard: React.FC<Props> = ({ review, monthName }) => {
-  if (review.isComplete) {
+  if (review.unfiled === 0) {
     return (
       <section className="py-3" aria-labelledby="overview-review-heading" style={{ borderTop: '1px solid var(--line)', borderBottom: '1px solid var(--line)' }}>
         <div className="flex items-center gap-3">
@@ -34,19 +43,9 @@ const ImportReviewCard: React.FC<Props> = ({ review, monthName }) => {
             <path d="M6.5 10.5l2.5 2.5 4.5-5M10 17.5a7.5 7.5 0 110-15 7.5 7.5 0 010 15z" />
           </svg>
           <div className="min-w-0 flex-1">
-            {/* "All categorized" would be false while older months still
-                have gaps, so the title only claims this month then. */}
             <p className="text-sm font-semibold" id="overview-review-heading" style={{ color: 'var(--fg)' }}>
-              {review.total === 0
-                ? review.olderUnreviewed > 0 ? `Nothing new in ${monthName}` : 'Nothing to review yet'
-                : review.olderUnreviewed > 0 ? `${monthName} is fully categorized` : 'All transactions categorized'}
+              {review.total === 0 ? 'Nothing to review' : 'All transactions categorized'}
             </p>
-            {review.olderUnreviewed > 0 && (
-              <p className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
-                {plural(review.olderUnreviewed, 'transaction')} from earlier months
-                {' '}still {verbFor(review.olderUnreviewed, 'need')} a category.
-              </p>
-            )}
           </div>
           <Link
             to={linkToReview()}
@@ -65,24 +64,17 @@ const ImportReviewCard: React.FC<Props> = ({ review, monthName }) => {
       to={linkToReview()}
       className="row-link block py-4"
       style={{ borderTop: '1px solid var(--line)', borderBottom: '1px solid var(--line)' }}
-      aria-label={`Review uncategorized transactions. ${review.unreviewed} of ${review.total} transactions in ${monthName} need a category.`}
     >
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[13px] mb-0.5" style={{ color: 'var(--muted)' }}>Transaction review</p>
-          <p className="text-sm font-semibold truncate" style={{ color: 'var(--fg)' }}>
-            {plural(review.unreviewed, 'transaction')} {verbFor(review.unreviewed, 'need')} a category
+          <p className="text-sm font-semibold" style={{ color: 'var(--fg)' }}>
+            {plural(review.unfiled, 'transaction')} {verbFor(review.unfiled, 'need')} a category
           </p>
+          <p className="text-xs mt-1" style={{ color: 'var(--muted)' }}>{breakdown(review, monthName)}</p>
         </div>
-        <span className="font-mono text-sm font-semibold shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true">
-          {review.rate}%
-        </span>
+        <span className="section-link shrink-0" aria-hidden="true">Review →</span>
       </div>
-      <div className="review-meter mt-3" aria-hidden="true"><span style={{ width: `${review.rate}%` }} /></div>
-      <p className="text-xs mt-2" style={{ color: 'var(--muted)' }}>
-        {review.rate}% of {monthName}&rsquo;s {plural(review.total, 'transaction')} reviewed
-        {review.olderUnreviewed > 0 && ` · ${review.olderUnreviewed} older still unfiled`}
-      </p>
     </Link>
   );
 };

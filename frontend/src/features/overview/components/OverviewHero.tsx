@@ -27,9 +27,19 @@ export const NET_WORTH_DEFINITION =
 export const AVAILABLE_DEFINITION =
   'Money in checking and cash accounts that is not set aside for a goal, so you can spend it without breaking a promise to one. Savings balances, investments and credit are excluded.';
 
+export type FigureState = 'ready' | 'pending' | 'missing';
+
 interface Props {
   netWorth: NetWorthTrend;
   availableToSpend: number;
+  /**
+   * What each figure still waits for. `pending`: on its way. `missing`: it
+   * could not be loaded, so the figure is a dash rather than a wrong number.
+   */
+  worth?: FigureState;
+  available?: FigureState;
+  /** False until the transactions the lower lines are about have arrived. */
+  showActivity?: boolean;
   /** The parts of net worth, or null when it is all ordinary accounts. */
   parts: NetWorthParts | null;
   activity: MonthActivity;
@@ -42,8 +52,16 @@ const toneColor: Record<SpendingComparison['tone'], string> = {
   neutral: 'var(--muted)',
 };
 
+/** Stands where a figure will be, or says that it is not known. */
+const Waiting: React.FC<{ state: FigureState; what: string }> = ({ state, what }) => (
+  <>
+    <span aria-hidden="true">{state === 'missing' ? '—' : <span className="skeleton rounded-md inline-block align-middle" style={{ width: '4.5em', height: '0.8em' }} />}</span>
+    <span className="sr-only">{what} {state === 'missing' ? 'could not be worked out' : 'is loading'}</span>
+  </>
+);
+
 const OverviewHero: React.FC<Props> = ({
-  netWorth, availableToSpend, parts, activity, comparison,
+  netWorth, availableToSpend, parts, activity, comparison, worth = 'ready', available = 'ready', showActivity = true,
 }) => {
   const sparkValues = netWorth.points.map(p => p.value);
 
@@ -68,11 +86,13 @@ const OverviewHero: React.FC<Props> = ({
           </div>
 
           <p className="value-display" style={{ fontSize: 'clamp(2.5rem, 5vw, 3.5rem)', letterSpacing: '-0.025em' }}>
-            $<CountUp value={netWorth.current} duration={900} />
+            {worth === 'ready'
+              ? <>$<CountUp value={netWorth.current} duration={900} still /></>
+              : <Waiting state={worth} what="Net worth" />}
           </p>
 
           {/* Timeframe, dollar change and percentage change — all three named. */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-3 text-sm" style={{ color: 'var(--muted)' }}>
+          {worth === 'ready' && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-3 text-sm" style={{ color: 'var(--muted)' }}>
             <span>{netWorth.timeframeLabel}</span>
             {netWorth.hasTrend && netWorth.change !== 0 && (
               <>
@@ -93,11 +113,11 @@ const OverviewHero: React.FC<Props> = ({
                 A trend appears once there are two months of history.
               </span>
             )}
-          </div>
+          </div>}
 
           {/* What the number is made of. Suppressed when nothing is held,
               because then it is all accounts. */}
-          {parts != null && (
+          {worth === 'ready' && parts != null && (
             <p className="font-mono tabular-nums text-xs mt-1" style={{ color: 'var(--dim)' }}>
               {[
                 `${signedDollars(parts.accounts)} in accounts`,
@@ -108,7 +128,7 @@ const OverviewHero: React.FC<Props> = ({
           )}
         </div>
 
-        {sparkValues.length > 1 && (
+        {worth === 'ready' && sparkValues.length > 1 && (
           <figure className="blurrable m-0 w-full sm:w-[340px]" style={{ height: 72 }} role="img" aria-label={chartSummary}>
             <Sparkline data={sparkValues} height={72} color="var(--accent)" />
           </figure>
@@ -122,11 +142,11 @@ const OverviewHero: React.FC<Props> = ({
             <InfoHint label="What available to spend means" text={AVAILABLE_DEFINITION} />
           </div>
           <p className="font-mono tabular-nums text-base font-semibold" style={{ color: 'var(--fg)' }}>
-            {dollars(availableToSpend)}
+            {available === 'ready' ? dollars(availableToSpend) : <Waiting state={available} what="Available to spend" />}
           </p>
         </div>
 
-        {comparison.kind !== 'none' && (
+        {showActivity && comparison.kind !== 'none' && (
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 mb-1">
               <p className="text-[13px]" style={{ color: 'var(--muted)' }}>{comparison.label}</p>
@@ -142,7 +162,7 @@ const OverviewHero: React.FC<Props> = ({
       </div>
 
       {/* Why the numbers above look the way they do. Only when they need saying. */}
-      {activity.headline && (
+      {showActivity && activity.headline && (
         <div className="mt-5 flex flex-wrap items-baseline gap-x-2 gap-y-1" role="status">
           <p className="text-sm font-medium" style={{ color: 'var(--fg)' }}>{activity.headline}</p>
           {activity.detail && (

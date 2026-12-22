@@ -279,38 +279,22 @@ describe('buildSpendingComparison', () => {
 // ── Import review ─────────────────────────────────────────────────────────────
 
 describe('buildImportReview', () => {
-  it('reports a complete month as complete, not as 0%', () => {
-    const review = buildImportReview([], '2026-08');
-
-    expect(review.isComplete).toBe(true);
-    expect(review.rate).toBe(100);
-    expect(review.total).toBe(0);
+  it('has nothing to report without transactions', () => {
+    expect(buildImportReview([], '2026-08')).toEqual({ unfiled: 0, total: 0, unreviewed: 0, olderUnreviewed: 0 });
   });
 
-  it('counts only the current month, matching the Review tab', () => {
+  it('counts every unfiled transaction, whatever its month, as the Review queue does', () => {
     const review = buildImportReview(
       [
         tx('2026-08-01', -10, { category_id: 10 }),
         tx('2026-08-02', -10),
         tx('2026-07-02', -10),
+        tx('2026-09-01', -10),
       ],
       '2026-08',
     );
 
-    expect(review.total).toBe(2);
-    expect(review.unreviewed).toBe(1);
-    expect(review.rate).toBe(50);
-    expect(review.isComplete).toBe(false);
-  });
-
-  it('reports unfiled transactions from earlier months separately', () => {
-    const review = buildImportReview(
-      [tx('2026-08-01', -10, { category_id: 10 }), tx('2026-06-02', -10)],
-      '2026-08',
-    );
-
-    expect(review.isComplete).toBe(true);
-    expect(review.olderUnreviewed).toBe(1);
+    expect(review).toEqual({ unfiled: 3, total: 2, unreviewed: 1, olderUnreviewed: 1 });
   });
 });
 

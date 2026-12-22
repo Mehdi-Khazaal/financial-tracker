@@ -1,19 +1,16 @@
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouteTab } from '../context/TabContext';
-import { Account, Transaction, SavingsGoal, Category, MonthSnapshot, Asset, RecurringTransaction, RecurringOverview, BudgetProgressSummary, Collection, HoldingsValuation, InvestmentSummary } from '../types';
-import {
-  fetchAllTransactions, getAccounts, getSavingsGoals, getCategories,
-  getNetWorthHistory, getAssets, getRecurring, getRecurringOverview,
-  getBudgetProgress, getCollections, getHoldingValuations, getInvestmentAccounts,
-} from '../utils/api';
-import { NO_VALUATIONS, indexValuations, type Valuations } from '../features/portfolio/calculations/investments';
+import { SOURCES } from '../utils/sources';
+import { useQueuedMutations } from '../hooks/useQueuedMutations';
+import { useSources } from '../hooks/useSources';
+import DataStatus, { UpdatedNote } from '../components/DataStatus';
+import { indexValuations } from '../features/portfolio/calculations/investments';
 import { useAuth } from '../context/AuthContext';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
 import PullToRefresh from '../components/PullToRefresh';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
-import { DashboardSkeleton } from '../components/dashboard/DashboardPrimitives';
+import { HeroCardSkeleton } from '../components/Skeleton';
 import { consumeQuickAction } from '../context/UIContext';
-import LoadErrorBanner from '../components/LoadErrorBanner';
 import AnalyticsSkeleton from '../features/analytics/components/AnalyticsSkeleton';
 import OverviewTab from '../features/overview/OverviewTab';
 import { useToday } from '../features/overview/useOverviewModel';
@@ -30,29 +27,38 @@ const AnalyticsTab = React.lazy(() => import('../features/analytics/AnalyticsTab
 const AddTransactionModal = React.lazy(() => import('../components/modals/AddTransactionModal'));
 const TransferModal = React.lazy(() => import('../components/modals/TransferModal'));
 const ConnectionStrip = React.lazy(() => import('../features/overview/components/ConnectionStrip'));
+const QueuedEntries = React.lazy(() => import('../features/transactions/components/QueuedEntries'));
 const BudgetsSheet = React.lazy(() => import('../components/modals/BudgetsSheet'));
 
 type Tab = 'overview' | 'analytics';
 
+/** What Overview and Analytics are made of. A failure here is said on the page. */
+const PAGE = {
+  accounts: SOURCES.accounts,
+  ledger: SOURCES.ledger,
+  goals: SOURCES.goals,
+  categories: SOURCES.categories,
+  netWorthHistory: SOURCES.netWorthHistory,
+  assets: SOURCES.assets,
+  recurring: SOURCES.recurring,
+  recurringOverview: SOURCES.recurringOverview,
+  budgets: SOURCES.budgets,
+};
+/**
+ * Failures here stay quiet. Without prices every holding counts at its
+ * recorded value, which is still true; the others only add a card.
+ */
+const EXTRAS = {
+  valuations: SOURCES.valuations,
+  collections: SOURCES.collections,
+  investmentAccounts: SOURCES.investmentAccounts,
+};
+const NONE: never[] = [];
+
 const Dashboard: React.FC = () => {
   const { user } = useAuth();
-  const [accounts, setAccounts]               = useState<Account[]>([]);
-  const [transactions, setTransactions]       = useState<Transaction[]>([]);
-  const [savingsGoals, setSavingsGoals]       = useState<SavingsGoal[]>([]);
-  const [categories, setCategories]           = useState<Category[]>([]);
-  const [netWorthSnapshots, setNetWorthSnapshots] = useState<MonthSnapshot[]>([]);
-  const [assetsList, setAssetsList]           = useState<Asset[]>([]);
-  const [valuations, setValuations]           = useState<Valuations>(NO_VALUATIONS);
-  const [recurring, setRecurring]             = useState<RecurringTransaction[]>([]);
-  const [recurringOverview, setRecurringOverview] = useState<RecurringOverview | null>(null);
-  const [budgets, setBudgets]                 = useState<BudgetProgressSummary | null>(null);
-  const [collections, setCollections]         = useState<Collection[]>([]);
-  const [investments, setInvestments]         = useState<InvestmentSummary[]>([]);
   const [showBudgets, setShowBudgets]         = useState(false);
   const budgetsOpened = useOpenedOnce(showBudgets);
-  const [loading, setLoading]                 = useState(true);
-  const [loadError, setLoadError]             = useState(false);
-  const [failedSources, setFailedSources]     = useState<string[]>([]);
   const [tab, setTab]                         = useRouteTab('/');
   const [showTx, setShowTx]                   = useState(false);
   const txOpened = useOpenedOnce(showTx);
@@ -71,102 +77,27 @@ const Dashboard: React.FC = () => {
     setInitialCategoryId(parseIdParam(params.get(DEEP_LINK_KEYS.category)));
   });
 
-  const SOURCES = ['accounts', 'transactions', 'savings goals', 'categories', 'net worth history', 'assets', 'recurring', 'recurring overview', 'budgets'];
+  const queued = useQueuedMutations('transaction.create');
+  const live = useSources(PAGE);
+  const extras = useSources(EXTRAS);
+  const accounts = live.data.accounts ?? NONE;
+  const transactions = live.data.ledger?.transactions ?? NONE;
+  const savingsGoals = live.data.goals ?? NONE;
+  const categories = live.data.categories ?? NONE;
+  const netWorthSnapshots = live.data.netWorthHistory ?? NONE;
+  const assetsList = live.data.assets ?? NONE;
+  const recurring = live.data.recurring ?? NONE;
+  const recurringOverview = live.data.recurringOverview ?? null;
+  const budgets = live.data.budgets ?? null;
+  const collections = extras.data.collections ?? NONE;
+  const investments = extras.data.investmentAccounts ?? NONE;
+  const valuations = useMemo(() => indexValuations(extras.data.valuations), [extras.data.valuations]);
+  const failedSources = live.missing;
+  const pendingSources = useMemo(() => [...live.pending, ...extras.pending], [live.pending, extras.pending]);
 
-  const loadAll = async () => {
-    setLoadError(false);
-    setFailedSources([]);
-    try {
-      // Analytics averages transactions over up to twelve months, so the full
-      // history is paged in rather than the API's default first 500 rows.
-      // 24 months of net-worth snapshots feeds the chart's range selector.
-      const [results, valuationResult] = await Promise.all([
-        Promise.allSettled([
-          getAccounts(), fetchAllTransactions(), getSavingsGoals(), getCategories(),
-          getNetWorthHistory(24), getAssets(), getRecurring(), getRecurringOverview(), getBudgetProgress(),
-        ]),
-        // Holding values. A failure here is not a banner: every holding then
-        // counts at its recorded value, which is still a true statement.
-        getHoldingValuations().then(
-          res => indexValuations(res.data as HoldingsValuation),
-          () => NO_VALUATIONS,
-        ),
-      ]);
-      setValuations(valuationResult);
-      const failed = SOURCES.filter((_, index) => results[index].status === 'rejected');
-      const apply = <T,>(index: number, setter: React.Dispatch<React.SetStateAction<T[]>>) => {
-        const result = results[index];
-        if (result.status !== 'fulfilled') return;
-        // Three shapes reach this helper: `fetchAllTransactions` resolves to
-        // a page object with a `transactions` array, the others to an Axios
-        // response with `data`, and a bare array is still accepted. Getting
-        // this wrong fails quietly — an unrecognised shape lands as `[]`,
-        // which renders as "no data" rather than as an error.
-        const value = result.value as
-          { data?: unknown; transactions?: unknown } | unknown[];
-        const payload = Array.isArray(value)
-          ? value
-          : Array.isArray(value?.transactions)
-            ? value.transactions
-            : value?.data;
-        setter(Array.isArray(payload) ? payload as T[] : []);
-      };
-      apply<Account>(0, setAccounts);
-      apply<Transaction>(1, setTransactions);
-      apply<SavingsGoal>(2, setSavingsGoals);
-      apply<Category>(3, setCategories);
-      apply<MonthSnapshot>(4, setNetWorthSnapshots);
-      apply<Asset>(5, setAssetsList);
-      apply<RecurringTransaction>(6, setRecurring);
-      const overviewResult = results[7];
-      setRecurringOverview(overviewResult.status === 'fulfilled'
-        ? (overviewResult.value as { data: RecurringOverview }).data
-        : null);
-      const budgetsResult = results[8];
-      setBudgets(budgetsResult.status === 'fulfilled'
-        ? (budgetsResult.value as { data: BudgetProgressSummary }).data
-        : null);
-      setFailedSources(failed);
-      setLoadError(failed.length > 0);
-      // Collections only add a card and brief lines when there are some, so a
-      // failure here stays quiet rather than raising the page's error banner.
-      getCollections()
-        .then(res => setCollections(Array.isArray(res.data) ? res.data : []))
-        .catch(() => setCollections([]));
-      // The Roth IRA card, asked for only when there is an investment account.
-      // Quiet on failure for the same reason: net worth already counts it.
-      const accountsResult = results[0];
-      const accountRows = accountsResult.status === 'fulfilled'
-        ? (accountsResult.value as { data?: unknown }).data
-        : null;
-      if (Array.isArray(accountRows) && accountRows.some((a: Account) => a.type === 'capital')) {
-        getInvestmentAccounts()
-          .then(res => setInvestments(Array.isArray(res.data) ? res.data : []))
-          .catch(() => setInvestments([]));
-      } else {
-        setInvestments([]);
-      }
-    } catch {
-      setFailedSources(SOURCES);
-      setLoadError(true);
-    }
-    finally { setLoading(false); }
-  };
-
-  // Budgets change on their own sheet; refreshing only their progress keeps
-  // the rest of the page still while the sheet stays open.
-  const refreshBudgets = async () => {
-    try {
-      const res = await getBudgetProgress();
-      setBudgets(res.data as BudgetProgressSummary);
-    } catch {
-      /* The sheet already showed the error; the card keeps its last figures. */
-    }
-  };
+  const loadAll = async () => { await Promise.all([live.reload(), extras.reload()]); };
 
   const { pulling, refreshing, pullDistance } = usePullToRefresh(loadAll);
-
-  useEffect(() => { loadAll(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Quick actions requested from the command palette (⌘K). The Transfer modal
   // has no button on this page any more — Fintrack imports activity rather than
@@ -189,25 +120,10 @@ const Dashboard: React.FC = () => {
   const hour = today.getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
-  // Overview leans on accounts and transactions for every number it prints.
-  // Without them there is nothing honest to render, so the banner stands alone.
-  const overviewUnavailable = failedSources.includes('accounts') || failedSources.includes('transactions');
-
-  if (loading) {
-    return (
-      <AppShell>
-        <PageLayout>
-          {tab === 'analytics'
-            ? (
-              <div className="max-w-7xl mx-auto px-4 md:px-8 pt-6 md:pt-8">
-                <AnalyticsSkeleton />
-              </div>
-            )
-            : <DashboardSkeleton />}
-        </PageLayout>
-      </AppShell>
-    );
-  }
+  // Every figure on Overview starts from the accounts. Without them there is
+  // nothing honest to render, so the banner stands alone.
+  const accountsMissing = failedSources.includes('accounts');
+  const accountsPending = live.pending.includes('accounts');
 
   return (
     <AppShell>
@@ -222,6 +138,7 @@ const Dashboard: React.FC = () => {
               <p className="text-[13px] mt-0.5" style={{ color: 'var(--muted)' }}>
                 {greeting}, {user?.username} · {monthLabel}
               </p>
+              <UpdatedNote live={live} />
             </div>
           </div>
 
@@ -256,15 +173,13 @@ const Dashboard: React.FC = () => {
 
           <Suspense fallback={null}><ConnectionStrip /></Suspense>
 
-          {loadError && (
-            <LoadErrorBanner
-              message={`Some data could not be refreshed: ${failedSources.join(', ')}. Available sections are still shown.`}
-              onRetry={() => void loadAll()}
-            />
-          )}
+          <DataStatus live={live} />
+
+          {queued.length > 0 && <Suspense fallback={null}><QueuedEntries /></Suspense>}
 
           {/* ══════════════════ OVERVIEW ══════════════════ */}
-          {tab === 'overview' && !overviewUnavailable && (
+          {tab === 'overview' && accountsPending && <HeroCardSkeleton />}
+          {tab === 'overview' && !accountsPending && !accountsMissing && (
             <OverviewTab
               accounts={accounts}
               transactions={transactions}
@@ -276,6 +191,7 @@ const Dashboard: React.FC = () => {
               assets={assetsList}
               valuations={valuations}
               failedSources={failedSources}
+              pendingSources={pendingSources}
               today={today}
               budgets={budgets}
               userId={user?.id ?? 0}
@@ -290,7 +206,8 @@ const Dashboard: React.FC = () => {
               bar must stay put while the chunk arrives. Falling back to the
               router's boundary would blank the whole dashboard and leave the
               user unable to switch back. */}
-          {tab === 'analytics' && (
+          {tab === 'analytics' && pendingSources.length > 0 && <AnalyticsSkeleton />}
+          {tab === 'analytics' && pendingSources.length === 0 && (
             <React.Suspense
               fallback={(
                 <div role="status" aria-live="polite" className="py-16 text-center">
@@ -335,7 +252,7 @@ const Dashboard: React.FC = () => {
           <BudgetsSheet
             isOpen={showBudgets}
             onClose={() => setShowBudgets(false)}
-            onChanged={() => { void refreshBudgets(); }}
+            onChanged={() => { /* The save made the budgets dirty; they reload by themselves. */ }}
             categories={categories}
             progress={budgets}
           />
