@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Collection } from '../../../types';
 import { getCollections } from '../../../utils/api';
-import { localDateStr } from '../../../utils/date';
+import { useTodayKey } from '../../../hooks/useToday';
 import { linkToCollection } from '../../../lib/deepLinks';
 import LoadErrorBanner from '../../../components/LoadErrorBanner';
 import { groupCollections } from '../calculations/collections';
@@ -29,7 +29,7 @@ const CollectionsView: React.FC<Props> = ({ openNew = false, onOpenNewHandled })
   const [failed, setFailed] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
-  const todayKey = localDateStr();
+  const todayKey = useTodayKey();
 
   const load = useCallback(async () => {
     setFailed(false);

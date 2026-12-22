@@ -8,7 +8,7 @@
  * expenses, refunds or card payments for itself.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type {
   Account,
   Asset,
@@ -32,6 +32,7 @@ import { calculateCategoryComparisons } from '../analytics/calculations/categori
 import { calculateForecast } from '../analytics/calculations/forecast';
 import { calculateSavingsMetrics } from '../analytics/calculations/savings';
 import { addMonths, baselineMonths, dateKey, monthKeyOf, resolvePeriod } from '../analytics/period';
+import { compactMonthLabel } from '../analytics/format';
 import type { MonthActivity, SpendingComparison } from './types';
 import { buildMonthActivity } from './calculations/activity';
 import { buildSpendingComparison } from './calculations/comparison';
@@ -154,11 +155,8 @@ export interface OverviewModel {
 
 const EMPTY_COLLECTIONS: Collection[] = [];
 
-/** Stable "now" for a mounted page, so memos don't invalidate every render. */
-export function useToday(): Date {
-  const [today] = useState(() => new Date());
-  return today;
-}
+// The Dashboard page imports it from here.
+export { useToday } from '../../hooks/useToday';
 
 const monthLabelOf = (month: string): string => {
   const [y, m] = month.split('-').map(Number);
@@ -214,8 +212,7 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       .slice(-12)
       .map(snap => ({
         month: snap.month,
-        label: new Date(`${snap.month}-01T00:00:00`)
-          .toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
+        label: compactMonthLabel(snap.month),
         value: Number(snap.net_worth ?? snap.accounts ?? snap.balance ?? 0),
       }));
 

@@ -30,6 +30,7 @@ import { calculateSavingsMetrics } from '../features/analytics/calculations/savi
 import { usualMonth } from '../features/analytics/calculations/oneOffs';
 import { buildClassificationContext } from '../features/analytics/calculations/transactions';
 import { monthKeyOf, resolvePeriod } from '../features/analytics/period';
+import { useToday } from '../hooks/useToday';
 import {
   CHANGE_SINCE_RECORDED_DEFINITION,
   NO_VALUATIONS,
@@ -327,7 +328,7 @@ const PortfolioPage: React.FC = () => {
 
   // Pace comes from the shared savings metrics — the same average the Analytics
   // savings card and the Morning Brief quote. Nothing here recomputes it.
-  const savingsToday = useMemo(() => new Date(), []);
+  const savingsToday = useToday();
   const savings = useMemo(() => {
     const ctx = buildClassificationContext(accounts, categories);
     const months = Array.from(new Set(transactions.map(t => t.transaction_date.slice(0, 7)))).sort();

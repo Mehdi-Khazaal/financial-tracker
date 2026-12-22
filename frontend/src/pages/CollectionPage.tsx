@@ -4,6 +4,7 @@ import type { Account, Category, Collection, Transaction } from '../types';
 import {
   cleanDescription, getAccounts, getCategories, getCollection, getCollectionTransactions,
 } from '../utils/api';
+import { useToday } from '../hooks/useToday';
 import { localDateStr } from '../utils/date';
 import { downloadCSV, printPDF } from '../utils/export';
 import { linkToCollectTransactions, linkToCollections } from '../lib/deepLinks';
@@ -53,7 +54,8 @@ const CollectionPage: React.FC = () => {
   const [editTx, setEditTx] = useState<Transaction | null>(null);
   const [showExport, setShowExport] = useState(false);
   const exportRef = useRef<HTMLDivElement>(null);
-  const todayKey = localDateStr();
+  const today = useToday();
+  const todayKey = localDateStr(today);
 
   const load = useCallback(async () => {
     if (!Number.isInteger(collectionId) || collectionId <= 0) {
@@ -103,7 +105,7 @@ const CollectionPage: React.FC = () => {
   const slices = useMemo(() => categoryBreakdown(transactions, categories, ctx), [transactions, categories, ctx]);
   const days = useMemo(() => dailySpending(transactions, ctx), [transactions, ctx]);
   const merchants = useMemo(() => topMerchants(transactions, ctx), [transactions, ctx]);
-  const timeline = useMemo(() => groupByDay(transactions, ctx, new Date()), [transactions, ctx]);
+  const timeline = useMemo(() => groupByDay(transactions, ctx, today), [transactions, ctx, today]);
 
   if (loading) {
     return (

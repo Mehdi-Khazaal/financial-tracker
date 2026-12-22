@@ -11,7 +11,8 @@ import { buildCategoryDetail } from './calculations/categories';
 import { calculatePeriodMetrics, transactionsInRange } from './calculations/metrics';
 import { periodCollectionSpending, receivedInCollections, spendInCollections, withoutCollections } from '../collections/calculations/periods';
 import { dollars, percent } from './format';
-import { useAnalyticsModel, useToday } from './useAnalyticsModel';
+import { useToday } from '../../hooks/useToday';
+import { useAnalyticsModel } from './useAnalyticsModel';
 
 import AnalyticsHeader from './components/AnalyticsHeader';
 import AnalyticsMetricGrid from './components/AnalyticsMetricGrid';

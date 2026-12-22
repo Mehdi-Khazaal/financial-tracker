@@ -7,7 +7,7 @@
  * every render and let two sections quietly ignore the filter entirely.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type {
   Account,
   Asset,
@@ -113,12 +113,6 @@ export interface AnalyticsSelection {
   netWorthWindow: number;
 }
 
-/** Stable "now" for a mounted page, so memos don't invalidate every render. */
-export function useToday(): Date {
-  const [today] = useState(() => new Date());
-  return today;
-}
-
 const NO_COLLECTIONS: Collection[] = [];
 
 export function useAnalyticsModel(
@@ -218,10 +212,10 @@ export function useAnalyticsModel(
     });
 
     // Free today: spendable money not set aside for goals, less the bills
-    // still due before the month ends.
+    // still due before the month ends, overdue ones included.
     const monthEnd = dateKey(new Date(today.getFullYear(), today.getMonth() + 1, 0));
     const billsStillDue = recurringOutlook.upcoming
-      .filter(b => b.daysUntil >= 0 && b.dueDate <= monthEnd)
+      .filter(b => b.dueDate <= monthEnd)
       .reduce((s, b) => s + b.amount, 0);
     const spareCash = accounts.length > 0
       ? calculateAccountTotals(accounts, goals).availableToSpend - billsStillDue

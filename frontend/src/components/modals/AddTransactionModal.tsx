@@ -6,6 +6,7 @@ import { enqueue } from '../../utils/mutationQueue';
 import { Account, Category, Collection } from '../../types';
 import CollectionPicker from '../../features/collections/components/CollectionPicker';
 import { CategoryChips, DirectionToggle } from '../../features/transactions/components/TransactionFormFields';
+import { useDateField } from '../../hooks/useToday';
 import { localDateStr } from '../../utils/date';
 import { useToast } from '../../context/ToastContext';
 import { accountOptionLabel } from './accountOptions';
@@ -37,7 +38,7 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
   const [accountId, setAccountId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState(localDateStr());
+  const [date, setDate] = useDateField();
   const [loading, setLoading] = useState(false);
   const [showNewCat, setShowNewCat] = useState(false);
   const [newCatName, setNewCatName] = useState('');
