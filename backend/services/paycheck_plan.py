@@ -8,8 +8,8 @@ goal is on track. This answers them on the page, every payday.
   **payday** is a date on which any of them deposited; two employers paying on
   the same Friday make one payday, the way the money actually arrives.
 * **Bills** are the declared recurring charges that fall due from this payday
-  up to the next one, plus any already paid since this payday. That money is
-  spoken for before anything else.
+  up to the next one, any already paid since this payday, and any that were due
+  before it and are still unpaid. That money is spoken for before anything else.
 * **Lines** put a fixed amount toward a goal every payday, kept in a chosen
   account. Ticking one off records it, and by default also sets the amount
   aside for the goal in that account, if the account has that much not set
@@ -44,7 +44,7 @@ from models.database import (
 )
 from services.classification import classify, load_lookups
 from services.merchants import display_name, merchant_key
-from services.recurring_schedule import UnsupportedPeriodError, next_occurrence
+from services.recurring_schedule import due_dates
 
 ZERO = Decimal("0")
 DEFAULT_GAP_DAYS = 14
@@ -218,10 +218,18 @@ class BillDue:
     amount: Decimal
     on: date
     paid: bool
+    # Due before today and still unpaid.
+    overdue: bool = False
 
 
 def bills_between(db: Session, user_id: int, start: date, end: date, today: date) -> list[BillDue]:
-    """Declared bills paid since `start`, and due from `start` up to (not including) `end`."""
+    """Declared bills paid since `start`, unpaid ones due up to (not including) `end`.
+
+    A bill due before `start` that has not been paid is still owed, and this
+    paycheck is what will pay it. It counts once however many cycles were
+    missed, like the cash calendar. A bill paid before `start` has already moved
+    its `next_date` on, so it is never counted here.
+    """
     bills = (
         db.query(RecurringTransaction)
         .filter(
@@ -237,16 +245,10 @@ def bills_between(db: Session, user_id: int, start: date, end: date, today: date
         name = bill.description or "Bill"
         if bill.last_paid_date and start <= bill.last_paid_date <= today:
             out.append(BillDue(name, amount, bill.last_paid_date, True))
-        due = bill.next_date
-        for _ in range(60):
-            if due >= end:
-                break
-            if due >= start:
-                out.append(BillDue(name, amount, due, False))
-            try:
-                due = next_occurrence(due, bill.period)
-            except UnsupportedPeriodError:
-                break
+        due = due_dates(bill.next_date, bill.period, bill.anchor_day, end - timedelta(days=1))
+        missed = [on for on in due if on < start]
+        for on in missed[-1:] + [on for on in due if on >= start]:
+            out.append(BillDue(name, amount, on, False, overdue=on < today))
     out.sort(key=lambda b: (b.on, b.name))
     return out
 

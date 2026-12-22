@@ -202,6 +202,47 @@ def test_a_weekly_bill_counts_every_time_it_falls_due(db_session, user, account,
     assert [b.on for b in bills] == [last_payday + timedelta(days=1), last_payday + timedelta(days=8)]
 
 
+def test_a_bill_still_unpaid_from_before_payday_comes_out_of_this_paycheck(
+    client, db_session, user, auth_headers, account, paychecks, today, last_payday,
+):
+    _bill(db_session, user, account, "Rent", "-900", last_payday - timedelta(days=2))
+    # Paid just before payday: its date has moved on and it is not owed again.
+    _bill(db_session, user, account, "Gym", "-25", last_payday + timedelta(days=29), last_paid=last_payday - timedelta(days=1))
+
+    latest = _put(client, auth_headers, []).json()["latest"]
+
+    assert [(b["name"], b["date"], b["paid"], b["overdue"]) for b in latest["bills"]] == [
+        ("Rent", (last_payday - timedelta(days=2)).isoformat(), False, True),
+    ]
+    assert Decimal(latest["free"]) == Decimal("2122.35")
+
+
+def test_an_overdue_bill_counts_once_however_many_cycles_were_missed(db_session, user, account, last_payday, today):
+    _bill(db_session, user, account, "Laundry", "-10", last_payday - timedelta(days=15), period="weekly")
+
+    bills = service.bills_between(db_session, user.id, last_payday, last_payday + timedelta(days=14), today)
+
+    assert [(b.on, b.overdue) for b in bills] == [
+        (last_payday - timedelta(days=1), True),
+        (last_payday + timedelta(days=6), False),
+        (last_payday + timedelta(days=13), False),
+    ]
+
+
+def test_a_bill_whose_charge_already_arrived_is_paid_not_overdue(
+    client, db_session, user, auth_headers, account, paychecks, last_payday,
+):
+    _bill(db_session, user, account, "Rent", "-900", last_payday - timedelta(days=2))
+    db_session.add(Transaction(user_id=user.id, account_id=account.id, amount=Decimal("-900"), description="Rent",
+                               merchant_key="rent", transaction_date=last_payday + timedelta(days=1)))
+    db_session.commit()
+
+    latest = _put(client, auth_headers, []).json()["latest"]
+
+    assert [(b["name"], b["paid"], b["overdue"]) for b in latest["bills"]] == [("Rent", True, False)]
+    assert Decimal(latest["bills_total"]) == Decimal("900")
+
+
 def test_the_plan_rejects_another_users_goal_a_repeated_goal_and_a_zero_amount(
     client, db_session, user, auth_headers, summer,
 ):

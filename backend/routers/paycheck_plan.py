@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import get_db
 from services import paycheck_plan as service
+from services import recurring_bills
 from utils.auth import get_current_user
 from utils.dates import user_today
 
@@ -74,6 +75,7 @@ class BillDueOut(BaseModel):
     amount: Decimal
     date: date
     paid: bool
+    overdue: bool = False
 
 
 class PaydayLineOut(PaycheckLineOut):
@@ -118,6 +120,10 @@ def _line_out(line) -> dict:
 
 def _response(db: Session, user: User) -> PaycheckPlanOut:
     today = user_today(user)
+    # As on the Recurring page: a bill whose charge is already in the ledger is
+    # paid, not overdue. Repeating it changes nothing.
+    if recurring_bills.reconcile_user(db, user, today=today):
+        db.commit()
     plan = service.get_plan(db, user.id)
     suggestions = [
         SourceSuggestionOut(
@@ -140,7 +146,7 @@ def _response(db: Session, user: User) -> PaycheckPlanOut:
             amount=current.payday.amount,
             deposits=[DepositOut(name=d.name, amount=d.amount, account_id=d.account_id) for d in current.payday.deposits],
             next_payday=current.next_payday,
-            bills=[BillDueOut(name=b.name, amount=b.amount, date=b.on, paid=b.paid) for b in current.bills],
+            bills=[BillDueOut(name=b.name, amount=b.amount, date=b.on, paid=b.paid, overdue=b.overdue) for b in current.bills],
             bills_total=current.bills_total,
             lines=[PaydayLineOut(**_line_out(s.line), done=s.done, set_aside=s.set_aside) for s in current.lines],
             planned_total=current.planned_total,

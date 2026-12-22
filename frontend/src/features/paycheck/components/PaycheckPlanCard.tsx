@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import type { Account, PaycheckPlan, PaydayLine, SavingsGoal } from '../../../types';
 import { tickPaycheckLine, untickPaycheckLine } from '../../../utils/api';
 import { useToast } from '../../../context/ToastContext';
-import { dollars } from '../../analytics/format';
+import { dayLabel, dollars } from '../../analytics/format';
 import PaycheckPlanSheet from './PaycheckPlanSheet';
 
 /**
@@ -22,9 +22,6 @@ interface Props {
   /** Ticking can change a goal's set-aside money; the page reloads goals. */
   onGoalsChanged: () => void;
 }
-
-const dayLabel = (iso: string) =>
-  new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export function daysUntil(iso: string, today: Date): number {
   const target = new Date(`${iso.slice(0, 10)}T00:00:00`);
@@ -151,7 +148,7 @@ const PaycheckPlanCard: React.FC<Props> = ({ plan, goals, accounts, today, onPla
               <ul className="mt-2 space-y-1">
                 {latest.bills.map((b, i) => (
                   <li key={`${b.name}-${b.date}-${i}`} className="flex justify-between text-xs" style={{ color: 'var(--muted)' }}>
-                    <span>{b.name} · {b.paid ? `paid ${dayLabel(b.date)}` : `due ${dayLabel(b.date)}`}</span>
+                    <span>{b.name} · {b.paid ? `paid ${dayLabel(b.date)}` : b.overdue ? `overdue, was due ${dayLabel(b.date)}` : `due ${dayLabel(b.date)}`}</span>
                     <span className="font-mono tabular-nums">{dollars(Number(b.amount))}</span>
                   </li>
                 ))}
