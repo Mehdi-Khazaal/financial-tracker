@@ -188,3 +188,29 @@ def test_stale_plaintext_dumps_are_removed_but_recent_and_foreign_files_stay(tmp
 def test_sqlalchemy_driver_urls_are_accepted():
     env, name = backup.connection_environment("postgresql+psycopg2://u:p@db.example/app")
     assert (env["PGHOST"], name) == ("db.example", "app")
+
+
+def test_restore_refuses_a_database_that_already_has_user_tables(tmp_path, monkeypatch):
+    archive = tmp_path / 'backup.ftb'
+    archive.write_bytes(b'encrypted')
+    calls = []
+
+    def decrypt(_source, destination, _password):
+        Path(destination).write_bytes(b'dump')
+
+    def run(args, env, description):
+        calls.append((args, description))
+        if description == 'restore target check':
+            return type('Result', (), {'stdout': '1\n'})()
+        return type('Result', (), {'stdout': ''})()
+
+    monkeypatch.setattr(backup, 'decrypt_file', decrypt)
+    monkeypatch.setattr(backup, '_postgres_tool', lambda _folder, name: name)
+    monkeypatch.setattr(backup, '_run_postgres', run)
+
+    with pytest.raises(BackupError, match='empty database'):
+        backup.restore_backup(
+            archive, 'password', 'postgresql://u:p@localhost/fintrack', tmp_path,
+        )
+
+    assert [description for _, description in calls] == ['backup verification', 'restore target check']

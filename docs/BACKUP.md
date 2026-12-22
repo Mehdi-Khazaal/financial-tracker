@@ -46,7 +46,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\backup\restore
 
 Enter the backup password and the destination database URL in the secure
 prompts. The destination must use `localhost`, `127.0.0.1`, or `::1`; remote
-restores are refused. Restore uses `--clean --if-exists`, so matching objects
-in that local database are replaced. The encrypted file and password are all
+restores are refused. The destination must be a newly created empty database;
+restore refuses one that already contains user tables, because tables absent
+from an older backup must not survive. The encrypted file and password are all
 that is needed from the original computer.
 

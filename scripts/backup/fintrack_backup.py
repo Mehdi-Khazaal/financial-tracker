@@ -185,6 +185,37 @@ def require_local_database(database_url: str) -> None:
         raise BackupError("restore target must be localhost (localhost, 127.0.0.1, or ::1)")
 
 
+def require_empty_database(
+    postgres_bin: Path | str, pg_env: dict[str, str], database: str,
+) -> None:
+    """Refuse a target where objects absent from an old archive could survive."""
+    result = _run_postgres(
+        [
+            _postgres_tool(postgres_bin, "psql"),
+            "--no-psqlrc",
+            "--tuples-only",
+            "--no-align",
+            "--dbname",
+            database,
+            "--command",
+            (
+                "SELECT CASE WHEN EXISTS ("
+                "SELECT 1 FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relkind IN ('r', 'p') "
+                "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                "AND n.nspname NOT LIKE 'pg_toast%') THEN 1 ELSE 0 END"
+            ),
+        ],
+        pg_env,
+        "restore target check",
+    )
+    if result.stdout.strip() != "0":
+        raise BackupError(
+            "restore target is not an empty database; create a new empty database and restore into it"
+        )
+
+
 def scrub_secrets(message: str, secrets: Iterable[str] = ()) -> str:
     """Remove known values and PostgreSQL URLs before displaying an error."""
     clean = str(message)
@@ -411,6 +442,7 @@ def restore_backup(
             "backup verification",
         )
         pg_env, database = connection_environment(database_url)
+        require_empty_database(postgres_bin, pg_env, database)
         _run_postgres(
             [
                 _postgres_tool(postgres_bin, "pg_restore"),

@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $BackupFile -PathType Leaf)) {
     throw 'Backup file was not found.'
 }
-Write-Host 'Restore deletes/replaces matching objects in the target database.' -ForegroundColor Yellow
+Write-Host 'Restore into a new, empty database. One that already has tables is refused.' -ForegroundColor Yellow
 Write-Host 'The target must be a PostgreSQL database on this computer.'
 $backupPasswordSecure = Read-Host 'Backup password' -AsSecureString
 $databaseUrlSecure = Read-Host 'Local destination database URL' -AsSecureString
