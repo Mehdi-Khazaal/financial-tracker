@@ -1,12 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { Account, Category, RecurringOverview, RecurringTransaction, Transaction } from '../../../types';
-import { fetchAllTransactions, getAccounts, getCategories, getPreferences } from '../../../utils/api';
-import { SPENDABLE_TYPES } from '../../accounts/calculations/totals';
+import type {
+  Account, Category, RecurringOverview, RecurringTransaction, SavingsGoal, Transaction, Transfer,
+} from '../../../types';
+import {
+  fetchAllTransactions, getAccounts, getCategories, getPreferences, getSavingsGoals, getTransfers,
+} from '../../../utils/api';
+import { useTodayKey } from '../../../hooks/useToday';
+import { SPENDABLE_TYPES, calculateAccountTotals, sumByTypes } from '../../accounts/calculations/totals';
 import { buildClassificationContext, median } from '../../analytics/calculations/transactions';
 import { fixedCostKeys } from '../../analytics/calculations/cashflow';
 import { dayToDaySpend } from '../../analytics/calculations/forecast';
+import { expectedPaychecks, payerRhythms } from '../../analytics/calculations/paychecks';
 import { dollars } from '../../analytics/format';
-import { buildCashCalendar, endOfNextMonth, type CalendarDay, type Schedule } from '../calendar';
+import {
+  buildCashCalendar, endOfNextMonth, type CalendarDay, type CalendarEvent, type EstimatedFlow, type Schedule,
+} from '../calendar';
+import { cardPaymentOutlook } from '../cardPayments';
 
 interface Props {
   overview: RecurringOverview;
@@ -16,6 +25,9 @@ interface Sources {
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
+  transfers: Transfer[];
+  /** Null when they could not be loaded, so goal money cannot be taken out. */
+  goals: SavingsGoal[] | null;
   threshold: number | null;
 }
 
@@ -27,6 +39,11 @@ const balance = (n: number, decimals = 0) => `${n < 0 ? '−' : ''}${dollars(Mat
 const signed = (n: number, decimals = 0) => `${n < 0 ? '−' : '+'}${dollars(Math.abs(n), decimals)}`;
 const dayLabel = (iso: string, opts: Intl.DateTimeFormatOptions) =>
   new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', opts);
+/** An estimate's recent range: "$957 to $1,835", or nothing when they are alike. */
+const range = (e: CalendarEvent): string =>
+  e.estimate && Math.round(e.estimate.low) !== Math.round(e.estimate.high)
+    ? `, ${dollars(e.estimate.low, 0)} to ${dollars(e.estimate.high, 0)} lately`
+    : '';
 const monthKey = (iso: string) => iso.slice(0, 7);
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -41,6 +58,7 @@ function schedulesFrom(overview: RecurringOverview): Schedule[] {
     accountId: bill.account_id ?? null,
     accountName: bill.account_name,
     isVariable: bill.is_variable,
+    anchorDay: bill.anchor_day,
   });
   return [
     ...overview.groups.flatMap(g => g.bills).filter(b => b.is_active).map(shape(-1)),
@@ -51,9 +69,11 @@ function schedulesFrom(overview: RecurringOverview): Schedule[] {
 /**
  * Typical day-to-day spending a day: everything except scheduled bills, over
  * the last three finished months, the same measure the month-end outlook uses.
+ * `transactions` already leaves out what a card payment on the calendar covers.
  */
-function typicalDailySpend(sources: Sources, schedules: Schedule[], today: string): number {
-  const ctx = buildClassificationContext(sources.accounts, sources.categories);
+function typicalDailySpend(
+  transactions: Transaction[], ctx: ReturnType<typeof buildClassificationContext>, schedules: Schedule[], today: string,
+): number {
   const keys = fixedCostKeys(schedules
     .filter(s => s.amount < 0)
     .map(s => ({ is_active: true, amount: s.amount, description: s.name }) as unknown as RecurringTransaction));
@@ -63,7 +83,7 @@ function typicalDailySpend(sources: Sources, schedules: Schedule[], today: strin
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
   });
   const totals = months
-    .map(month => dayToDaySpend(sources.transactions.filter(t => t.transaction_date.startsWith(month)), ctx, keys).total)
+    .map(month => dayToDaySpend(transactions.filter(t => t.transaction_date.startsWith(month)), ctx, keys).total)
     .filter(total => total > 0);
   return totals.length > 0 ? median(totals) / DAYS_PER_MONTH : 0;
 }
@@ -77,14 +97,17 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
   const [sources, setSources] = useState<Sources | null>(null);
   const [failed, setFailed] = useState(false);
   const [includeDaily, setIncludeDaily] = useState(true);
-  const today = overview.today.slice(0, 10);
+  // The server's day, or this device's once midnight has passed on an open page.
+  const localToday = useTodayKey();
+  const serverToday = overview.today.slice(0, 10);
+  const today = localToday > serverToday ? localToday : serverToday;
   const until = endOfNextMonth(today);
-  const [shownMonth, setShownMonth] = useState(monthKey(today));
+  const [pickedMonth, setShownMonth] = useState(monthKey(today));
 
   useEffect(() => {
     let cancelled = false;
-    Promise.allSettled([getAccounts(), getCategories(), fetchAllTransactions(), getPreferences()])
-      .then(([accounts, categories, transactions, preferences]) => {
+    Promise.allSettled([getAccounts(), getCategories(), fetchAllTransactions(), getPreferences(), getSavingsGoals(), getTransfers()])
+      .then(([accounts, categories, transactions, preferences, goals, transfers]) => {
         if (cancelled) return;
         if (accounts.status !== 'fulfilled') { setFailed(true); return; }
         const threshold = preferences.status === 'fulfilled' ? Number(preferences.value.data?.low_balance_threshold) : NaN;
@@ -92,6 +115,8 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
           accounts: (accounts.value.data ?? []) as Account[],
           categories: categories.status === 'fulfilled' ? (categories.value.data ?? []) as Category[] : [],
           transactions: transactions.status === 'fulfilled' ? (transactions.value.transactions ?? []) as Transaction[] : [],
+          transfers: transfers.status === 'fulfilled' ? (transfers.value.data ?? []) as Transfer[] : [],
+          goals: goals.status === 'fulfilled' ? (goals.value.data ?? []) as SavingsGoal[] : null,
           threshold: Number.isFinite(threshold) ? threshold : null,
         });
       });
@@ -102,19 +127,55 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
 
   const model = useMemo(() => {
     if (!sources) return null;
-    const spendable = sources.accounts.filter(a => SPENDABLE_TYPES.includes(a.type));
-    const daily = typicalDailySpend(sources, schedules, today);
+    const { accounts, transactions, transfers, goals } = sources;
+    const ctx = buildClassificationContext(accounts, sources.categories);
+    const spendableIds = new Set(accounts.filter(a => SPENDABLE_TYPES.includes(a.type)).map(a => a.id));
+
+    // Pay that lands in checking or cash and is not set up as recurring.
+    const pay = expectedPaychecks(
+      payerRhythms(transactions.filter(t => spendableIds.has(t.account_id)), ctx, today),
+      today,
+      until,
+      overview.income.map(b => ({ ...b, amount: Number(b.amount) }) as unknown as RecurringTransaction),
+    ).map((p): EstimatedFlow => ({
+      key: `pay-${p.key}:${p.on}${p.late ? ':late' : ''}`,
+      name: p.name,
+      amount: p.typical,
+      date: p.on,
+      kind: 'income',
+      accountName: null,
+      low: p.low,
+      high: p.high,
+    }));
+    const cards = cardPaymentOutlook({ accounts, transactions, transfers, ctx, schedules, today, until });
+
+    const daily = typicalDailySpend(
+      transactions.filter(t => !cards.coveredCardIds.has(t.account_id) && !cards.paymentRowIds.has(t.id)),
+      ctx, schedules, today,
+    );
+    // Goal money is not there to spend, so the line starts without it.
+    const start = calculateAccountTotals(accounts, goals ?? []).availableToSpend;
     const calendar = buildCashCalendar({
       schedules,
-      startBalance: spendable.reduce((s, a) => s + Number(a.balance), 0),
-      spendableAccountIds: new Set(spendable.map(a => a.id)),
+      estimates: [...pay, ...cards.flows],
+      startBalance: start,
+      spendableAccountIds: spendableIds,
       today,
       until,
       dailySpend: includeDaily ? daily : 0,
       threshold: sources.threshold,
     });
-    return { calendar, daily, start: spendable.reduce((s, a) => s + Number(a.balance), 0), threshold: sources.threshold };
-  }, [sources, schedules, today, until, includeDaily]);
+    return {
+      calendar,
+      daily,
+      start,
+      keptApart: sumByTypes(accounts, SPENDABLE_TYPES) - start,
+      goalsKnown: goals != null,
+      cards,
+      hasPayEstimate: pay.length > 0,
+      threshold: sources.threshold,
+    };
+  }, [sources, overview.income, schedules, today, until, includeDaily]);
 
   if (failed) {
     return (
@@ -127,10 +188,18 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
     return <p className="text-sm py-6" style={{ color: 'var(--muted)' }} role="status">Working out the next few weeks…</p>;
   }
 
-  const { calendar, daily, start, threshold } = model;
+  const { calendar, daily, start, keptApart, goalsKnown, cards, hasPayEstimate, threshold } = model;
   const byDate = new Map(calendar.days.map(d => [d.date, d]));
   const below = (d: CalendarDay) => threshold != null && d.balance < threshold;
   const months = [monthKey(today), monthKey(until)];
+  const shownMonth = months.includes(pickedMonth) ? pickedMonth : months[0];
+  // `dayLabel`, with the year when it is not this one.
+  const dated = (iso: string, opts: Intl.DateTimeFormatOptions) =>
+    dayLabel(iso, iso.slice(0, 4) === today.slice(0, 4) ? opts : { ...opts, year: 'numeric' });
+  // Two employers often pay on the same day: the next pay is all of it.
+  const nextPay = calendar.nextIncome
+    ? (byDate.get(calendar.nextIncome.date)?.events ?? []).filter(e => e.kind === 'income')
+    : [];
 
   // The month grid, Sunday first, padded to whole weeks.
   const [gy, gm] = shownMonth.split('-').map(Number);
@@ -151,7 +220,12 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
         <div>
           <h2 id="bills-calendar-heading" className="section-title">Cash calendar</h2>
           <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
-            What checking and cash should hold at the end of each day, through {dayLabel(until, { month: 'long', day: 'numeric' })}.
+            What you should have available to spend at the end of each day, through {dated(until, { month: 'long', day: 'numeric' })}.
+            {' '}{!goalsKnown
+              ? 'Your goals could not be loaded, so any money set aside for them is still included.'
+              : keptApart > 0.005
+                ? `The ${dollars(keptApart, 0)} set aside for goals in checking and cash is kept apart.`
+                : 'It starts from checking and cash, less any money set aside for goals.'}
           </p>
         </div>
         {daily > 0 && (
@@ -164,7 +238,7 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
 
       <dl className="metric-strip grid grid-cols-2 lg:grid-cols-4">
         <div className="metric-tile">
-          <dt className="metric-label">In checking and cash</dt>
+          <dt className="metric-label">{goalsKnown ? 'Available to spend' : 'In checking and cash'}</dt>
           <dd className="metric-value">{balance(start)}</dd>
           <dd className="metric-note">today</dd>
         </div>
@@ -173,28 +247,30 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
           <dd className="metric-value" style={{ color: calendar.lowest && below(calendar.lowest) ? 'var(--neg)' : 'var(--fg)' }}>
             {calendar.lowest ? balance(calendar.lowest.balance) : '—'}
           </dd>
-          <dd className="metric-note">{calendar.lowest ? `on ${dayLabel(calendar.lowest.date, { month: 'short', day: 'numeric' })}` : ''}</dd>
+          <dd className="metric-note">{calendar.lowest ? `on ${dated(calendar.lowest.date, { month: 'short', day: 'numeric' })}` : ''}</dd>
         </div>
         <div className="metric-tile">
           <dt className="metric-label">Next pay</dt>
           <dd className="metric-value" style={{ color: calendar.nextIncome ? 'var(--pos)' : 'var(--fg)' }}>
-            {calendar.nextIncome ? signed(calendar.nextIncome.amount) : 'None set up'}
+            {nextPay.length > 0 ? `${nextPay.some(e => e.estimate) ? '≈' : ''}${signed(nextPay.reduce((s, e) => s + e.amount, 0))}` : 'None found'}
           </dd>
           <dd className="metric-note">
-            {calendar.nextIncome ? `${dayLabel(calendar.nextIncome.date, { month: 'short', day: 'numeric' })} · ${calendar.nextIncome.name}` : 'Add your pay as recurring income'}
+            {nextPay.length > 0
+              ? `${dated(nextPay[0].date, { month: 'short', day: 'numeric' })} · ${nextPay.map(e => e.name).join(' and ')}${nextPay.some(e => e.estimate) ? ', estimated from past pay' : ''}`
+              : 'Add your pay as recurring income'}
           </dd>
         </div>
         <div className="metric-tile">
           <dt className="metric-label">Bills due</dt>
           <dd className="metric-value">{dollars(calendar.billsTotal, 0)}</dd>
-          <dd className="metric-note">{calendar.billCount} {calendar.billCount === 1 ? 'charge' : 'charges'} by {dayLabel(until, { month: 'short', day: 'numeric' })}</dd>
+          <dd className="metric-note">{calendar.billCount} {calendar.billCount === 1 ? 'charge' : 'charges'} by {dated(until, { month: 'short', day: 'numeric' })}</dd>
         </div>
       </dl>
 
       {threshold != null && (
         <p className="text-sm" style={{ color: calendar.firstBelow ? 'var(--neg)' : 'var(--muted)' }}>
           {calendar.firstBelow
-            ? `Expected to dip below your ${dollars(threshold, 0)} line on ${dayLabel(calendar.firstBelow.date, { weekday: 'long', month: 'long', day: 'numeric' })}, to ${balance(calendar.firstBelow.balance)}.`
+            ? `Expected to dip below your ${dollars(threshold, 0)} line on ${dated(calendar.firstBelow.date, { weekday: 'long', month: 'long', day: 'numeric' })}, to ${balance(calendar.firstBelow.balance)}.`
             : `Stays above your ${dollars(threshold, 0)} line the whole way.`}
           <span style={{ color: 'var(--muted)' }}> The line is your low-balance amount in Settings.</span>
         </p>
@@ -294,7 +370,7 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
       <div>
         <h3 className="text-sm font-semibold mb-1" style={{ color: 'var(--fg)' }}>Day by day</h3>
         {agenda.length === 0 ? (
-          <p className="text-[13px] py-3" style={{ color: 'var(--muted)' }}>Nothing scheduled before {dayLabel(until, { month: 'long', day: 'numeric' })}.</p>
+          <p className="text-[13px] py-3" style={{ color: 'var(--muted)' }}>Nothing scheduled before {dated(until, { month: 'long', day: 'numeric' })}.</p>
         ) : (
           <ul className="row-list" style={{ borderBottom: '1px solid var(--line)' }}>
             {agenda.map(day => (
@@ -309,6 +385,7 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
                         {e.name}
                         <span className="text-xs" style={{ color: 'var(--muted)' }}>
                           {e.overdue ? ' · overdue' : ''}
+                          {e.estimate ? ` · estimate${range(e)}` : ''}
                           {!e.movesCash ? ` · on ${e.accountName ?? 'a card'}, cash unchanged` : e.accountName ? ` · ${e.accountName}` : ''}
                         </span>
                       </span>
@@ -327,6 +404,9 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
         )}
         <p className="text-xs mt-3 leading-relaxed" style={{ color: 'var(--dim)' }}>
           Counts the bills and pay set up as recurring, on the accounts they use; a bill on a credit card leaves cash alone until the card is paid.
+          {hasPayEstimate ? ' Pay that is not set up is estimated from past deposits: the usual payday and your typical recent amount.' : ''}
+          {cards.flows.length > 0 ? ' Card payments are estimated from the day and amount you usually pay, and what you buy on those cards is counted there, not in day-to-day spending.' : ''}
+          {cards.notEstimated.length > 0 ? ` No regular payment was found for ${cards.notEstimated.join(' or ')}, so paying it is not shown.` : ''}
           {includeDaily && daily > 0 ? ' Day-to-day spending is your typical amount from the last three months, spread evenly.' : ''}
         </p>
       </div>

@@ -2,17 +2,19 @@
  * The cash calendar: bills and pay on the days they land, and what the
  * spendable balance should be at the end of each day.
  *
- * It starts from what is in checking and cash today (the app's "available to
- * spend") and walks forward one day at a time. A bill or payday moves that
- * balance only when it is paid from, or into, a spendable account: a bill on a
- * credit card is listed, but cash stays put until the card itself is paid. An
- * optional typical day-to-day amount comes off every day after today, so the
+ * It starts from "available to spend" today (checking and cash, less the money
+ * set aside for goals) and walks forward one day at a time. A bill or payday
+ * moves that balance only when it is paid from, or into, a spendable account: a
+ * bill on a credit card is listed, but cash stays put until the card itself is
+ * paid. Pay and card payments that are not set up as recurring come in as
+ * estimates (`cardPayments.ts`, and `paychecks.ts` in Analytics). An optional typical day-to-day amount comes off every day after today, so the
  * low point is not flattered by pretending groceries are free.
  *
  * Pure and date-string based (`YYYY-MM-DD`), so it is tested without a clock.
  */
 
 import type { RecurringPeriod } from '../../types';
+import { PAY_GRACE_DAYS, addDays, daysApart, dueDates } from './schedule';
 
 /** A recurring charge or payment, as the calendar needs it. */
 export interface Schedule {
@@ -25,22 +27,42 @@ export interface Schedule {
   accountId: number | null;
   accountName: string | null;
   isVariable: boolean;
+  /** The day of the month it falls on, when known. */
+  anchorDay?: number | null;
+}
+
+/**
+ * Money expected to move but not set up as recurring: pay seen in past
+ * deposits, or a card's usual payment. Always shown as an estimate.
+ */
+export interface EstimatedFlow {
+  key: string;
+  name: string;
+  /** Signed, like a schedule. */
+  amount: number;
+  date: string;
+  kind: 'income' | 'card-payment';
+  accountName: string | null;
+  /** The smallest and largest recent amounts, unsigned. */
+  low: number;
+  high: number;
 }
 
 export interface CalendarEvent {
   /** Unique per occurrence: the schedule id and the date. */
   key: string;
-  id: number;
   name: string;
   amount: number;
   date: string;
-  kind: 'bill' | 'income';
+  kind: 'bill' | 'income' | 'card-payment';
   /** Paid from or into checking or cash, so it moves the balance shown. */
   movesCash: boolean;
   accountName: string | null;
   isVariable: boolean;
   /** Was due before today and is still open; shown on today. */
   overdue: boolean;
+  /** Worked out from history rather than set up; the recent range comes with it. */
+  estimate: { low: number; high: number } | null;
 }
 
 export interface CalendarDay {
@@ -61,36 +83,16 @@ export interface CashCalendar {
   billCount: number;
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const toKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const fromKey = (iso: string) => new Date(`${iso.slice(0, 10)}T00:00:00`);
-
-export const addDays = (iso: string, days: number): string => {
-  const d = fromKey(iso);
-  d.setDate(d.getDate() + days);
-  return toKey(d);
-};
-
-/** One cycle on, matching the backend's schedule stepping. */
-export const stepDate = (iso: string, period: RecurringPeriod): string => {
-  const d = fromKey(iso);
-  if (period === 'weekly') d.setDate(d.getDate() + 7);
-  else if (period === 'biweekly') d.setDate(d.getDate() + 14);
-  else if (period === 'monthly') d.setMonth(d.getMonth() + 1);
-  else if (period === 'quarterly') d.setMonth(d.getMonth() + 3);
-  else d.setFullYear(d.getFullYear() + 1);
-  return toKey(d);
-};
-
 /** The last day of the month after `iso`'s: the calendar's horizon. */
 export const endOfNextMonth = (iso: string): string => {
-  const d = fromKey(iso);
-  return toKey(new Date(d.getFullYear(), d.getMonth() + 2, 0));
+  const [y, m] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m + 1, 0)).toISOString().slice(0, 10);
 };
 
 /**
  * Every firing of every schedule between `from` and `to`, inclusive. A charge
- * still open from before `from` is owed, so it appears once, on `from`.
+ * still open from before `from` is owed, so it appears once, on `from`. Pay is
+ * expected late only for a few days: after that it cannot be counted on.
  */
 export function occurrences(
   schedules: Schedule[],
@@ -103,35 +105,32 @@ export function occurrences(
     if (s.amount === 0) return;
     const kind = s.amount < 0 ? 'bill' : 'income';
     const movesCash = s.accountId == null || spendableAccountIds.has(s.accountId);
-    let cursor = s.nextDate.slice(0, 10);
     let overdueShown = false;
-    // Bounded: a weekly schedule fires about ten times in the horizon.
-    for (let i = 0; i < 120 && cursor <= to; i += 1) {
-      const overdue = cursor < from;
-      if (!overdue || !overdueShown) {
-        const date = overdue ? from : cursor;
-        events.push({
-          key: `${s.id}:${cursor}`,
-          id: s.id,
-          name: s.name,
-          amount: s.amount,
-          date,
-          kind,
-          movesCash,
-          accountName: s.accountName,
-          isVariable: s.isVariable,
-          overdue,
-        });
-        if (overdue) overdueShown = true;
-      }
-      cursor = stepDate(cursor, s.period);
-    }
+    dueDates(s.nextDate, s.period, s.anchorDay, to).forEach(due => {
+      const overdue = due < from;
+      if (overdue && (overdueShown || (kind === 'income' && daysApart(due, from) > PAY_GRACE_DAYS))) return;
+      events.push({
+        key: `${s.id}:${due}`,
+        name: s.name,
+        amount: s.amount,
+        date: overdue ? from : due,
+        kind,
+        movesCash,
+        accountName: s.accountName,
+        isVariable: s.isVariable,
+        overdue,
+        estimate: null,
+      });
+      if (overdue) overdueShown = true;
+    });
   });
   return events.sort((a, b) => a.date.localeCompare(b.date) || a.amount - b.amount);
 }
 
 export function buildCashCalendar(options: {
   schedules: Schedule[];
+  /** Expected pay and card payments that are not set up as recurring. */
+  estimates?: EstimatedFlow[];
   startBalance: number;
   spendableAccountIds: Set<number>;
   today: string;
@@ -142,8 +141,24 @@ export function buildCashCalendar(options: {
   /** Warn when a day ends below this. */
   threshold: number | null;
 }): CashCalendar {
-  const { schedules, startBalance, spendableAccountIds, today, until, dailySpend, threshold } = options;
-  const events = occurrences(schedules, today, until, spendableAccountIds);
+  const { schedules, startBalance, spendableAccountIds, today, until, dailySpend, threshold, estimates = [] } = options;
+  const events = [
+    ...occurrences(schedules, today, until, spendableAccountIds),
+    ...estimates
+      .filter(e => e.date >= today && e.date <= until)
+      .map((e): CalendarEvent => ({
+        key: e.key,
+        name: e.name,
+        amount: e.amount,
+        date: e.date,
+        kind: e.kind,
+        movesCash: true,
+        accountName: e.accountName,
+        isVariable: true,
+        overdue: false,
+        estimate: { low: e.low, high: e.high },
+      })),
+  ].sort((a, b) => a.date.localeCompare(b.date) || a.amount - b.amount);
   const byDate = new Map<string, CalendarEvent[]>();
   events.forEach(e => byDate.set(e.date, [...(byDate.get(e.date) ?? []), e]));
 

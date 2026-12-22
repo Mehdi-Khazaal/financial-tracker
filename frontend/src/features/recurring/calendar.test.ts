@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, buildCashCalendar, endOfNextMonth, occurrences, stepDate, type Schedule } from './calendar';
+import { buildCashCalendar, endOfNextMonth, occurrences, type Schedule } from './calendar';
+import { addDays, stepDate } from './schedule';
 
 const CHECKING = 1;
 const CARD = 2;
