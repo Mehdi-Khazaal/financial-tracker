@@ -1,7 +1,7 @@
 """The day of the month a recurring bill falls on.
 
 Revision ID: 20261222_000038
-Revises: 20261130_000036
+Revises: 20261222_000037
 
 Stepping a due date one month at a time forgot the real day once a short month
 clamped it: a bill on the 31st became Feb 28 and stayed on the 28th.
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 
 
 revision = "20261222_000038"
-down_revision = "20261130_000036"
+down_revision = "20261222_000037"
 branch_labels = None
 depends_on = None
 
