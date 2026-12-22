@@ -42,7 +42,8 @@ interface Props {
  * to `<body>` makes the sheet immune to whatever the page around it is doing.
  *
  * The panel is a flex column: the header (and footer) stay put, only the body
- * scrolls. Focus is trapped while open and handed back to the trigger on close.
+ * scrolls. On a phone, dragging the header down closes it; the body keeps its
+ * own scrolling, so the two never compete. Focus is trapped while open and handed back to the trigger on close.
  */
 
 /**
@@ -74,6 +75,11 @@ const FOCUSABLE = [
   'textarea:not([disabled])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
+
+/** Dragging down past this share of the sheet closes it. */
+const DISMISS_SHARE = 0.3;
+/** So does a flick at least this fast (pixels per millisecond). */
+const DISMISS_SPEED = 0.5;
 
 /** How long the sheet stays mounted to play its exit; matches the CSS. */
 const EXIT_MS = 200;
@@ -239,6 +245,56 @@ const BottomSheet: React.FC<Props> = ({
     return () => observer.disconnect();
   }, [isOpen]);
 
+  // ── Drag to dismiss (phones) ────────────────────────────────────────────────
+  // Written straight to the element: a drag must follow the finger without
+  // waiting for React. `data-settled` takes over from the entrance animation,
+  // which would otherwise pin the panel in place; the exit starts from
+  // `--sheet-drag`, so the sheet leaves from where it was let go.
+  const openRef = useRef(isOpen);
+  useEffect(() => { openRef.current = isOpen; });
+  const drag = useRef<{ id: number; startY: number; lastY: number; lastAt: number; speed: number } | null>(null);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!isOpen || !panel) return;
+    panel.style.removeProperty('--sheet-drag');
+    delete panel.dataset.settled;
+  }, [isOpen]);
+
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (window.innerWidth >= 768 || !event.isPrimary || (event.target as HTMLElement).closest('button')) return;
+    drag.current = { id: event.pointerId, startY: event.clientY, lastY: event.clientY, lastAt: event.timeStamp, speed: 0 };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+  const moveDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    const panel = panelRef.current;
+    if (!d || !panel || event.pointerId !== d.id) return;
+    const elapsed = event.timeStamp - d.lastAt;
+    if (elapsed > 0) d.speed = (event.clientY - d.lastY) / elapsed;
+    d.lastY = event.clientY;
+    d.lastAt = event.timeStamp;
+    panel.dataset.settled = '';
+    panel.dataset.dragging = '';
+    panel.style.setProperty('--sheet-drag', `${Math.max(0, event.clientY - d.startY)}px`);
+  };
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    const panel = panelRef.current;
+    if (!d || event.pointerId !== d.id) return;
+    drag.current = null;
+    if (!panel) return;
+    delete panel.dataset.dragging;
+    const moved = d.lastY - d.startY;
+    // A finger that stopped before lifting is not a flick.
+    const flicked = d.speed > DISMISS_SPEED && event.timeStamp - d.lastAt < 100 && moved > 24;
+    const dismiss = event.type === 'pointerup' && (flicked || moved > panel.offsetHeight * DISMISS_SHARE);
+    if (dismiss) onCloseRef.current();
+    // Still open afterwards means the owner kept it, to ask about unsaved
+    // changes for example. Then, or after a short drag, it goes back up.
+    window.setTimeout(() => { if (openRef.current) panel.style.setProperty('--sheet-drag', '0px'); }, dismiss ? 50 : 0);
+  };
+
   if ((!isOpen && !exiting) || typeof document === 'undefined') return null;
 
   const rootClass = [
@@ -271,7 +327,13 @@ const BottomSheet: React.FC<Props> = ({
           boxShadow: 'var(--edge-light), var(--shadow-modal)',
         }}
       >
-        <div className="sheet-header">
+        <div
+          className="sheet-header"
+          onPointerDown={startDrag}
+          onPointerMove={moveDrag}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
           {/* Drag handle */}
           <div className="flex justify-center pt-3 pb-1 md:hidden">
             <div className="w-10 h-1 rounded-full" style={{ backgroundColor: 'var(--line-strong)' }} />

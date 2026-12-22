@@ -1,7 +1,11 @@
-import React, { useState, useRef, useEffect, useId } from 'react';
+import React, { Suspense, lazy, useState, useRef, useEffect, useId } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useUI } from '../context/UIContext';
+import { useOpenedOnce } from '../hooks/useOpenedOnce';
+
+// Loads on the first tap, not with every visit.
+const AddTransactionModal = lazy(() => import('./modals/AddTransactionModal'));
 
 const EyeIcon: React.FC<{ off: boolean }> = ({ off }) => (
   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.5}
@@ -18,6 +22,8 @@ const TopBar: React.FC = () => {
   const { user, logout } = useAuth();
   const { privacy, togglePrivacy, setPaletteOpen } = useUI();
   const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const addOpened = useOpenedOnce(adding);
   const ref = useRef<HTMLDivElement>(null);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -81,6 +87,25 @@ const TopBar: React.FC = () => {
           <path d="M13.5 13.5L17 17M9 14.5a5.5 5.5 0 110-11 5.5 5.5 0 010 11z" />
         </svg>
       </button>
+
+      {/* Add an expense in one tap, phones only: a purchase is typed in where it
+          happens. Desktop has the Add menu and the palette. */}
+      <button
+        type="button"
+        onClick={() => setAdding(true)}
+        aria-label="Add expense"
+        aria-haspopup="dialog"
+        className="topbar-action-btn pressable w-11 h-11 rounded-full flex md:hidden items-center justify-center"
+        style={{ color: 'var(--accent)' }}>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" className="w-[18px] h-[18px]" aria-hidden="true">
+          <path d="M10 4v12M4 10h12" />
+        </svg>
+      </button>
+      {addOpened && (
+        <Suspense fallback={null}>
+          <AddTransactionModal isOpen={adding} onClose={() => setAdding(false)} onSuccess={() => {}} />
+        </Suspense>
+      )}
 
       {/* Privacy mode */}
       <button

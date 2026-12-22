@@ -200,3 +200,48 @@ describe('BottomSheet', () => {
     expect(header!.closest('.sheet-body')).toBeNull();
   });
 });
+
+describe('dragging the handle (phones)', () => {
+  const width = window.innerWidth;
+  beforeEach(() => { vi.useFakeTimers(); window.innerWidth = 390; });
+  afterEach(() => { vi.useRealTimers(); window.innerWidth = width; });
+
+  const setup = (onClose: () => void) => {
+    render(<BottomSheet isOpen onClose={onClose} title="Edit"><p>Body</p></BottomSheet>);
+    const panel = screen.getByRole('dialog');
+    Object.defineProperty(panel, 'offsetHeight', { value: 600 });
+    const drag = (from: Element, by: number) => {
+      const fire = (type: string, y: number) => fireEvent(from, Object.assign(
+        new MouseEvent(type, { bubbles: true, clientY: y }), { pointerId: 1, isPrimary: true },
+      ));
+      fire('pointerdown', 100);
+      fire('pointermove', 100 + by);
+      vi.advanceTimersByTime(500);
+    };
+    const letGo = (from: Element, y: number) => fireEvent(from, Object.assign(
+      new MouseEvent('pointerup', { bubbles: true, clientY: y }), { pointerId: 1, isPrimary: true },
+    ));
+    return { panel, drag, letGo, header: panel.querySelector('.sheet-header')! };
+  };
+
+  it('closes when dragged far enough, and not from the body', () => {
+    const onClose = vi.fn();
+    const { drag, letGo, header } = setup(onClose);
+    drag(screen.getByText('Body'), 400);
+    letGo(screen.getByText('Body'), 500);
+    expect(onClose).not.toHaveBeenCalled();
+    drag(header, 400);
+    letGo(header, 500);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes back up when its owner keeps it open, as with unsaved changes', () => {
+    const onClose = vi.fn(); // asks first, so the sheet stays
+    const { panel, drag, letGo, header } = setup(onClose);
+    drag(header, 400);
+    expect(panel.style.getPropertyValue('--sheet-drag')).toBe('400px');
+    letGo(header, 500);
+    vi.advanceTimersByTime(100);
+    expect(panel.style.getPropertyValue('--sheet-drag')).toBe('0px');
+  });
+});

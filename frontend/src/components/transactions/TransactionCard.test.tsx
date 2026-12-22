@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import TransactionCard from './TransactionCard';
 import type { Account, Transaction } from '../../types';
@@ -35,5 +35,34 @@ describe('TransactionCard amount colour', () => {
   it('shows money in as green', () => {
     renderCard(1835.29);
     expect(screen.getByText(/1,835\.29/)).toHaveStyle({ color: 'var(--pos)' });
+  });
+});
+
+describe('TransactionCard as a control', () => {
+  it('opens from a real button, with Delete beside it and not inside', () => {
+    const onClick = vi.fn();
+    const onDelete = vi.fn();
+    render(
+      <TransactionCard tx={tx(-5)} accounts={accounts} isDragging={false}
+        onDragStart={vi.fn()} onDragEnd={vi.fn()} onClick={onClick} onDelete={onDelete} />,
+    );
+    const row = screen.getByRole('button', { name: /Koi.*5\.00/ });
+    const remove = screen.getByRole('button', { name: 'Delete Koi' });
+    expect(row).not.toContainElement(remove);
+    fireEvent.click(row);
+    fireEvent.click(remove);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('is one checkbox in select mode, however it is tapped', () => {
+    const onToggleSelect = vi.fn();
+    render(
+      <TransactionCard tx={tx(-5)} accounts={accounts} isDragging={false} noDrag selectable onToggleSelect={onToggleSelect}
+        onDragStart={vi.fn()} onDragEnd={vi.fn()} onClick={vi.fn()} onDelete={vi.fn()} />,
+    );
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Koi'));
+    expect(onToggleSelect).toHaveBeenCalledTimes(1);
   });
 });

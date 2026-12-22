@@ -539,6 +539,10 @@ body {
     flex: 0 0 auto;
     min-width: 0;
   }
+  @media (max-width: 767px) {
+    /* The drag area: the finger moves the sheet, not the page behind it. */
+    .sheet-header { touch-action: none; }
+  }
 
   /* Under a titled header the first field sat flush against the divider. */
   .sheet-body--titled { padding-top: 16px; }
@@ -712,12 +716,13 @@ body {
     }
   }
 
-  /* Room for the fixed top bar (`.app-topbar`), derived from what it holds:
+  /* Room for the fixed top bar (`.app-topbar`), which holds three buttons at
+     every width: Add on phones, search from 768px. Derived from what it holds:
      its round buttons at the hit size, the gaps between them, its offset from
      the edge, and a little air. A fixed 10rem fell 4px short once the buttons
      grew to 44px, and Transactions' "Add" ran under the search button. */
   .topbar-safe {
-    --topbar-buttons: 2;
+    --topbar-buttons: 3;
     min-height: var(--hit-min);
     padding-right: calc(
       var(--topbar-buttons) * var(--hit-min) + (var(--topbar-buttons) - 1) * 0.5rem
@@ -746,11 +751,6 @@ body {
     border: 1px solid var(--line);
     box-shadow: var(--shadow-float);
     width: min(210px, calc(100vw - var(--safe-left) - var(--safe-right) - 2rem));
-  }
-
-  @media (min-width: 768px) {
-    /* Search joins the bar from this width (`hidden md:flex` in TopBar). */
-    .topbar-safe { --topbar-buttons: 3; }
   }
 
   .recharts-tooltip-wrapper {
@@ -1164,7 +1164,7 @@ body {
    feels like waiting. `.is-exiting` is set by BottomSheet for the few
    milliseconds it keeps the sheet mounted after `isOpen` turns false. */
 @keyframes sheetRise    { from { transform: translateY(100%); } to { transform: translateY(0); } }
-@keyframes sheetSink    { from { transform: translateY(0); } to { transform: translateY(100%); } }
+@keyframes sheetSink    { from { transform: translateY(var(--sheet-drag, 0)); } to { transform: translateY(100%); } }
 @keyframes sheetPop     { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes sheetUnpop   { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px) scale(.98); } }
 @keyframes sheetSlideIn { from { transform: translateX(calc(100% + 24px)); } to { transform: translateX(0); } }
@@ -1179,6 +1179,9 @@ body {
 .sheet-root.is-exiting { pointer-events: none; }
 .sheet-root.is-exiting .sheet-scrim { animation: sheetScrimOut 180ms ease both; }
 .bottom-sheet-panel { animation: sheetRise 340ms var(--ease-drawer) both; }
+/* Once dragged, the panel follows the finger instead of its entrance. */
+.bottom-sheet-panel[data-settled] { animation: none; transform: translateY(var(--sheet-drag, 0)); transition: transform 240ms var(--ease-drawer); }
+.bottom-sheet-panel[data-dragging] { transition: none; }
 .sheet-root.is-exiting .bottom-sheet-panel { animation: sheetSink 200ms var(--ease-exit) both; }
 .sheet-step-forward { animation: sheetStepForward 220ms var(--ease-out) both; }
 .sheet-step-back    { animation: sheetStepBack 220ms var(--ease-out) both; }
@@ -1357,6 +1360,7 @@ select.input-dark option {
   .bottom-sheet-panel,
   .sheet-root--side .bottom-sheet-panel { animation: sheetScrimIn 150ms ease both; }
   .sheet-step-forward, .sheet-step-back { animation: none; }
+  .bottom-sheet-panel[data-settled] { transition: none; }
   .typing-dot,
   .skeleton,
   .pulse-dot,
