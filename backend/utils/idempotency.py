@@ -10,6 +10,20 @@ Scoped per user so keys can never collide across tenants. TTL is 24h — long
 enough to cover any realistic retry window (offline queue draining, background
 sync) but short enough that the table stays bounded.
 
+The key is claimed *before* the endpoint runs. A phone on a waking server often
+sends the same write twice: the first request is still being worked on when the
+app gives up on it and tries again. Looking only for a finished response let
+both run and posted the entry twice. Now the repeat is told to wait
+(425 + Retry-After), and gets the first one's response once there is one.
+
+- A 2xx response is stored and replayed. An empty one (204) too, so a repeated
+  delete reads as done rather than as "not found".
+- Any other response releases the claim: nothing was stored, so a retry runs
+  the endpoint again. A stored 5xx never exists.
+- A claim older than `_CLAIM_STALE` belongs to a request that never finished,
+  because the process stopped under it. Whether it saved is unknown, so the
+  repeat is refused (409) with words a person can act on, not run again.
+
 The middleware itself is async, but its database work is not: the lookup and
 the store run in the threadpool. Blocking the event loop on a pooled
 connection would stall every other request in flight, including the ones
@@ -41,6 +55,11 @@ logger = get_logger(__name__)
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _MAX_BODY_BYTES = 512 * 1024  # 512 KB — writes larger than this bypass idempotency.
 _TTL = timedelta(hours=24)
+# `response_status` of a row whose request is still running.
+_IN_PROGRESS = 0
+# Longer than any write takes, the slow bank ones included.
+_CLAIM_STALE = timedelta(minutes=5)
+_RETRY_AFTER_SECONDS = "3"
 
 
 def _hash_request(method: str, path: str, body: bytes) -> str:
@@ -98,14 +117,23 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
         req_hash = _hash_request(request.method, request.url.path, body_bytes)
 
-        cached = await run_in_threadpool(self._lookup, user_id, key, req_hash, request.url.path)
-        if cached is not None:
-            return cached
+        answer = await run_in_threadpool(
+            self._claim, user_id, key, request.method, req_hash, request.url.path,
+        )
+        if answer is not None:
+            return answer
 
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # The endpoint failed and rolled back. A cancelled request is not an
+            # `Exception`: its outcome is unknown, so its claim is left standing.
+            await run_in_threadpool(self._release, user_id, key)
+            raise
 
-        # Only cache success-y JSON responses. Errors should be retryable.
+        # Only successful responses are kept. Errors stay retryable.
         if not (200 <= response.status_code < 300):
+            await run_in_threadpool(self._release, user_id, key)
             return response
 
         response_body_chunks: list[bytes] = []
@@ -114,11 +142,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         response_body = b"".join(response_body_chunks)
 
         media_type = response.media_type or response.headers.get("content-type", "")
-        if response_body and "json" in media_type:
-            await run_in_threadpool(
-                self._store, user_id, key, request.method, request.url.path,
-                req_hash, response.status_code, response_body,
-            )
+        if not response_body or "json" in media_type:
+            await run_in_threadpool(self._finish, user_id, key, response.status_code, response_body)
+        else:
+            await run_in_threadpool(self._release, user_id, key)
 
         return Response(
             content=response_body,
@@ -126,6 +153,39 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             headers=dict(response.headers),
             media_type=response.media_type,
         )
+
+    def _claim(self, user_id: int, key: str, method: str, req_hash: str, path: str) -> Optional[Response]:
+        """Reserve the key, or return the response to send instead of running the endpoint."""
+        # Two passes: losing the race to insert means a row now exists to read.
+        for _ in range(2):
+            answer = self._lookup(user_id, key, req_hash, path)
+            if answer is not None:
+                return answer
+            db = self._session_factory()
+            try:
+                db.add(IdempotencyKey(
+                    user_id=user_id,
+                    key=key,
+                    method=method,
+                    path=path,
+                    request_hash=req_hash,
+                    response_status=_IN_PROGRESS,
+                    response_body="",
+                    created_at=utc_now(),
+                    expires_at=utc_now() + _TTL,
+                ))
+                db.commit()
+                return None
+            except IntegrityError:
+                db.rollback()
+            except Exception as exc:
+                # Without its bookkeeping the write still runs, as it always did.
+                logger.warning("idempotency_claim_failed %s", kv(error=str(exc)))
+                db.rollback()
+                return None
+            finally:
+                db.close()
+        return self._lookup(user_id, key, req_hash, path)
 
     def _lookup(self, user_id: int, key: str, req_hash: str, path: str) -> Optional[Response]:
         """The response to send instead of running the endpoint, or None to run it."""
@@ -143,12 +203,16 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 db.commit()
                 return None
             if existing.request_hash != req_hash:
-                return Response(
-                    content=json.dumps({"detail": "Idempotency-Key reused with a different payload"}),
-                    status_code=409,
-                    media_type="application/json",
-                )
+                return self._json(409, "Idempotency-Key reused with a different payload")
+            if existing.response_status == _IN_PROGRESS:
+                if existing.created_at is not None and existing.created_at <= utc_now() - _CLAIM_STALE:
+                    return self._json(409, "An earlier try was interrupted, so this may already be saved. Check before adding it again.")
+                waiting = self._json(425, "This is still being saved.")
+                waiting.headers["Retry-After"] = _RETRY_AFTER_SECONDS
+                return waiting
             logger.info("idempotency_replay %s", kv(user_id=user_id, path=path))
+            if not existing.response_body:
+                return Response(status_code=existing.response_status)
             return Response(
                 content=existing.response_body,
                 status_code=existing.response_status,
@@ -157,29 +221,35 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         finally:
             db.close()
 
-    def _store(
-        self, user_id: int, key: str, method: str, path: str,
-        req_hash: str, status_code: int, response_body: bytes,
-    ) -> None:
+    @staticmethod
+    def _json(status_code: int, detail: str) -> Response:
+        return Response(content=json.dumps({"detail": detail}), status_code=status_code, media_type="application/json")
+
+    def _finish(self, user_id: int, key: str, status_code: int, response_body: bytes) -> None:
+        self._settle(user_id, key, {
+            "response_status": status_code,
+            "response_body": response_body.decode("utf-8", errors="replace"),
+        })
+
+    def _release(self, user_id: int, key: str) -> None:
+        self._settle(user_id, key, None)
+
+    def _settle(self, user_id: int, key: str, values: Optional[dict]) -> None:
+        """Turn the claim into a stored response, or drop it when `values` is None."""
         db = self._session_factory()
         try:
-            db.add(IdempotencyKey(
-                user_id=user_id,
-                key=key,
-                method=method,
-                path=path,
-                request_hash=req_hash,
-                response_status=status_code,
-                response_body=response_body.decode("utf-8", errors="replace"),
-                expires_at=utc_now() + _TTL,
-            ))
+            claim = db.query(IdempotencyKey).filter(
+                IdempotencyKey.user_id == user_id,
+                IdempotencyKey.key == key,
+                IdempotencyKey.response_status == _IN_PROGRESS,
+            )
+            if values is None:
+                claim.delete(synchronize_session=False)
+            else:
+                claim.update(values, synchronize_session=False)
             db.commit()
-        except IntegrityError:
-            # Another concurrent request stored the same key first — safe
-            # to ignore; the next replay will pick up their row.
-            db.rollback()
         except Exception as exc:
-            logger.warning("idempotency_store_failed %s", kv(error=str(exc)))
+            logger.warning("idempotency_settle_failed %s", kv(error=str(exc)))
             db.rollback()
         finally:
             db.close()
