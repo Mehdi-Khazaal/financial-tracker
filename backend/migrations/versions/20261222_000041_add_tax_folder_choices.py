@@ -1,7 +1,7 @@
 """What the user keeps in each year's tax folder, and which papers arrived.
 
 Revision ID: 20261222_000041
-Revises: 20261222_000038
+Revises: 20261222_000040
 
 One new table, one row per answer. The folder itself is worked out from the
 ledger each time; only the person's own choices are stored. Dropping the table
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 
 revision = "20261222_000041"
-down_revision = "20261222_000038"
+down_revision = "20261222_000040"
 branch_labels = None
 depends_on = None
 
