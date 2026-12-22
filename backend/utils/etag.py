@@ -9,6 +9,14 @@ short-circuit to a 304 in ~20ms.
 
 Weak ETags are correct here because the payload is JSON that may be
 byte-different (dict ordering) even when semantically identical.
+
+Who revalidates: `SecurityHeadersMiddleware` replaces every Cache-Control with
+`no-store`, on purpose. The app once served one person's responses, and an HTML
+page, out of a cache in front of the API, so nothing between the server and the
+page may keep a copy: not Vercel, not a proxy, not the browser's disk. That also
+means the browser never sends If-None-Match by itself. The one read big enough
+to matter, the ledger (`GET /transactions`), is revalidated by our own client
+from the copy it already holds (`utils/api.ts`), with an ETag over the body.
 """
 
 from __future__ import annotations
@@ -58,6 +66,11 @@ def compute_user_etag(db: Session, user_id: int, models: Sequence[type]) -> str:
     return _hash_parts(parts)
 
 
+def body_etag(body: bytes) -> str:
+    """A digest of the exact response body, for reads where a stale answer is unacceptable."""
+    return hashlib.sha256(body).hexdigest()[:32]
+
+
 def check_etag(request: Request, etag: str) -> bool:
     """Return True when the client already has the current version (send 304)."""
     inm = request.headers.get("if-none-match")
@@ -73,6 +86,5 @@ def check_etag(request: Request, etag: str) -> bool:
 def set_etag_headers(response: Response, etag: str) -> None:
     """Attach the standard weak-ETag + Cache-Control pair to a mutable response."""
     response.headers["ETag"] = f'W/"{etag}"'
-    # `no-cache` forces revalidation on every request but permits the browser
-    # to store the last body and reuse it on a 304 — exactly what we want.
+    # Overwritten with `no-store` in the running app; see the module docstring.
     response.headers["Cache-Control"] = "private, no-cache"

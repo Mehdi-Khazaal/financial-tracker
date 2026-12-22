@@ -78,6 +78,10 @@ def security_headers(*, production: bool | None = None) -> dict[str, str]:
     cached, and — mirroring the front end's own CSP — nothing embedded here may
     load a script from anywhere. HSTS is production-only because the local
     dev server is plain HTTP.
+
+    `no-store` wins over any Cache-Control a router sets, deliberately: nothing
+    in front of the API, and no disk, may keep a copy of someone's money. What
+    that costs, and who revalidates instead, is explained in `utils/etag.py`.
     """
     if production is None:
         production = is_production()

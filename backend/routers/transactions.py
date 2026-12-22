@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Query
+from pydantic import TypeAdapter
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import func, or_
 from typing import List, Optional
@@ -15,8 +16,11 @@ from services import splits as split_service
 from services import transfer_suggestions
 from services.ledger import LedgerResourceNotFound, LedgerService
 from utils.auth import get_current_user
+from utils.etag import body_etag, check_etag
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
+
+_ROWS = TypeAdapter(List[TransactionResponse])
 
 
 def search_clause(text: str):
@@ -65,6 +69,7 @@ def create_transaction(tx: TransactionCreate, db: Session = Depends(get_db), cur
 
 @router.get("/", response_model=List[TransactionResponse])
 def get_transactions(
+    request: Request,
     account_id: Optional[int] = Query(None),
     category_id: Optional[int] = Query(None),
     type: Optional[str] = Query(None),
@@ -110,13 +115,23 @@ def get_transactions(
         ))
     # Split lines and collection links ride along in one extra query each for
     # the whole page, so the client needs no request per row.
-    return (
+    rows = (
         q.options(selectinload(Transaction.splits), selectinload(Transaction.collection_links))
         .order_by(Transaction.transaction_date.desc(), Transaction.created_at.desc())
         .offset(skip)
         .limit(limit)
         .all()
     )
+    # The ETag is a hash of the rows being sent, not of timestamps: an edit, a
+    # delete, a split or a collection change all alter the bytes, so a 304 can
+    # never stand for a ledger that moved. The query still runs; what is saved
+    # is sending the whole history to a phone that already has it.
+    body = _ROWS.dump_json(_ROWS.validate_python(rows, from_attributes=True), by_alias=True)
+    etag = body_etag(body)
+    headers = {"ETag": f'W/"{etag}"'}
+    if check_etag(request, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.get("/transfer-suggestions", response_model=List[TransferSuggestionResponse])

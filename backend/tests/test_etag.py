@@ -59,3 +59,47 @@ def test_assets_etag_varies_with_asset_class_filter(client, auth_headers):
     )
     assert all_etag and filtered_etag
     assert all_etag != filtered_etag
+
+
+def test_transactions_etag_changes_on_every_kind_of_change(client, auth_headers, account):
+    """A 304 must never stand for a ledger that moved, whatever moved it."""
+    def post(path, body):
+        response = client.post(path, json=body, headers=auth_headers)
+        assert response.status_code in (200, 201), response.text
+        return response.json()
+
+    def tx(amount):
+        return post("/transactions/", {
+            "account_id": account.id, "amount": amount, "description": "Shop", "transaction_date": "2026-03-10",
+        })
+
+    first, second = tx(-20), tx(-5)
+    food = post("/categories/", {"name": "ETag food", "type": "expense", "color": "#111111"})
+    fun = post("/categories/", {"name": "ETag fun", "type": "expense", "color": "#222222"})
+    trip = post("/collections/", {"name": "ETag trip"})
+    seen = []
+
+    def changed():
+        response = client.get("/transactions/", headers={**auth_headers, "If-None-Match": seen[-1] if seen else '"none"'})
+        assert response.status_code == 200
+        seen.append(_get_etag(response.headers))
+        again = client.get("/transactions/", headers={**auth_headers, "If-None-Match": seen[-1]})
+        assert again.status_code == 304 and again.content == b""
+
+    changed()
+    url = f"/transactions/{first['id']}"
+    for change in (
+        lambda: client.put(url, json={"description": "Shop 2"}, headers=auth_headers),
+        lambda: client.put(url, json={"category_id": food["id"]}, headers=auth_headers),
+        lambda: client.put(f"{url}/splits", json={"splits": [
+            {"category_id": food["id"], "amount": "-12.00"}, {"category_id": fun["id"], "amount": "-8.00"},
+        ]}, headers=auth_headers),
+        lambda: client.put(f"{url}/splits", json={"splits": [
+            {"category_id": food["id"], "amount": "-13.00"}, {"category_id": fun["id"], "amount": "-7.00"},
+        ]}, headers=auth_headers),
+        lambda: client.delete(f"{url}/splits", headers=auth_headers),
+        lambda: client.put(f"{url}/collections", json={"collection_ids": [trip["id"]]}, headers=auth_headers),
+        lambda: client.delete(f"/transactions/{second['id']}", headers=auth_headers),
+    ):
+        assert change().status_code in (200, 204)
+        changed()
