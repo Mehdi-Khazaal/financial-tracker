@@ -1,7 +1,8 @@
 """Which tier answers a question, and which server-side tools ride along."""
 
 from models.auth import User
-from routers.assistant import WEB_SEARCH_MAX_USES, _clean_timezone
+from routers.assistant import MODEL, WEB_SEARCH_MAX_USES, _clean_timezone
+from routers.assistant.model_specs import SPECS
 
 
 # Anything asking for judgement, a projection, or outside-world data earns the
@@ -52,7 +53,7 @@ def _route_request(message: str) -> str:
     return "standard"
 
 
-def _server_tools(user: User) -> list[dict]:
+def _server_tools(user: User, model: str = MODEL) -> list[dict]:
     """Web search runs on Anthropic's infrastructure.
 
     Results arrive inside the same response, so it never reaches the client-side
@@ -60,7 +61,7 @@ def _server_tools(user: User) -> list[dict]:
     "current mortgage rates" should not silently mean a different country.
     """
     tool: dict = {
-        "type": "web_search_20260209",
+        "type": SPECS[model].web_search,
         "name": "web_search",
         "max_uses": WEB_SEARCH_MAX_USES,
     }

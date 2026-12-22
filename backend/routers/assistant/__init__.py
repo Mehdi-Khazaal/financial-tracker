@@ -11,13 +11,16 @@ registry; the behaviour lives in the submodules and is re-exported here so
 
 - `helpers`        JSON, date and text helpers, visual blocks
 - `tools`          read + analytical tool implementations, READ/WRITE registries
+- `readers`        the paycheck plan, the year, categories and bank connections
+- `model_specs`    prices and accepted parameters per model, and the tier overrides
 - `routing`        tier selection (quick / standard / deep) and server tools
 - `schemas`        tool schemas sent to Claude, request bodies, action summaries
 - `prompt`         the cached system prompt and message assembly
 - `pending`        confirmation tokens for proposed writes
 - `usage`          token accounting and pricing
 - `conversations`  conversation, memory and briefing routes
-- `chat`           the `/chat` loop and `/execute`
+- `turn`           one answer: the model loop, its tools and its deadline
+- `chat`           the `/chat` route and `/execute`
 """
 
 from decimal import Decimal
@@ -29,40 +32,36 @@ from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Sonnet 5 with adaptive thinking: the assistant has to reason across the
-# ledger, live market data, and projections, which Haiku cannot do at all.
-MODEL = "claude-sonnet-5"
-# Haiku carries the "quick" tier. It cannot think, and it does not support the
-# effort parameter or the _20260209 web-search tool, so that tier is restricted
-# to plain ledger lookups where none of that is needed.
-FAST_MODEL = "claude-haiku-4-5"
+# Reasoning across the ledger, live market data and projections. Any model named
+# here or in the environment needs a row in `model_specs`, which holds its
+# prices and the request parameters it accepts.
+MODEL = "claude-sonnet-5-6"
+# The "quick" tier: plain ledger lookups, readers only, no search.
+FAST_MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 8000
-EFFORT = "high"
 
 # Thinking tokens dominate output cost, so depth is chosen per question rather
-# than paying for deep reasoning on "what's my balance".
+# than paying for deep reasoning on "what's my balance". The model is the
+# default; `ASSISTANT_MODEL_<TIER>` overrides it. Effort is sent only to a model
+# that takes it.
 TIERS = {
-    "quick": {"model": FAST_MODEL, "effort": None, "thinking": False},
-    "standard": {"model": MODEL, "effort": "medium", "thinking": True},
-    "deep": {"model": MODEL, "effort": "high", "thinking": True},
+    "quick": {"model": FAST_MODEL, "effort": "low"},
+    "standard": {"model": MODEL, "effort": "medium"},
+    "deep": {"model": MODEL, "effort": "high"},
 }
 
-# USD per million tokens. Sonnet 5 input/output is the promotional rate that
-# runs to 2026-08-31; it reverts to 3.00/15.00 after that, so update this then.
-MODEL_PRICING = {
-    "claude-sonnet-5": {"input": Decimal("2.00"), "output": Decimal("10.00")},
-    "claude-haiku-4-5": {"input": Decimal("1.00"), "output": Decimal("5.00")},
-}
-# Cache reads are ~0.1x the input rate; writes carry a ~1.25x premium at the
-# default 5-minute TTL. This is what makes the cached prefix worth the layout.
-CACHE_READ_MULTIPLIER = Decimal("0.1")
-CACHE_WRITE_MULTIPLIER = Decimal("1.25")
-# Web search is metered per search, so cap it per turn.
+# Web search is metered per search, so cap it per request.
 WEB_SEARCH_MAX_USES = 6
 # Server-side tools can hand back `pause_turn` when their own loop hits a
 # limit; re-sending resumes it. Bounded so a wedged turn cannot spin.
 MAX_PAUSE_RESUMES = 3
 MAX_TOOL_ITERATIONS = 12
+# Requests reach the server through a Vercel rewrite that gives up after about
+# 120 seconds. Past that the browser shows a failure although the answer is
+# saved, so a turn finishes inside it with whatever it has. The last
+# FINISH_RESERVE_SECONDS are kept for writing the answer.
+TURN_DEADLINE_SECONDS = 100
+FINISH_RESERVE_SECONDS = 30
 MAX_HISTORY_MESSAGES = 30
 MAX_MESSAGE_CHARS = 4000
 MAX_REPLY_CHARS = 12000

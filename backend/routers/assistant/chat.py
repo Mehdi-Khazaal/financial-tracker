@@ -1,7 +1,9 @@
 """The chat loop and the confirmed-write executor."""
 
 import os
+import time
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
@@ -21,22 +23,22 @@ from models.database import (
 from routers.assistant import (
     MAX_CONVERSATIONS,
     MAX_HISTORY_MESSAGES,
-    MAX_PAUSE_RESUMES,
     MAX_REPLY_CHARS,
-    MAX_TOKENS,
-    MAX_TOOL_ITERATIONS,
     TIERS,
+    TURN_DEADLINE_SECONDS,
     _clean_timezone,
     _user_today,
 )
-from routers.assistant.helpers import _clean_text, _dump, _num, _parse_date, _visual_block_for_tool
+from routers.assistant.helpers import _clean_text, _num, _parse_date
+from routers.assistant.model_specs import model_for
 from routers.assistant.pending import _consume_pending_action, _register_pending_action
 from routers.assistant.prompt import _assemble_messages, _build_system_blocks, _live_context_text
 from routers.assistant.routing import QUICK_TOOL_NAMES, _route_request, _server_tools
 from routers.assistant.schemas import ChatRequest, ExecuteRequest, _action_summary, _tool_schemas
-from routers.assistant.tools import READ_TOOLS, WRITE_TOOLS, _save_memory, _untrusted_tool_result
+from routers.assistant.tools import WRITE_TOOLS, _save_memory
+from routers.assistant.turn import Turn
 from routers.assistant.conversations import _get_conversation, _prune_conversation_messages
-from routers.assistant.usage import _accumulate_usage, _collect_sources, _price_usage
+from routers.assistant.usage import _price_usage
 from services import assistant_usage
 from services.ledger import LedgerResourceNotFound, LedgerService
 from utils.auth import get_current_user
@@ -56,6 +58,7 @@ def chat(
     current_user: User = Depends(get_current_user),
 ):
     del request
+    deadline = time.monotonic() + TURN_DEADLINE_SECONDS
     message = (req.message or "").strip()
     if not message:
         raise HTTPException(status_code=400, detail="Message is empty")
@@ -115,146 +118,36 @@ def chat(
     # deep thinking, and an investment question must not be answered without it.
     tier_name = _route_request(message)
     tier = TIERS[tier_name]
-    model = tier["model"]
+    model = model_for(tier_name, tier["model"])
 
     system_blocks = _build_system_blocks(db, current_user)
     if tier_name == "quick":
-        # Haiku cannot use the _20260209 search tool, and a plain ledger lookup
-        # has no reason to reach the web — so the quick tier gets readers only.
+        # A plain ledger lookup has no reason to reach the web or change anything.
         tools = _tool_schemas(QUICK_TOOL_NAMES)
     else:
         # Server tools last so the schema list stays byte-stable for the cache.
-        tools = _tool_schemas() + _server_tools(current_user)
+        tools = _tool_schemas() + _server_tools(current_user, model)
 
-    request_kwargs: dict = {}
-    if tier["thinking"]:
-        request_kwargs["thinking"] = {"type": "adaptive"}
-    if tier["effort"]:
-        # Haiku rejects output_config.effort outright, hence the guard.
-        request_kwargs["output_config"] = {"effort": tier["effort"]}
-
-    pending_actions: list[dict] = []
-    visual_blocks: list[dict] = []
-    sources: list[dict] = []
-    usage_totals = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cache_read_input_tokens": 0,
-        "cache_creation_input_tokens": 0,
-        "web_searches": 0,
-    }
-
-    # Streaming, and a long timeout: adaptive thinking plus web search makes a
-    # turn far slower than the old 30s non-streaming call could survive.
-    client = anthropic.Anthropic(api_key=api_key, timeout=300.0, max_retries=1)
-    response = None
-    pause_resumes = 0
+    turn = Turn(db, current_user, model=model, effort=tier["effort"], deadline=deadline)
     try:
-        for _ in range(MAX_TOOL_ITERATIONS):
-            with client.messages.stream(
-                model=model,
-                max_tokens=MAX_TOKENS,
-                system=system_blocks,
-                tools=tools,
-                messages=api_messages,
-                # Auto-places the fourth breakpoint on the last cacheable block,
-                # so each loop iteration reads the previous iteration's prefix.
-                cache_control={"type": "ephemeral"},
-                **request_kwargs,
-            ) as stream:
-                response = stream.get_final_message()
-
-            _accumulate_usage(usage_totals, response)
-            _collect_sources(response, sources)
-
-            if response.stop_reason == "refusal":
-                logger.warning("assistant_refusal %s", kv(user_id=user_id))
-                break
-
-            # Server-side tools run their own loop inside the response. When it
-            # hits an iteration cap the turn pauses; re-sending resumes it.
-            if response.stop_reason == "pause_turn":
-                if pause_resumes >= MAX_PAUSE_RESUMES:
-                    break
-                pause_resumes += 1
-                api_messages.append({"role": "assistant", "content": response.content})
-                continue
-
-            if response.stop_reason != "tool_use":
-                break
-
-            # Echo content back verbatim — thinking blocks must survive intact
-            # alongside the tool_use blocks they belong to.
-            api_messages.append({"role": "assistant", "content": response.content})
-            tool_results = []
-            for tool_block in response.content:
-                # Skips thinking, text, and the server_tool_use /
-                # web_search_tool_result pairs, which are already resolved.
-                if tool_block.type != "tool_use":
-                    continue
-                name, tool_input = tool_block.name, dict(tool_block.input or {})
-                if name in WRITE_TOOLS:
-                    pending_actions.append(
-                        {
-                            "tool": name,
-                            "input": tool_input,
-                            "summary": _action_summary(name, tool_input),
-                        }
-                    )
-                    result_str = (
-                        "Proposed and surfaced to the user for confirmation. It is NOT executed yet — "
-                        "do not say it is done. Briefly tell the user what you prepared and ask them to confirm."
-                    )
-                elif name in READ_TOOLS:
-                    try:
-                        tool_result = READ_TOOLS[name](db, current_user, **tool_input)
-                        result_str = _untrusted_tool_result(name, _dump(tool_result))
-                        visual_block = _visual_block_for_tool(
-                            name, tool_input, tool_result, as_of=_user_today(current_user)
-                        )
-                        if visual_block:
-                            visual_blocks.append(visual_block)
-                    except HTTPException as exc:
-                        result_str = _dump({"error": exc.detail})
-                    except (SQLAlchemyError, TypeError, ValueError) as exc:
-                        db.rollback()
-                        logger.exception(
-                            "assistant_tool_error %s",
-                            kv(tool=name, error=str(exc), user_id=user_id),
-                        )
-                        result_str = _dump({"error": "The requested ledger data could not be read."})
-                else:
-                    result_str = _dump({"error": f"Unknown tool {name}"})
-                tool_results.append({"type": "tool_result", "tool_use_id": tool_block.id, "content": result_str})
-            # An empty content array is rejected by the API, so only continue
-            # the loop when at least one client-side tool actually ran.
-            if not tool_results:
-                break
-            api_messages.append({"role": "user", "content": tool_results})
-    except anthropic.APIError as exc:
+        turn.run(anthropic, api_key, system=system_blocks, tools=tools, messages=api_messages)
+    except Exception as exc:
         db.rollback()
-        logger.warning("assistant_api_error %s", kv(error=str(exc), user_id=user_id))
+        # The provider bills what it had already read and written, so an answer
+        # that failed counts against today's caps like one that arrived.
+        assistant_usage.record_turn(db, current_user, turn.cost)
+        if not isinstance(exc, (anthropic.APIError, httpx.HTTPError)):
+            raise
+        logger.warning("assistant_api_error %s", kv(error=str(exc), user_id=user_id, cost_usd=turn.cost))
         raise HTTPException(status_code=502, detail="The AI service returned an error. Please try again.")
 
-    if response is None:
-        db.rollback()
-        raise HTTPException(status_code=502, detail="The AI service returned no response. Please try again.")
+    reply = turn.reply()[:MAX_REPLY_CHARS]
+    pending_actions = turn.pending_actions
 
-    reply = "".join(getattr(b, "text", "") for b in response.content if b.type == "text").strip()
-    if not reply:
-        if pending_actions:
-            reply = "Done."
-        elif response.stop_reason == "refusal":
-            reply = "I can't help with that particular request. Try rephrasing it, or ask me something else."
-        else:
-            reply = "I'm not sure how to help with that — could you rephrase?"
-
-    reply = reply[:MAX_REPLY_CHARS]
-
-    usage_summary = _price_usage(usage_totals, model)
+    usage_summary = _price_usage(turn.usage, model)
     # Count the turn against today's caps whatever the reply looked like: the
     # tokens were spent either way.
-    assistant_usage.record_turn(db, current_user, usage_summary["estimated_cost_usd"])
+    assistant_usage.record_turn(db, current_user, turn.cost)
     # A cache_hit_rate near zero on a long conversation means the prefix is being
     # invalidated — the cheapest possible signal that the layout has regressed.
     logger.info(
@@ -266,6 +159,7 @@ def chat(
             cache_hit_pct=usage_summary["cache_hit_rate_pct"],
             cost_usd=usage_summary["estimated_cost_usd"],
             searches=usage_summary["web_searches"],
+            out_of_time=turn.out_of_time,
         ),
     )
 
@@ -299,8 +193,8 @@ def chat(
         "title": conv.title,
         "reply": reply,
         "pending_actions": pending_actions,
-        "visual_blocks": visual_blocks[-4:],
-        "sources": sources[:8],
+        "visual_blocks": turn.visual_blocks[-4:],
+        "sources": turn.sources[:8],
         "tier": tier_name,
         "usage": usage_summary,
     }

@@ -1,25 +1,45 @@
 """Token accounting, pricing, and citation collection for one turn."""
 
 from decimal import Decimal
+from typing import Optional
 
-from routers.assistant import CACHE_READ_MULTIPLIER, CACHE_WRITE_MULTIPLIER, MODEL, MODEL_PRICING
+from routers.assistant import MODEL
+from routers.assistant.model_specs import SPECS, price
 from utils.logging import get_logger, kv
 
 logger = get_logger(__name__)
 
 
-def _accumulate_usage(totals: dict, response) -> None:
-    """Sum token counters across every API call made for one user turn."""
+def _new_totals() -> dict:
+    return {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "web_searches": 0,
+        "cost_usd": Decimal("0"),
+    }
+
+
+def _accumulate_usage(totals: dict, response, model: Optional[str] = None) -> None:
+    """Add one API response to the turn's counters, and its price when `model` is given."""
     usage = getattr(response, "usage", None)
     if usage is None:
         return
-    totals["input_tokens"] += getattr(usage, "input_tokens", 0) or 0
-    totals["output_tokens"] += getattr(usage, "output_tokens", 0) or 0
-    totals["cache_read_input_tokens"] += getattr(usage, "cache_read_input_tokens", 0) or 0
-    totals["cache_creation_input_tokens"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
-    server_use = getattr(usage, "server_tool_use", None)
-    if server_use is not None:
-        totals["web_searches"] += getattr(server_use, "web_search_requests", 0) or 0
+    counts = {
+        key: getattr(usage, key, 0) or 0
+        for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    }
+    searches = getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0) or 0
+    for key, count in counts.items():
+        totals[key] += count
+    totals["web_searches"] += searches
+    if model is not None:
+        totals["cost_usd"] += price(
+            model, input_tokens=counts["input_tokens"], output_tokens=counts["output_tokens"],
+            cache_read=counts["cache_read_input_tokens"], cache_write=counts["cache_creation_input_tokens"],
+            web_searches=searches,
+        )
 
 
 def _price_usage(totals: dict, model: str) -> dict:
@@ -27,19 +47,17 @@ def _price_usage(totals: dict, model: str) -> dict:
 
     `cache_hit_rate` is the number to watch: if it falls toward zero on a
     multi-turn conversation, something has started invalidating the prefix.
-    Web searches are metered separately by Anthropic and are reported as a count
-    rather than folded into this figure.
+    The cost includes web searches. It is the sum of the responses' own prices
+    when they were counted one by one; bare totals are priced as one request.
     """
-    rates = MODEL_PRICING.get(model, MODEL_PRICING[MODEL])
-    per_token_in = rates["input"] / Decimal(1_000_000)
-    per_token_out = rates["output"] / Decimal(1_000_000)
-
-    cost = (
-        Decimal(totals["input_tokens"]) * per_token_in
-        + Decimal(totals["output_tokens"]) * per_token_out
-        + Decimal(totals["cache_read_input_tokens"]) * per_token_in * CACHE_READ_MULTIPLIER
-        + Decimal(totals["cache_creation_input_tokens"]) * per_token_in * CACHE_WRITE_MULTIPLIER
-    )
+    cost = totals.get("cost_usd")
+    if cost is None:
+        cost = price(
+            model if model in SPECS else MODEL,
+            input_tokens=totals["input_tokens"], output_tokens=totals["output_tokens"],
+            cache_read=totals["cache_read_input_tokens"], cache_write=totals["cache_creation_input_tokens"],
+            web_searches=totals["web_searches"],
+        )
     billed_input = totals["input_tokens"] + totals["cache_read_input_tokens"]
     hit_rate = (Decimal(totals["cache_read_input_tokens"]) / Decimal(billed_input) * 100) if billed_input else Decimal(0)
 

@@ -89,3 +89,9 @@ services:
         value: "150"
       - key: ASSISTANT_DAILY_COST_CAP_USD # per user per day; 0 disables
         value: "3.00"
+      - key: ASSISTANT_GLOBAL_DAILY_COST_CAP_USD # everyone together per day; 0 disables
+        value: "10.00"
+      # Optional, one per tier: ASSISTANT_MODEL_QUICK, ASSISTANT_MODEL_STANDARD and
+      # ASSISTANT_MODEL_DEEP. Unset uses claude-haiku-5-5 (quick) and
+      # claude-sonnet-5-6 (the other two). Also accepted: claude-haiku-4-5 and
+      # claude-sonnet-5, the models before December 2026. Anything else is ignored.

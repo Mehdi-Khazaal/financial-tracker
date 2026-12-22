@@ -7,7 +7,9 @@ record an admin can read. Both come from one small table with one row per
 
 Caps are environment settings so they can be tuned without a deploy:
 `ASSISTANT_DAILY_TURN_CAP` (default 150) and `ASSISTANT_DAILY_COST_CAP_USD`
-(default 3.00). A cap of 0 disables that limit. "Day" is the user's own
+(default 3.00) are per person; `ASSISTANT_GLOBAL_DAILY_COST_CAP_USD` (default
+10.00) is what everyone together may spend on one date. A cap of 0 disables
+that limit. An answer that failed counts too: the provider billed it. "Day" is the user's own
 calendar day so the reset happens at their midnight, not the server's.
 """
 
@@ -45,6 +47,10 @@ def cost_cap() -> Decimal:
     return max(Decimal("0"), _decimal_env("ASSISTANT_DAILY_COST_CAP_USD", "3.00"))
 
 
+def global_cost_cap() -> Decimal:
+    return max(Decimal("0"), _decimal_env("ASSISTANT_GLOBAL_DAILY_COST_CAP_USD", "10.00"))
+
+
 def _row(db: Session, user_id: int, day: date) -> Optional[AssistantUsageDaily]:
     return (
         db.query(AssistantUsageDaily)
@@ -64,7 +70,7 @@ def usage_today(db: Session, user: User) -> dict:
 
 
 def enforce_caps(db: Session, user: User) -> None:
-    """Raise 429 when today's usage is already at either cap."""
+    """Raise 429 when today's usage is already at a cap, this person's or everyone's."""
     current = usage_today(db, user)
     if current["turn_cap"] and current["turns"] >= current["turn_cap"]:
         raise HTTPException(
@@ -76,6 +82,18 @@ def enforce_caps(db: Session, user: User) -> None:
             status_code=429,
             detail="Daily assistant budget reached. It resets at midnight.",
         )
+    everyone = global_cost_cap()
+    if everyone:
+        spent = (
+            db.query(func.coalesce(func.sum(AssistantUsageDaily.cost_usd), 0))
+            .filter(AssistantUsageDaily.day == user_today(user))
+            .scalar()
+        )
+        if Decimal(str(spent)) >= everyone:
+            raise HTTPException(
+                status_code=429,
+                detail="The assistant has reached today's spending limit for this service. It resets at midnight.",
+            )
 
 
 def record_turn(db: Session, user: User, cost_usd) -> None:
@@ -85,8 +103,10 @@ def record_turn(db: Session, user: User, cost_usd) -> None:
     if row is None:
         row = AssistantUsageDaily(user_id=user.id, day=day, turns=0, cost_usd=Decimal("0"))
         db.add(row)
-    row.turns = (row.turns or 0) + 1
-    row.cost_usd = Decimal(str(row.cost_usd or 0)) + Decimal(str(cost_usd or 0))
+        db.flush()
+    # Added in the database, so two answers finishing together both count.
+    row.turns = AssistantUsageDaily.turns + 1
+    row.cost_usd = AssistantUsageDaily.cost_usd + Decimal(str(cost_usd or 0))
     db.commit()
 
 

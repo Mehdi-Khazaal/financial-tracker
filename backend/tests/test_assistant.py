@@ -476,14 +476,12 @@ def test_router_defaults_to_standard_when_unsure():
 
 
 def test_quick_tier_excludes_search_analytics_and_writes():
-    """Haiku cannot use the _20260209 search tool or the effort parameter."""
     quick = {schema["name"] for schema in assistant._tool_schemas(assistant.QUICK_TOOL_NAMES)}
 
     assert quick == set(assistant.QUICK_TOOL_NAMES)
     assert not quick & assistant.WRITE_TOOLS
     assert "simulate_scenario" not in quick
-    assert assistant.TIERS["quick"]["effort"] is None
-    assert assistant.TIERS["quick"]["thinking"] is False
+    assert assistant.TIERS["quick"]["effort"] == "low"
     assert assistant.TIERS["quick"]["model"] == assistant.FAST_MODEL
 
 
@@ -630,11 +628,26 @@ def test_deep_turn_requests_thinking_effort_and_the_cache_breakpoint(
     assert any(tool.get("type", "").startswith("web_search") for tool in sent["tools"])
 
 
-def test_quick_turn_omits_effort_and_thinking_that_haiku_rejects(
+def test_quick_turn_thinks_little_and_never_searches(client, auth_headers, monkeypatch):
+    captured: list = []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setitem(sys.modules, "anthropic", _fake_anthropic(captured))
+
+    client.post("/assistant/chat", headers=auth_headers, json={"message": "What's my balance?"})
+
+    sent = captured[0]
+    assert sent["model"] == "claude-haiku-5-5"
+    assert sent["thinking"] == {"type": "adaptive"}
+    assert sent["output_config"] == {"effort": "low"}
+    assert not any(tool.get("type", "").startswith("web_search") for tool in sent["tools"])
+
+
+def test_quick_turn_on_haiku_4_5_omits_effort_and_thinking_it_rejects(
     client, auth_headers, monkeypatch
 ):
     """Sending output_config.effort to Haiku 4.5 is an API error, so it must not appear."""
     captured: list = []
+    monkeypatch.setenv("ASSISTANT_MODEL_QUICK", "claude-haiku-4-5")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setitem(sys.modules, "anthropic", _fake_anthropic(captured))
 
@@ -644,10 +657,10 @@ def test_quick_turn_omits_effort_and_thinking_that_haiku_rejects(
 
     assert response.json()["tier"] == "quick"
     sent = captured[0]
-    assert sent["model"] == assistant.FAST_MODEL
+    assert sent["model"] == "claude-haiku-4-5"
     assert "output_config" not in sent
     assert "thinking" not in sent
-    # No web search on the quick tier — Haiku cannot use the _20260209 variant.
+    # No web search on the quick tier: a lookup never needs the web.
     assert not any(tool.get("type", "").startswith("web_search") for tool in sent["tools"])
     assert len(sent["tools"]) == len(assistant.QUICK_TOOL_NAMES)
 
