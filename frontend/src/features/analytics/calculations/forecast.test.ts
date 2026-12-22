@@ -2,6 +2,7 @@ import type { Account, Category, RecurringTransaction, Transaction } from '../..
 import { resolvePeriod } from '../period';
 import { calculateForecast, openDueDates } from './forecast';
 import { calculatePeriodMetrics } from './metrics';
+import { payerRhythms, recurringPayerPairs } from './paychecks';
 import { buildClassificationContext } from './transactions';
 
 const accounts: Account[] = [
@@ -50,6 +51,18 @@ describe('openDueDates', () => {
     const pay = rec({ amount: 900, description: 'Payroll', next_date: '2026-12-07' });
     expect(openDueDates(pay, [], TODAY, END)).toEqual(['2026-12-07']);
     expect(openDueDates(pay, [], '2026-12-11', END)).toEqual([]);
+  });
+
+  it('uses the paycheck pairing when late pay lands under another name', () => {
+    const pay = rec({ amount: 1000, description: 'My salary', period: 'biweekly', next_date: '2026-12-07' });
+    const history = [
+      tx('2026-10-26', 1000, 'ACME PAYROLL'), tx('2026-11-09', 1000, 'ACME PAYROLL'),
+      tx('2026-11-23', 1000, 'ACME PAYROLL'), tx('2026-12-08', 1000, 'ACME PAYROLL'),
+    ];
+    const pairedPayer = recurringPayerPairs(payerRhythms(history, ctx, TODAY), [pay]).get(pay.id);
+    expect(pairedPayer).toBe('acme payroll');
+    // The late December 7 pay is satisfied; the next ordinary payday remains.
+    expect(openDueDates(pay, history, TODAY, END, pairedPayer)).toEqual(['2026-12-21']);
   });
 });
 

@@ -50,7 +50,7 @@ import {
 } from './transactions';
 import { PAY_GRACE_DAYS, addDays, daysApart, dueDates } from '../../recurring/schedule';
 import { activeRecurringExpenses } from './recurring';
-import { expectedPaychecks, payerRhythms } from './paychecks';
+import { expectedPaychecks, payerRhythms, recurringPayerPairs } from './paychecks';
 
 const MIN_DAYS_ELAPSED = 5;
 const MIN_MONTHS = 3;
@@ -92,6 +92,7 @@ const EARLY_POST_DAYS = 3;
  */
 export function openDueDates(
   rec: RecurringTransaction, transactions: Transaction[], todayKey: string, end: string,
+  pairedPayerKey?: string,
 ): string[] {
   const isIncome = Number(rec.amount) > 0;
   const monthStart = `${todayKey.slice(0, 7)}-01`;
@@ -104,11 +105,11 @@ export function openDueDates(
 
   // A charge already in the ledger that the server has not matched to its bill
   // yet. The bill's last matched payment has moved `next_date` on by itself.
-  const key = normalizeMerchantName(rec.description);
+  const keys = new Set([normalizeMerchantName(rec.description), pairedPayerKey].filter(Boolean));
   const since = addDays(due[0], -EARLY_POST_DAYS);
-  const posted = key
+  const posted = keys.size > 0
     ? transactions
-      .filter(t => merchantKeyOf(t) === key && (Number(t.amount) > 0) === isIncome)
+      .filter(t => keys.has(merchantKeyOf(t)) && (Number(t.amount) > 0) === isIncome)
       .map(t => t.transaction_date.slice(0, 10))
       .filter(on => on >= since && on <= todayKey && on > (rec.last_paid_date?.slice(0, 10) ?? ''))
       .sort()
@@ -209,12 +210,15 @@ export function calculateForecast(inputs: ForecastInputs): Forecast {
   const incomeIsRegular = medianIncome > 0
     && incomes.every(v => Math.abs(v - medianIncome) <= medianIncome * 0.35);
 
+  const rhythms = payerRhythms(transactions, ctx, todayKey);
+  const payerPairs = recurringPayerPairs(rhythms, recurring);
   const scheduledIncome = recurring
     .filter(r => r.is_active && Number(r.amount) > 0)
-    .reduce((sum, r) => sum + Number(r.amount) * openDueDates(r, transactions, todayKey, period.end).length, 0);
+    .reduce((sum, r) => sum + Number(r.amount) * openDueDates(
+      r, transactions, todayKey, period.end, payerPairs.get(r.id),
+    ).length, 0);
 
   // Paychecks still due, from the rhythm of past pay.
-  const rhythms = payerRhythms(transactions, ctx, todayKey);
   const paychecks = expectedPaychecks(rhythms, todayKey, period.end, recurring);
   const sumOf = (pick: (p: (typeof paychecks)[number]) => number) => paychecks.reduce((s, p) => s + pick(p), 0);
   const expectedPay = sumOf(p => p.typical);

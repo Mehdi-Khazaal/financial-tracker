@@ -151,18 +151,38 @@ function sameAsPayer(rec: RecurringTransaction, payer: PayerRhythm): boolean {
     .some(due => Math.abs(daysBetween(due, next)) <= PAY_GRACE_DAYS);
 }
 
+/** The detected payer represented by each recurring-income row, one to one. */
+export function recurringPayerPairs(
+  rhythms: PayerRhythm[], recurring: RecurringTransaction[],
+): Map<number, string> {
+  const income = recurring.filter(r => r.is_active && Number(r.amount) > 0);
+  const pairs = new Map<number, string>();
+  const used = new Set<string>();
+
+  for (const payer of rhythms) {
+    const rec = income.find(row => normalizeMerchantName(row.description) === payer.key);
+    if (rec) { pairs.set(rec.id, payer.key); used.add(payer.key); }
+  }
+  // A duplicate direct declaration must not be reused to claim another payer.
+  const spare = income.filter(row => !rhythms.some(
+    payer => payer.key === normalizeMerchantName(row.description),
+  ));
+  for (const payer of rhythms) {
+    if (used.has(payer.key)) continue;
+    const index = spare.findIndex(row => sameAsPayer(row, payer));
+    if (index >= 0) {
+      const [rec] = spare.splice(index, 1);
+      pairs.set(rec.id, payer.key);
+      used.add(payer.key);
+    }
+  }
+  return pairs;
+}
+
 /** Payers no recurring income entry already speaks for. An entry speaks for one payer. */
 export function undeclaredPayers(rhythms: PayerRhythm[], recurring: RecurringTransaction[]): PayerRhythm[] {
-  const income = recurring.filter(r => r.is_active && Number(r.amount) > 0);
-  const named = new Set(income.map(r => normalizeMerchantName(r.description)).filter(Boolean));
-  const spare = income.filter(r => !rhythms.some(p => p.key === normalizeMerchantName(r.description)));
-  return rhythms.filter(payer => {
-    if (named.has(payer.key)) return false;
-    const match = spare.findIndex(rec => sameAsPayer(rec, payer));
-    if (match < 0) return true;
-    spare.splice(match, 1);
-    return false;
-  });
+  const declared = new Set(recurringPayerPairs(rhythms, recurring).values());
+  return rhythms.filter(payer => !declared.has(payer.key));
 }
 
 /**
