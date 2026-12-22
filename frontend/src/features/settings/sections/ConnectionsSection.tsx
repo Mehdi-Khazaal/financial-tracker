@@ -238,8 +238,8 @@ const ConnectionsSection: React.FC<Props> = ({ connections }) => {
           offered as a way to make a pending charge post, because it cannot. */}
       {hasItems && (
         <p className="text-xs mb-4 leading-relaxed max-w-prose" style={{ color: 'var(--dim)' }}>
-          Fintrack checks for bank updates automatically in the background — use
-          Sync Now if something looks out of date. Some card purchases will not
+          Your bank tells Fintrack about new transactions, and Fintrack checks
+          again every night. Use Sync all now if something looks out of date. Some card purchases will not
           appear until they finish pending at your bank.
         </p>
       )}
@@ -299,8 +299,12 @@ const ConnectionsSection: React.FC<Props> = ({ connections }) => {
                 // Offered only when Plaid says a sign-in will fix it. A healthy
                 // bank gets no Reconnect, and neither does one that is merely
                 // unreachable or slow.
-                onReconnect={isRepairable(health.byItemId.get(item.id))
+                // Adding an account the bank newly offers uses the same flow.
+                onReconnect={isRepairable(health.byItemId.get(item.id)) || health.byItemId.get(item.id)?.new_accounts_at
                   ? () => connections.startRepair(item)
+                  : undefined}
+                onConnectAgain={health.byItemId.get(item.id)?.attention_action === 'connect'
+                  ? connections.startConnect
                   : undefined}
                 reconnecting={connections.repairingId === item.id}
               />

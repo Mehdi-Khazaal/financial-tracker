@@ -1,4 +1,5 @@
 import type { PlaidHealthRow } from '../types';
+import { attentionFor } from './connectionAttention';
 
 /**
  * What a bank connection's diagnostics mean, in the user's terms.
@@ -64,7 +65,9 @@ export const DELIVERY_DELAY_MINUTES = 60;
 
 const parse = (value: string | null | undefined): number | null => {
   if (!value) return null;
-  const parsed = Date.parse(value);
+  // Fintrack's own timestamps are UTC without saying so; read as local time
+  // they would be hours off, and a sync from this morning would be "just now".
+  const parsed = Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(value) || !value.includes('T') ? value : `${value}Z`);
   return Number.isNaN(parsed) ? null : parsed;
 };
 
@@ -130,6 +133,9 @@ export function assessConnection(
     return build('unknown', 'Connection status could not be checked right now.');
   }
 
+  const attention = attentionFor(row);
+  if (attention?.action) return build('needs-attention', attention.detail, true);
+
   if (row.login_repair_required || row.item_error_code === 'ITEM_LOGIN_REQUIRED') {
     return build(
       'needs-attention',
@@ -153,10 +159,12 @@ export function assessConnection(
     );
   }
 
+  if (attention) return build('sync-issue', attention.detail, true);
+
   if (row.last_sync_ok === false) {
     return build(
       'sync-issue',
-      'The last attempt to import transactions did not finish. Fintrack will try again automatically.',
+      'The last attempt to import transactions did not finish. Fintrack tries again every night, and whenever your bank sends an update.',
     );
   }
 
@@ -177,19 +185,15 @@ export function assessConnection(
  * Whether Link update mode can actually repair this connection.
  *
  * Deliberately narrow: only when Plaid says the Item needs the user to sign in
- * again. Update mode fixes an authentication problem — it does not fix an
+ * again, is about to, or stopped sharing an account; the server decides which
+ * (`attention_action`). Update mode fixes a sign-in problem — it does not fix an
  * unreachable API, a failed sync, a delayed webhook, or a quiet account, and
  * offering it for those would send someone through a bank login that changes
  * nothing and teaches them the button is noise.
- *
- * `PENDING_EXPIRATION` is the other case Plaid documents as update-mode
- * repairable. It is deliberately excluded for now: it is a consent-expiry
- * concept that is largely EU/UK, `consent_expiration_time` is null for the US
- * institutions here, and adding a branch that cannot be exercised is worse
- * than adding it when there is something to test it against.
  */
 export function isRepairable(row: PlaidHealthRow | undefined): boolean {
   if (!row) return false;
+  if (row.attention_action) return row.attention_action === 'reconnect';
   return row.login_repair_required === true || row.item_error_code === 'ITEM_LOGIN_REQUIRED';
 }
 

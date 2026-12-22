@@ -157,6 +157,17 @@ export const adminResetPassword = (userId: number) => api.post(`/admin/users/${u
 export const adminDisableTwoFactor = (userId: number) => api.post(`/admin/users/${userId}/disable-2fa`);
 export interface AdminUsageRow { user_id: number; username: string; email: string; turns: number; cost_usd: string; last_active: string | null; }
 export interface AdminUsageSummary { days: number; turn_cap: number; cost_cap_usd: string; users: AdminUsageRow[]; }
+export interface CronJobStatus {
+  job: string;
+  label: string;
+  schedule: string;
+  status: 'ok' | 'failed' | 'overdue' | 'waiting';
+  last_started_at: string | null;
+  last_ok_at: string | null;
+  last_error_at: string | null;
+  last_error: string | null;
+}
+export const adminGetCron = () => api.get<{ jobs: CronJobStatus[] }>('/admin/cron');
 export const adminGetUsage = (days = 30) => api.get<AdminUsageSummary>('/admin/usage', { params: { days } });
 
 // ── Account lifecycle ─────────────────────────────────────────────────────────
@@ -506,6 +517,8 @@ export const plaidDeleteItem       = (id: number) => api.delete(`/plaid/items/${
 // use this as a fallback for an ordinary failed disconnect without asking.
 export const plaidRemoveItemLocally = (id: number) =>
   api.post(`/plaid/items/${id}/remove-local`);
+// Link's update mode finished for this bank. The caller then runs a sync.
+export const plaidItemReconnected  = (id: number) => api.post(`/plaid/items/${id}/reconnected`);
 export const plaidSyncAll          = () => api.post('/plaid/sync');
 export const plaidReset            = () => api.post('/plaid/reset');
 // "Rebuild bank history". Clears every cursor so the next sync re-reads all

@@ -289,7 +289,6 @@ def remove_item_locally(item_id: int, db: Session = Depends(get_db), current_use
 @router.post("/items/{item_id}/reconnected")
 def item_reconnected(
     item_id: int,
-    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -297,14 +296,14 @@ def item_reconnected(
 
     Plaid sends no webhook for a repair made in our own app, and a sync that
     works does not prove a "will disconnect soon" warning was dealt with, so
-    this is what ends the episode. The sync that follows checks the claim.
+    this is what ends the episode. The app runs a sync next, and one that hits
+    a sign-in error opens a new episode.
     """
     item = _owned_item(db, item_id, current_user.id)
     item.new_accounts_at = None
     attention.clear(db, item)
     db.commit()
-    background.add_task(facade._do_sync_and_notify, item.id, current_user.id, SYNC_SOURCE_MANUAL)
-    return {"message": "Syncing."}
+    return {"message": "Reconnected."}
 
 
 @router.post("/sync")

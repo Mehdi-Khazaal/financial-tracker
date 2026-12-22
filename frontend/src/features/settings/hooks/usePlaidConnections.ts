@@ -3,6 +3,7 @@ import {
   plaidDeleteItem,
   plaidExchangeToken,
   plaidGetItems,
+  plaidItemReconnected,
   plaidRemoveItemLocally,
   plaidReset,
 } from '../../../utils/api';
@@ -277,15 +278,17 @@ export function usePlaidConnections(): UsePlaidConnections {
    * already connected. Calling it here would break the one flow whose purpose
    * is to rescue a broken connection.
    *
-   * Nothing local changes either: same Item, same cursor, same transactions.
-   * The caller re-reads health and runs an ordinary sync; Plaid clears the
-   * error itself and backfills the missed window on its next webhook.
+   * Same Item, same cursor, same transactions. The server is told, because
+   * Plaid sends no webhook for a repair made here and only this ends a "will
+   * disconnect soon" warning. If that call fails the repair still stands: the
+   * sync the caller runs next clears an ordinary sign-in problem by itself.
    */
   const onRepaired = useCallback(async (itemId: number) => {
     sessionStorage.removeItem(`plaid_link_token_update_${itemId}`);
     setLinkFlow(null);
     setRepairingId(null);
     toast.success('Bank reconnected');
+    await plaidItemReconnected(itemId).catch(() => {});
     await reload();
     setRepairCompletedAt(Date.now());
   }, [reload, toast]);

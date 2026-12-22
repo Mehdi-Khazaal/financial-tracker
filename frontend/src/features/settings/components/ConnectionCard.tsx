@@ -40,6 +40,8 @@ interface Props {
   /** Present only when this connection can actually be repaired via Link. */
   onReconnect?: () => void;
   reconnecting?: boolean;
+  /** Present when the connection is gone and only a new one brings it back. */
+  onConnectAgain?: () => void;
   /**
    * Present only after a real Disconnect has failed against Plaid. Absent on
    * every other card, so the local-only removal can never be reached before
@@ -66,13 +68,15 @@ const Row: React.FC<{ label: string; value: string; title?: string | null }> = (
 );
 
 const ConnectionCard: React.FC<Props> = ({
-  item, health, healthLoading, disconnecting, onDisconnect, onReconnect, reconnecting,
+  item, health, healthLoading, disconnecting, onDisconnect, onReconnect, reconnecting, onConnectAgain,
   onRemoveAnyway, removing, now,
 }) => {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId().replace(/:/g, '');
   const assessment = assessConnection(health, now);
   const name = item.institution_name || 'Bank';
+  // A repair always comes first; the offer to add an account waits for it.
+  const addAccounts = !!health?.new_accounts_at && !assessment.actionable;
 
   const notRecorded = 'Not recorded yet';
   const value = (relative: string | null) => relative ?? notRecorded;
@@ -120,6 +124,12 @@ const ConnectionCard: React.FC<Props> = ({
             </p>
           )}
 
+          {!healthLoading && addAccounts && (
+            <p className="text-xs mt-1.5" style={{ color: 'var(--muted)' }}>
+              This bank has another account you can add.
+            </p>
+          )}
+
           {/* Only for connections Plaid says can be repaired through Link, and
               deliberately the most prominent control on the card: it is the
               recommended recovery, and Disconnect beside it is not. */}
@@ -136,7 +146,22 @@ const ConnectionCard: React.FC<Props> = ({
                 border: '1px solid var(--accent-glow)',
               }}
             >
-              {reconnecting ? 'Opening your bank…' : `Reconnect ${name}`}
+              {reconnecting ? 'Opening your bank…' : addAccounts ? 'Choose accounts' : `Reconnect ${name}`}
+            </button>
+          )}
+
+          {!healthLoading && onConnectAgain && (
+            <button
+              type="button"
+              onClick={onConnectAgain}
+              className="mt-2 min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg"
+              style={{
+                backgroundColor: 'var(--accent-dim)',
+                color: 'var(--accent)',
+                border: '1px solid var(--accent-glow)',
+              }}
+            >
+              {`Connect ${name} again`}
             </button>
           )}
 

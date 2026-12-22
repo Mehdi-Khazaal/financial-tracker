@@ -2,6 +2,7 @@ import type { PlaidHealthRow } from '../types';
 import {
   DELIVERY_DELAY_MINUTES,
   assessConnection,
+  isRepairable,
   isDeliveryDelayed,
   lastSyncSummary,
   relativeTime,
@@ -94,7 +95,27 @@ describe('assessConnection', () => {
     const result = assessConnection(row({ last_sync_ok: false }), NOW);
     expect(result.status).toBe('sync-issue');
     expect(result.actionable).toBe(false);
-    expect(result.detail).toMatch(/try again automatically/i);
+    expect(result.detail).toMatch(/tries again every night/i);
+  });
+
+  it('believes the server when it says the user must act, whatever the last sync said', () => {
+    const pending = row({ attention_reason: 'PENDING_DISCONNECT', attention_action: 'reconnect' });
+    expect(assessConnection(pending, NOW)).toMatchObject({ status: 'needs-attention', actionable: true });
+    expect(isRepairable(pending)).toBe(true);
+    const gone = row({ attention_reason: 'USER_PERMISSION_REVOKED', attention_action: 'connect' });
+    expect(assessConnection(gone, NOW).detail).toMatch(/history stay/i);
+    expect(isRepairable(gone)).toBe(false);
+  });
+
+  it('says how long a bank has been silent', () => {
+    const result = assessConnection(row({ last_sync_ok: false, stale_days: 5 }), NOW);
+    expect(result).toMatchObject({ status: 'sync-issue', actionable: true });
+    expect(result.detail).toMatch(/5 days/);
+  });
+
+  it('reads server times, which carry no zone, as UTC', () => {
+    expect(relativeTime('2026-08-20T10:00:00', Date.parse('2026-08-20T12:00:00Z')))
+      .toBe(relativeTime('2026-08-20T10:00:00Z', Date.parse('2026-08-20T12:00:00Z')));
   });
 
   it('reports a brand new connection as not synced yet', () => {

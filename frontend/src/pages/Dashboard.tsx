@@ -29,6 +29,7 @@ const AnalyticsTab = React.lazy(() => import('../features/analytics/AnalyticsTab
 // in the code every visit downloads.
 const AddTransactionModal = React.lazy(() => import('../components/modals/AddTransactionModal'));
 const TransferModal = React.lazy(() => import('../components/modals/TransferModal'));
+const ConnectionStrip = React.lazy(() => import('../features/overview/components/ConnectionStrip'));
 const BudgetsSheet = React.lazy(() => import('../components/modals/BudgetsSheet'));
 
 type Tab = 'overview' | 'analytics';
@@ -252,6 +253,8 @@ const Dashboard: React.FC = () => {
               ))}
             </div>
           </div>
+
+          <Suspense fallback={null}><ConnectionStrip /></Suspense>
 
           {loadError && (
             <LoadErrorBanner

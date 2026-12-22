@@ -88,6 +88,8 @@ const mockApi = vi.hoisted(() => ({
   plaidSyncHealth: vi.fn(),
   plaidSyncStatus: vi.fn(),
   adminGetUsage: vi.fn(),
+  adminGetCron: vi.fn(),
+  plaidItemReconnected: vi.fn(),
   exportAccountJson: vi.fn(),
   exportTransactionsCsv: vi.fn(),
   deleteMyAccount: vi.fn(),
@@ -119,6 +121,7 @@ const mockPush = vi.hoisted(() => ({
   unsubscribeFromPush: vi.fn(),
   isPushSupported: vi.fn(),
   hasPushSubscription: vi.fn(),
+  sendTestPush: vi.fn(),
 }));
 vi.mock('../utils/push', () => ({
   subscribeToPush: (...a: unknown[]) => mockPush.subscribeToPush(...a),
@@ -126,6 +129,7 @@ vi.mock('../utils/push', () => ({
   isPushSupported: () => mockPush.isPushSupported(),
   isPushConfigured: () => true,
   hasPushSubscription: () => mockPush.hasPushSubscription(),
+  sendTestPush: () => mockPush.sendTestPush(),
 }));
 
 import Settings from './Settings';
@@ -242,6 +246,8 @@ beforeEach(() => {
   mockApi.getTwoFactorStatus.mockResolvedValue({ data: { enabled: false, recovery_codes_remaining: 0 } });
   mockApi.adminGetUsers.mockResolvedValue({ data: [OTHER_USER] });
   mockApi.adminGetUsage.mockResolvedValue({ data: { days: 30, turn_cap: 150, cost_cap_usd: '3.00', users: [] } });
+  mockApi.adminGetCron.mockResolvedValue({ data: { jobs: [] } });
+  mockApi.plaidItemReconnected.mockResolvedValue({ data: {} });
   mockApi.plaidSyncAll.mockResolvedValue({ data: {} });
   mockApi.plaidReset.mockResolvedValue({ data: { message: 'cleared' } });
   mockApi.plaidRebuildHistory.mockResolvedValue({ data: { message: 'queued' } });
@@ -1425,7 +1431,7 @@ describe('Settings connection details', () => {
 describe('Settings connections guidance', () => {
   it('explains that syncing is automatic and that pending purchases lag', async () => {
     await openSettings('Connections');
-    const note = await screen.findByText(/checks for bank updates automatically/i);
+    const note = await screen.findByText(/checks again every night/i);
     expect(note).toHaveTextContent(/finish pending at your bank/i);
   });
 
@@ -2840,5 +2846,78 @@ describe('Settings automation preference', () => {
 
     expect(await automationSwitch()).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Push notifications' })).toBeInTheDocument();
+  });
+});
+
+// --- Alerts: attention, test push, scheduled jobs ----------------------------
+
+describe('Settings attention', () => {
+  it('starts a new connection when the old one is gone', async () => {
+    const open = vi.fn();
+    mockUsePlaidLink.mockReturnValue({ open, ready: true });
+    mockApi.plaidSyncHealth.mockResolvedValue({ data: { items: [healthRow({
+      attention_reason: 'USER_PERMISSION_REVOKED', attention_action: 'connect', reachable: false,
+    })] } });
+    await openSettings('Connections');
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Capital One again' }));
+    await waitFor(() => expect(mockApi.plaidCreateLinkToken).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Reconnect Capital One' })).not.toBeInTheDocument();
+  });
+
+  it('offers an account the bank newly has', async () => {
+    mockApi.plaidSyncHealth.mockResolvedValue({ data: { items: [healthRow({ new_accounts_at: minutesAgo(5) })] } });
+    await openSettings('Connections');
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose accounts' }));
+    await waitFor(() => expect(mockApi.plaidCreateUpdateLinkToken).toHaveBeenCalledWith(BANK.id));
+  });
+
+  it('tells the server when a repair is finished', async () => {
+    mockApi.plaidSyncHealth.mockResolvedValue({ data: { items: [healthRow({
+      attention_reason: 'PENDING_DISCONNECT', attention_action: 'reconnect',
+    })] } });
+    await openSettings('Connections');
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconnect Capital One' }));
+    await waitFor(() => expect(mockUsePlaidLink.mock.calls.some(call => call[0].token === 'tok-update')).toBe(true));
+    const { onSuccess } = mockUsePlaidLink.mock.calls.filter(call => call[0].token === 'tok-update').slice(-1)[0][0];
+    await act(async () => { await onSuccess('public', { institution: null }); });
+    expect(mockApi.plaidItemReconnected).toHaveBeenCalledWith(BANK.id);
+  });
+});
+
+describe('Settings test notification', () => {
+  it.each([[1, true], [0, false], [null, false]])('reports whether %s devices took it', async (delivered, arrived) => {
+    mockPush.hasPushSubscription.mockResolvedValue(true);
+    mockPush.sendTestPush.mockResolvedValue(delivered);
+    await openSettings('Preferences');
+    fireEvent.click(await screen.findByRole('button', { name: 'Send test notification' }));
+    await waitFor(() => expect(arrived ? mockToastSuccess : mockToastError).toHaveBeenCalledTimes(1));
+  });
+
+  it('is not offered while notifications are off', async () => {
+    await openSettings('Preferences');
+    await screen.findAllByRole('switch');
+    expect(screen.queryByRole('button', { name: 'Send test notification' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Settings scheduled jobs', () => {
+  const job = (over: Record<string, unknown>) => ({
+    job: 'a', label: 'Nightly bank sync', schedule: 'Every night', status: 'ok',
+    last_started_at: minutesAgo(30), last_ok_at: null, last_error_at: null, last_error: null, ...over,
+  });
+
+  it('warns admins about an overdue job by name', async () => {
+    mockCurrentUser = { ...mockUser, is_admin: true };
+    mockApi.adminGetCron.mockResolvedValue({ data: { jobs: [
+      job({ status: 'overdue' }), job({ job: 'b', label: 'Budgets', status: 'failed', last_error: '1 failed' }),
+    ] } });
+    await openSettings('Admin');
+    expect(await screen.findByText(/Nightly bank sync did not run when expected/)).toHaveAttribute('role', 'alert');
+    expect(screen.getByText('Failed · 1 failed')).toBeInTheDocument();
+  });
+
+  it('is never requested for anyone else', async () => {
+    await openSettings();
+    expect(mockApi.adminGetCron).not.toHaveBeenCalled();
   });
 });

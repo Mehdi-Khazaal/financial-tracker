@@ -10,6 +10,8 @@ import {
   SettingsRow,
 } from '../components/SettingsPrimitives';
 
+import ScheduledJobs from '../components/ScheduledJobs';
+
 /**
  * Admin: list users, send one a password reset email, and see what the
  * assistant is costing per person.
@@ -166,6 +168,12 @@ const AdminSection: React.FC<Props> = ({ admin, usage }) => (
       <SectionHeading title="Assistant usage" />
       <h2 className="sr-only" id="settings-usage-heading">Assistant usage</h2>
       <UsagePanel usage={usage} />
+    </section>
+
+    <section aria-labelledby="settings-jobs-heading">
+      <SectionHeading title="Scheduled jobs" />
+      <h2 className="sr-only" id="settings-jobs-heading">Scheduled jobs</h2>
+      <ScheduledJobs />
     </section>
   </div>
 );

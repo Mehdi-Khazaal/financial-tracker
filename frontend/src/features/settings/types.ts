@@ -124,6 +124,11 @@ export interface PlaidHealthRow {
   last_added_count: number | null;
   last_modified_count: number | null;
   last_removed_count: number | null;
+  last_success_at?: string | null;
+  attention_reason?: string | null;
+  attention_action?: 'reconnect' | 'connect' | null;
+  stale_days?: number | null;
+  new_accounts_at?: string | null;
 
   /** False when `/item/get` could not be read; absent if never attempted. */
   reachable?: boolean;
@@ -154,6 +159,16 @@ export interface PlaidSyncStatusRow {
   last_added_count: number | null;
   last_modified_count: number | null;
   last_removed_count: number | null;
+  last_success_at?: string | null;
+  /** Why the connection needs the user, and since when. Null while it is fine. */
+  attention_reason?: string | null;
+  attention_since?: string | null;
+  /** What fixes it: sign in again, or connect from scratch. */
+  attention_action?: 'reconnect' | 'connect' | null;
+  /** Whole days without bank data, from three up. */
+  stale_days?: number | null;
+  /** The bank has an account the user has not shared yet. */
+  new_accounts_at?: string | null;
 }
 
 /** A user row, as `GET /admin/users` returns it. */
