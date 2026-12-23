@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   Account,
@@ -15,6 +15,7 @@ import type {
   Transaction,
 } from '../../types';
 import { useOverviewModel } from './useOverviewModel';
+import type { GoalPlan } from '../portfolio/calculations/goalPlan';
 import type { Valuations } from '../portfolio/calculations/investments';
 import MorningBrief from './components/MorningBrief';
 import { Skeleton } from '../../components/Skeleton';
@@ -26,6 +27,7 @@ import AccountsGrid from './components/AccountsGrid';
 import GoalsList from './components/GoalsList';
 import BudgetsCard from './components/BudgetsCard';
 import { paydayCardView } from '../paycheck/calculations/payday';
+import { goalMoney } from './calculations/goals';
 import { dateKey } from '../analytics/period';
 import { linkToBanking, linkToYear } from '../../lib/deepLinks';
 
@@ -117,6 +119,24 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
   else if (shownFor.current && shownFor.current === plan?.latest?.date
     && !((plan.dismissed_payday ?? '') >= shownFor.current)) payday = 'split';
 
+  // When the featured goal is reached. The plan loads behind the page: until it
+  // has, the brief gives the goal's progress without a date.
+  const [goalPlan, setGoalPlan] = useState<GoalPlan | null>(null);
+  const planReady = goals.length > 0 && !noLedger && !waiting('transactions', 'accounts', 'categories', 'savings goals', 'paycheck plan');
+  useEffect(() => {
+    if (!planReady) { setGoalPlan(null); return undefined; }
+    let left = false;
+    import('../portfolio/calculations/goalPlanData')
+      .then(m => {
+        if (left) return;
+        setGoalPlan(m.buildGoalPlan({
+          goals, accounts, categories: props.categories, transactions: props.transactions, paycheckPlan: plan, today,
+        }).plan);
+      })
+      .catch(() => { if (!left) setGoalPlan(null); });
+    return () => { left = true; };
+  }, [planReady, goals, accounts, props.categories, props.transactions, plan, today]);
+
   const model = useOverviewModel(
     {
       accounts: props.accounts,
@@ -132,6 +152,7 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
       collections: props.collections,
       paycheckPlan: plan,
       paydayShown: payday === 'split',
+      goalPlan,
     },
     today,
   );
@@ -139,7 +160,7 @@ const OverviewTab: React.FC<OverviewTabProps> = props => {
   const goalsFailed = failedSources.includes('savings goals');
   const allocatedToGoals = goalsFailed
     ? 0
-    : goals.reduce((sum, g) => sum + (Number(g.current_amount) || 0), 0);
+    : goals.reduce((sum, g) => sum + goalMoney(g).setAside, 0);
 
   const lastYear = today.getFullYear() - 1;
   const showLastYear = today.getMonth() === 0

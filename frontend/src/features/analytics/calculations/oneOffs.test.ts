@@ -1,6 +1,6 @@
 import type { Account, Category, Transaction } from '../../../types';
 import { buildClassificationContext } from './transactions';
-import { automaticOneOff, findOneOffs, usualMonth } from './oneOffs';
+import { automaticOneOff, findOneOffs, outsideUsualMonth, usualMonth } from './oneOffs';
 import { calculateSavingsMetrics } from './savings';
 import { resolvePeriod } from '../period';
 
@@ -99,6 +99,44 @@ describe('a usual month', () => {
   });
 
   it('has no usual month without months to average', () => {
-    expect(usualMonth(transactions, ctx, [], null)).toEqual({ usualMonthlySaved: null, oneOffs: [], oneOffMonthly: 0, usualMonthlySpending: null });
+    expect(usualMonth(transactions, ctx, [], null)).toEqual({ usualMonthlySaved: null, oneOffs: [], oneOffMonthly: 0, fromGoalsMonthly: 0, usualMonthlySpending: null });
+  });
+});
+
+describe('what goals paid for', () => {
+  const months = ['2026-07', '2026-08', '2026-09', '2026-10'];
+  const base = () => months.flatMap(m => [tx(`${m}-01`, 4000, 'Employer', SALARY), tx(`${m}-06`, -3000, 'Everything')]);
+  const paid = (amount: number, part: number) => ({
+    ...tx('2026-08-10', amount, 'Airline'),
+    paid_from: [{ spend_id: 1, goal_id: 1, goal_name: 'Trip', amount: String(part), refunded: '0', needs_review: false }],
+  });
+  const plain = (transactions: Transaction[]) =>
+    transactions.reduce((s, t) => s + Number(t.amount), 0) / months.length;
+
+  it('stays out of a usual month, only for the part a goal paid', () => {
+    const transactions = [...base(), paid(-800, 600)];
+    const usual = usualMonth(transactions, ctx, months, plain(transactions));
+    expect(usual.usualMonthlySaved).toBe(950);
+    expect(usual.fromGoalsMonthly).toBe(150);
+    expect(usual.usualMonthlySpending).toBe(3050);
+    expect(usual.oneOffs).toEqual([]);
+  });
+
+  it('is not left out twice when it is a big one-off as well', () => {
+    const transactions = [...base(), paid(-2000, 600)];
+    const usual = usualMonth(transactions, ctx, months, plain(transactions));
+    expect(usual.usualMonthlySaved).toBe(1000);
+    expect(usual.oneOffMonthly).toBe(500);
+    expect(usual.fromGoalsMonthly).toBe(0);
+  });
+
+  it('takes a refund of it back out, so the refund is not everyday money', () => {
+    const refund = {
+      ...tx('2026-09-02', 200, 'Airline'),
+      refund_of: [{ refund_id: 1, spend_id: 1, goal_id: 1, goal_name: 'Trip', amount: '200' }],
+    };
+    const transactions = [...base(), paid(-800, 800), refund];
+    expect(outsideUsualMonth(transactions, ctx).get(refund.id)).toEqual({ month: '2026-09', amount: -200 });
+    expect(usualMonth(transactions, ctx, months, plain(transactions)).usualMonthlySaved).toBe(1000);
   });
 });

@@ -41,9 +41,35 @@ const STATUS_COLORS: Record<GoalStatus, string> = {
 export const goalDeadline = (goal: Pick<SavingsGoal, 'deadline' | 'is_emergency_fund'>): string | null =>
   goal.is_emergency_fund || !goal.deadline ? null : goal.deadline.slice(0, 10);
 
-export function describeGoal(goal: SavingsGoal, today: Date): GoalPresentation {
+/**
+ * Where a goal's money stands. The server sends the figures
+ * (`services/goal_spending.py`); they are worked out here only when they are
+ * missing, as in a copy saved on the device before goals could be spent from.
+ *
+ *   • still to save = target − used − set aside, never below zero;
+ *   • an emergency fund that was used needs refilling, so what was used does
+ *     not count toward its target.
+ */
+export interface GoalMoney {
+  target: number;
+  used: number;
+  setAside: number;
+  /** What counts toward the target. */
+  progress: number;
+  remaining: number;
+}
+
+export function goalMoney(goal: SavingsGoal): GoalMoney {
   const target = Number(goal.target_amount) || 0;
-  const current = Number(goal.current_amount) || 0;
+  const setAside = Number(goal.set_aside_amount ?? goal.current_amount) || 0;
+  const used = Number(goal.used_amount) || 0;
+  const progress = Number(goal.progress_amount ?? (goal.is_emergency_fund ? setAside : used + setAside)) || 0;
+  const remaining = Number(goal.remaining_amount ?? Math.max(0, target - progress)) || 0;
+  return { target, used, setAside, progress, remaining };
+}
+
+export function describeGoal(goal: SavingsGoal, today: Date): GoalPresentation {
+  const { target, progress: current } = goalMoney(goal);
 
   // A goal with no positive target cannot have a percentage. The old code
   // divided by it anyway and rendered NaN%.

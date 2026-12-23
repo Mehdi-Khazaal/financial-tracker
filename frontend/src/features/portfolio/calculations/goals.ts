@@ -27,7 +27,7 @@
 import type { SavingsGoal } from '../../../types';
 import { clamp } from '../../analytics/calculations/transactions';
 import { dateKey } from '../../analytics/period';
-import { describeGoal, goalDeadline } from '../../overview/calculations/goals';
+import { describeGoal, goalDeadline, goalMoney } from '../../overview/calculations/goals';
 import { dollars } from '../../analytics/format';
 import type { GoalPresentation } from '../../overview/types';
 import type { PlannedGoal } from './goalPlan';
@@ -59,7 +59,9 @@ export interface GoalProgress {
   goal: SavingsGoal;
   /** Shared status, colour and clamped progress. */
   presentation: GoalPresentation;
-  /** Money labelled against this goal. */
+  /** Paid from this goal so far, refunds taken off. */
+  used: number;
+  /** Money labelled against this goal now. */
   setAside: number;
   target: number;
   /** Still to find. Zero once funded. */
@@ -165,9 +167,7 @@ export function describeGoalProgress(
   const planned = options.plan?.get(goal.id);
 
   const presentation = describeGoal(goal, today);
-  const target = Number(goal.target_amount) || 0;
-  const setAside = Number(goal.current_amount) || 0;
-  const remaining = Math.max(0, target - setAside);
+  const { target, used, setAside, remaining } = goalMoney(goal);
 
   const deadline = goalDeadline(goal);
   const deadlinePassed = deadline != null && deadline < dateKey(today);
@@ -225,6 +225,7 @@ export function describeGoalProgress(
   return {
     goal,
     presentation,
+    used,
     setAside,
     target,
     remaining,
@@ -314,6 +315,8 @@ export interface SavingsSummary {
   goals: GoalProgress[];
   /** Total labelled against goals. */
   totalSetAside: number;
+  /** Total paid from goals so far. */
+  totalUsed: number;
   /** Combined targets. */
   totalTarget: number;
   /** Combined shortfall across unfunded goals. */
@@ -331,14 +334,17 @@ export function summariseGoals(
   const rows = goals.map(g => describeGoalProgress(g, options));
 
   const totalSetAside = rows.reduce((s, g) => s + g.setAside, 0);
+  // A goal over its target does not fill another one's gap.
+  const totalProgress = rows.reduce((s, g) => s + Math.max(0, g.target - g.remaining), 0);
   const totalTarget = rows.reduce((s, g) => s + g.target, 0);
 
   return {
     goals: rows,
     totalSetAside,
+    totalUsed: rows.reduce((s, g) => s + g.used, 0),
     totalTarget,
     totalRemaining: rows.reduce((s, g) => s + g.remaining, 0),
-    overallProgress: totalTarget > 0 ? clamp((totalSetAside / totalTarget) * 100, 0, 100) : null,
+    overallProgress: totalTarget > 0 ? clamp((totalProgress / totalTarget) * 100, 0, 100) : null,
     completeCount: rows.filter(g => g.pace === 'complete' || g.pace === 'overfunded').length,
     behindCount: rows.filter(g => g.pace === 'behind' || g.pace === 'date-passed').length,
   };

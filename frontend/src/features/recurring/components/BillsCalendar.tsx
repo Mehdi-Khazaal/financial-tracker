@@ -155,10 +155,18 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
     );
     // Goal money is not there to spend, so the line starts without it.
     const start = calculateAccountTotals(accounts, goals ?? []).availableToSpend;
+    // It also starts without cash held for a card, so the payment must not take
+    // that part again.
+    const held = new Map<string, number>();
+    (goals ?? []).flatMap(g => g.card_holds ?? []).forEach(h => {
+      const payer = cards.payers.get(h.card_account_id);
+      if (payer) held.set(payer, (held.get(payer) ?? 0) + (Number(h.spendable_amount) || 0));
+    });
     const calendar = buildCashCalendar({
       schedules,
       estimates: [...pay, ...cards.flows],
       startBalance: start,
+      held,
       spendableAccountIds: spendableIds,
       today,
       until,
@@ -170,6 +178,7 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
       daily,
       start,
       keptApart: sumByTypes(accounts, SPENDABLE_TYPES) - start,
+      heldForCards: accounts.some(a => spendableIds.has(a.id) && Number(a.held_for_cards) > 0),
       goalsKnown: goals != null,
       cards,
       hasPayEstimate: pay.length > 0,
@@ -188,7 +197,7 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
     return <p className="text-sm py-6" style={{ color: 'var(--muted)' }} role="status">Working out the next few weeks…</p>;
   }
 
-  const { calendar, daily, start, keptApart, goalsKnown, cards, hasPayEstimate, threshold } = model;
+  const { calendar, daily, start, keptApart, heldForCards, goalsKnown, cards, hasPayEstimate, threshold } = model;
   const byDate = new Map(calendar.days.map(d => [d.date, d]));
   const below = (d: CalendarDay) => threshold != null && d.balance < threshold;
   const months = [monthKey(today), monthKey(until)];
@@ -224,7 +233,7 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
             {' '}{!goalsKnown
               ? 'Your goals could not be loaded, so any money set aside for them is still included.'
               : keptApart > 0.005
-                ? `The ${dollars(keptApart, 0)} set aside for goals in checking and cash is kept apart.`
+                ? `The ${dollars(keptApart, 0)} set aside for goals${heldForCards ? ' or held for a card payment' : ''} in checking and cash is kept apart.`
                 : 'It starts from checking and cash, less any money set aside for goals.'}
           </p>
         </div>
@@ -386,6 +395,7 @@ const BillsCalendar: React.FC<Props> = ({ overview }) => {
                         <span className="text-xs" style={{ color: 'var(--muted)' }}>
                           {e.overdue ? ' · overdue' : ''}
                           {e.estimate ? ` · estimate${range(e)}` : ''}
+                          {e.held > 0 ? ` · ${dollars(e.held)} already held for it` : ''}
                           {!e.movesCash ? ` · on ${e.accountName ?? 'a card'}, cash unchanged` : e.accountName ? ` · ${e.accountName}` : ''}
                         </span>
                       </span>

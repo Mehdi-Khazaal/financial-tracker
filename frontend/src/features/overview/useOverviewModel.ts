@@ -45,6 +45,7 @@ import {
 import { calculateAccountTotals, sumByTypes } from '../accounts/calculations/totals';
 import { dashboardCollections, type DashboardCollection } from '../collections/calculations/periods';
 import { NO_VALUATIONS, valuePortfolio, type Valuations } from '../portfolio/calculations/investments';
+import type { GoalPlan } from '../portfolio/calculations/goalPlan';
 import { calculateNetWorth, withCurrentNetWorth } from '../portfolio/calculations/wealth';
 
 export interface OverviewSources {
@@ -61,6 +62,8 @@ export interface OverviewSources {
   valuations?: Valuations;
   /** Names of sources that failed to load, from the Dashboard loader. */
   failedSources: string[];
+  /** The goal plan, once it has loaded behind the page. */
+  goalPlan?: GoalPlan | null;
   /** Trips, holidays, moves; empty when there are none or they failed to load. */
   collections?: Collection[];
   /** Null until it loads. */
@@ -171,6 +174,7 @@ const monthLabelOf = (month: string): string => {
 
 export function useOverviewModel(sources: OverviewSources, today: Date): OverviewModel {
   const { accounts, transactions, categories, goals, recurring, recurringOverview = null, snapshots, assets, failedSources, paycheckPlan, paydayShown } = sources;
+  const goalPlan = sources.goalPlan ?? null;
   const valuations = sources.valuations ?? NO_VALUATIONS;
   const collections = sources.collections ?? EMPTY_COLLECTIONS;
 
@@ -295,9 +299,8 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       ctx,
     });
 
-    // The same savings figures Analytics quotes — average monthly saved, the
-    // featured goal, and its projected completion — rather than a second
-    // average computed for the brief alone.
+    // The same savings figures Analytics quotes, and the same featured goal,
+    // rather than a second average computed for the brief alone.
     const savings = calculateSavingsMetrics({
       transactions,
       goals: failedSources.includes('savings goals') ? [] : goals,
@@ -333,7 +336,7 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       unreviewedCount: review.unfiled,
       accounts,
       primaryGoal: savings.primaryGoal,
-      savingsMonths: savings.averageMonths,
+      primaryGoalFinish: goalPlan?.goals.find(p => p.goal.id === savings.primaryGoal?.id)?.finishLabel ?? null,
       recentMetrics,
       recentTransactions,
       declaredRecurringKeys: declaredKeys,
@@ -379,5 +382,5 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       recurringCount: recurringOverview?.bill_count ?? 0,
       collections: dashboardCollections(collections, transactions, ctx, monthKey),
     };
-  }, [accounts, transactions, categories, goals, recurring, recurringOverview, snapshots, assets, valuations, failedSources, collections, paycheckPlan, paydayShown, ctx, today]);
+  }, [accounts, transactions, categories, goals, recurring, recurringOverview, snapshots, assets, valuations, failedSources, collections, goalPlan, paycheckPlan, paydayShown, ctx, today]);
 }

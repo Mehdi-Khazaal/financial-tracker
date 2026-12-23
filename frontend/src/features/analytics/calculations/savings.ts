@@ -23,75 +23,55 @@ import type {
   SavingsMetrics,
 } from '../types';
 import { calculatePeriodMetrics, monthlyMetrics, transactionsInRange } from './metrics';
-import { monthLabel } from '../format';
+import { goalDeadline, goalMoney } from '../../overview/calculations/goals';
+import { dateKey } from '../period';
 import { clamp } from './transactions';
 
 export const SAVINGS_DEFINITION =
   'Left over = income − expenses for the selected period. Transfers between your own accounts and credit-card payments are excluded, and refunds reduce the category they came from. This measures what your income did not get spent — it does not mean money moved into a savings account. Amounts set aside against goals are shown separately, because those label balances you already hold.';
 
 /**
- * Pick the goal to feature on Analytics.
+ * Pick the goal to feature.
  *
  * There is no `is_primary` column on `SavingsGoal`, so the rule is: the goal
  * with the nearest upcoming deadline wins; if no goal has a deadline, the one
  * furthest along wins. Completed goals are skipped so the card stays useful.
+ *
+ * When it will be reached is not answered here. A goal has one finish date,
+ * the goal plan's (`features/portfolio/calculations/goalPlan`).
  */
-export function selectPrimaryGoal(
-  goals: SavingsGoal[],
-  averageMonthlySaved: number | null,
-  today: Date,
-): PrimaryGoal | null {
+export function selectPrimaryGoal(goals: SavingsGoal[], today: Date): PrimaryGoal | null {
   if (goals.length === 0) return null;
 
   const withProgress = goals.map(goal => {
-    const target = Number(goal.target_amount) || 0;
-    const current = Number(goal.current_amount) || 0;
+    const money = goalMoney(goal);
     return {
       goal,
-      target,
-      current,
-      progress: target > 0 ? clamp((current / target) * 100, 0, 100) : 0,
+      money,
+      deadline: goalDeadline(goal),
+      progress: money.target > 0 ? clamp((money.progress / money.target) * 100, 0, 100) : 0,
     };
   });
 
   const unfinished = withProgress.filter(g => g.progress < 100);
   const pool = unfinished.length > 0 ? unfinished : withProgress;
 
-  const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const todayKey = dateKey(today);
   const dated = pool
-    .filter(g => !!g.goal.deadline && g.goal.deadline >= todayKey)
-    .sort((a, b) => (a.goal.deadline ?? '').localeCompare(b.goal.deadline ?? ''));
+    .filter(g => g.deadline != null && g.deadline >= todayKey)
+    .sort((a, b) => (a.deadline ?? '').localeCompare(b.deadline ?? ''));
 
   const chosen = dated[0] ?? [...pool].sort((a, b) => b.progress - a.progress)[0];
   if (!chosen) return null;
 
-  const remaining = Math.max(0, chosen.target - chosen.current);
-
-  // Only project a completion date when there's a real, positive savings rate
-  // behind it. Projecting from a single month would be noise dressed as a date.
-  let projectedCompletion: string | null = null;
-  let monthsToCompletion: number | null = null;
-  if (remaining > 0 && averageMonthlySaved != null && averageMonthlySaved > 0) {
-    const months = Math.ceil(remaining / averageMonthlySaved);
-    if (months <= 600) {
-      monthsToCompletion = months;
-      const d = new Date(today.getFullYear(), today.getMonth() + months, 1);
-      projectedCompletion = monthLabel(
-        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
-      );
-    }
-  }
-
   return {
     id: chosen.goal.id,
     name: chosen.goal.name,
-    target: chosen.target,
-    current: chosen.current,
+    target: chosen.money.target,
+    current: chosen.money.progress,
     progress: chosen.progress,
-    remaining,
+    remaining: chosen.money.remaining,
     deadline: chosen.goal.deadline,
-    projectedCompletion,
-    monthsToCompletion,
     basis: dated[0] ? 'deadline' : 'progress',
   };
 }
@@ -121,7 +101,7 @@ export function calculateSavingsMetrics(options: SavingsOptions): SavingsMetrics
     ? perMonth.reduce((s, m) => s + m.metrics.net, 0) / perMonth.length
     : null;
 
-  const allocatedTotal = goals.reduce((s, g) => s + (Number(g.current_amount) || 0), 0);
+  const allocatedTotal = goals.reduce((s, g) => s + goalMoney(g).setAside, 0);
 
   return {
     saved: currentMetrics.net,
@@ -137,6 +117,6 @@ export function calculateSavingsMetrics(options: SavingsOptions): SavingsMetrics
     averageMonths: perMonth.length,
     allocatedTotal,
     goalCount: goals.length,
-    primaryGoal: selectPrimaryGoal(goals, averageMonthlySaved, today),
+    primaryGoal: selectPrimaryGoal(goals, today),
   };
 }

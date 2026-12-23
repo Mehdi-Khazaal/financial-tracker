@@ -13,6 +13,9 @@
  * `SIMILAR_SHARE`) in at least `ROUTINE_OTHER_MONTHS` other months, like rent.
  * The user's own mark (`Transaction.one_off`) overrides the rule either way.
  *
+ * What a goal was for is left out too (`outsideUsualMonth`): money saved for a
+ * trip and spent on the trip says nothing about an ordinary month.
+ *
  * Mirrors `services/one_offs.py`; the two must agree.
  */
 
@@ -117,6 +120,34 @@ export function monthTrend(
   }));
 }
 
+/** What goals paid of a purchase, less what this row gave back to one. */
+const goalPart = (tx: Transaction): number =>
+  (tx.paid_from ?? []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+  - (tx.refund_of ?? []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+
+/**
+ * What a usual month leaves out of spending, by transaction id. A one-off goes
+ * whole, so the part a goal paid is never left out twice. A refund of a
+ * goal-paid purchase is negative: it already lowers its month's spending.
+ */
+export function outsideUsualMonth(
+  transactions: Transaction[],
+  ctx: ClassificationContext,
+): Map<number, { month: string; amount: number }> {
+  const out = new Map<number, { month: string; amount: number }>();
+  findOneOffs(transactions, ctx).forEach((o, id) => out.set(id, { month: o.month, amount: o.amount }));
+  transactions.forEach(tx => {
+    const part = goalPart(tx);
+    if (Math.abs(part) < 0.005 || out.has(tx.id)) return;
+    const kind = classifyTransaction(tx, ctx);
+    const size = Math.abs(Number(tx.amount));
+    const amount = part > 0 && kind === 'expense' ? Math.min(part, size)
+      : part < 0 && kind === 'refund' ? Math.max(part, -size) : 0;
+    if (amount !== 0) out.set(tx.id, { month: tx.transaction_date.slice(0, 7), amount });
+  });
+  return out;
+}
+
 export interface UsualMonth {
   /** Mean monthly kept over `months` with big one-offs added back. */
   usualMonthlySaved: number | null;
@@ -124,13 +155,15 @@ export interface UsualMonth {
   oneOffs: OneOff[];
   /** Their total spread over `months`. */
   oneOffMonthly: number;
+  /** Everyday-sized spending paid from goals, spread over `months`. */
+  fromGoalsMonthly: number;
   /** Mean monthly spending over `months` without them: what a month costs to live. */
   usualMonthlySpending: number | null;
 }
 
 /**
  * What a usual month keeps: the plain average of `months` with the one-offs
- * in those months added back. Kept apart from `calculateSavingsMetrics` so
+ * and goal-paid spending in those months added back. Kept apart from `calculateSavingsMetrics` so
  * the Dashboard, which needs only the plain figure, does not load this.
  */
 export function usualMonth(
@@ -143,13 +176,17 @@ export function usualMonth(
   const oneOffs = Array.from(findOneOffs(transactions, ctx).values())
     .filter(o => inWindow.has(o.month))
     .sort((a, b) => b.amount - a.amount);
-  const total = oneOffs.reduce((s, o) => s + o.amount, 0);
+  const oneOffTotal = oneOffs.reduce((s, o) => s + o.amount, 0);
+  const total = Array.from(outsideUsualMonth(transactions, ctx).values())
+    .filter(o => inWindow.has(o.month))
+    .reduce((s, o) => s + o.amount, 0);
   const count = months.length;
   const spending = monthlyMetrics(transactions, months, ctx).reduce((s, m) => s + m.metrics.expenses, 0);
   return {
     usualMonthlySaved: averageMonthlySaved != null && count > 0 ? averageMonthlySaved + total / count : null,
     oneOffs,
-    oneOffMonthly: count > 0 ? total / count : 0,
+    oneOffMonthly: count > 0 ? oneOffTotal / count : 0,
+    fromGoalsMonthly: count > 0 ? (total - oneOffTotal) / count : 0,
     usualMonthlySpending: count > 0 ? Math.max(0, (spending - total) / count) : null,
   };
 }

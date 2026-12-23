@@ -60,13 +60,18 @@ export interface AccountTotals {
    * Checking + cash, less whatever is set aside there for any goal — the
    * emergency fund included, since it is not everyday money either. It used
    * to ignore goals, so a cash account set aside entirely for a trip counted
-   * as spendable.
+   * as spendable. Cash held for a card payment is left out too.
    */
   availableToSpend: number;
   /** Checking + savings + cash, earmarked or not. */
   liquid: number;
   /** Goal money held in checking, savings and cash. */
   setAside: number;
+  /**
+   * Cash used from goals that a credit card still has to be paid with. The
+   * goal no longer has it, but it is spoken for, so it is not free either.
+   */
+  heldForCards: number;
   /**
    * Checking + savings + cash, less what is set aside for goals other than
    * the emergency fund: the cash you could fall back on. The emergency-fund
@@ -140,13 +145,17 @@ export function calculateAccountTotals(accounts: Account[], goals: SavingsGoal[]
   let availableToSpend = 0;
   let setAside = 0;
   let emergencyCash = 0;
+  let heldForCards = 0;
   accounts.forEach(account => {
     if (!LIQUID_TYPES.includes(account.type)) return;
     const balance = Number(account.balance) || 0;
+    // A card is still owed this for something a goal paid for.
+    const held = Number(account.held_for_cards) || 0;
+    heldForCards += held;
     setAside += promised.all.get(account.id) ?? 0;
-    emergencyCash += freeIn(balance, promised.others.get(account.id) ?? 0);
+    emergencyCash += freeIn(balance, (promised.others.get(account.id) ?? 0) + held);
     if (SPENDABLE_TYPES.includes(account.type)) {
-      availableToSpend += freeIn(balance, promised.all.get(account.id) ?? 0);
+      availableToSpend += freeIn(balance, (promised.all.get(account.id) ?? 0) + held);
     }
   });
   return {
@@ -154,6 +163,7 @@ export function calculateAccountTotals(accounts: Account[], goals: SavingsGoal[]
     availableToSpend,
     liquid: sumByTypes(accounts, LIQUID_TYPES),
     setAside,
+    heldForCards,
     emergencyCash,
     allocatable: sumByTypes(accounts, ALLOCATABLE_TYPES),
     investmentAccounts: sumByTypes(accounts, ['investment']),

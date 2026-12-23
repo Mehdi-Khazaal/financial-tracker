@@ -61,6 +61,8 @@ export interface CalendarEvent {
   isVariable: boolean;
   /** Was due before today and is still open; shown on today. */
   overdue: boolean;
+  /** The part already kept out of the balance: cash held to pay for something from a goal. */
+  held: number;
   /** Worked out from history rather than set up; the recent range comes with it. */
   estimate: { low: number; high: number } | null;
 }
@@ -119,6 +121,7 @@ export function occurrences(
         accountName: s.accountName,
         isVariable: s.isVariable,
         overdue,
+        held: 0,
         estimate: null,
       });
       if (overdue) overdueShown = true;
@@ -136,6 +139,11 @@ export function buildCashCalendar(options: {
   today: string;
   /** Last day to project, inclusive. */
   until: string;
+  /**
+   * Cash held for card payments that `startBalance` already leaves out, by what
+   * pays the card (`CardPaymentOutlook.payers`). It leaves the balance once.
+   */
+  held?: Map<string, number>;
   /** Typical day-to-day spending, taken off each day after today. */
   dailySpend: number;
   /** Warn when a day ends below this. */
@@ -156,9 +164,17 @@ export function buildCashCalendar(options: {
         accountName: e.accountName,
         isVariable: true,
         overdue: false,
+        held: 0,
         estimate: { low: e.low, high: e.high },
       })),
   ].sort((a, b) => a.date.localeCompare(b.date) || a.amount - b.amount);
+  const left = new Map(options.held);
+  events.forEach(e => {
+    const payer = e.key.split(':')[0];
+    if (!e.movesCash || e.amount >= 0 || !left.get(payer)) return;
+    e.held = Math.min(left.get(payer) ?? 0, -e.amount);
+    left.set(payer, (left.get(payer) ?? 0) - e.held);
+  });
   const byDate = new Map<string, CalendarEvent[]>();
   events.forEach(e => byDate.set(e.date, [...(byDate.get(e.date) ?? []), e]));
 
@@ -167,7 +183,7 @@ export function buildCashCalendar(options: {
   for (let date = today, i = 0; date <= until && i < 400; date = addDays(date, 1), i += 1) {
     if (i > 0) balance -= dailySpend;
     const dayEvents = byDate.get(date) ?? [];
-    dayEvents.forEach(e => { if (e.movesCash) balance += e.amount; });
+    dayEvents.forEach(e => { if (e.movesCash) balance += e.amount + e.held; });
     days.push({ date, events: dayEvents, balance });
   }
 

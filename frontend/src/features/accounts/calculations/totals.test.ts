@@ -236,3 +236,26 @@ describe('goal money is not available to spend', () => {
     expect(calculateAccountTotals([acct(1, 'checking', -40), acct(2, 'cash', 100)]).availableToSpend).toBe(60);
   });
 });
+
+describe('cash held for a card payment', () => {
+  // $500 was paid from the trip goal with a card: the goal let go of it, and
+  // the card has not been paid yet. `services/cash_position.py` agrees.
+  const checking = account('checking', 3000, { held_for_cards: '500' });
+  const goal = {
+    id: 1, user_id: 1, name: 'Trip', target_amount: 5000, deadline: null, created_at: '', current_amount: 1500,
+    allocations: [{ id: 1, goal_id: 1, account_id: checking.id, account_name: 'Checking', amount: 1500 }],
+  } as unknown as SavingsGoal;
+
+  it('is not free to spend and not emergency cover, but is not called set aside', () => {
+    const totals = calculateAccountTotals([checking, account('credit_card', -500)], [goal]);
+    expect(totals.availableToSpend).toBe(1000);
+    expect(totals.emergencyCash).toBe(1000);
+    expect(totals.setAside).toBe(1500);
+    expect(totals.heldForCards).toBe(500);
+    expect(totals.liquid).toBe(3000);
+  });
+
+  it('never takes an account below nothing', () => {
+    expect(calculateAccountTotals([{ ...checking, balance: 1700 }], [goal]).availableToSpend).toBe(0);
+  });
+});

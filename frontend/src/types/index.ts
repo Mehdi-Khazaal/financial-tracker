@@ -16,6 +16,10 @@ export interface Account {
   currency: string;
   /** Set on `capital` accounts only. */
   investment_kind?: InvestmentKind | null;
+  /** Cash used from goals that a credit card still has to be paid with. */
+  held_for_cards?: number | string;
+  /** Purchases on it arrive from the bank by themselves. */
+  bank_linked?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -137,6 +141,28 @@ export interface Transaction {
   one_off?: boolean | null;
   /** Collections (a trip, a holiday...) this transaction is part of. */
   collection_ids?: number[];
+  /** Goals this purchase was paid from. */
+  paid_from?: PaidFrom[];
+  /** Goal-paid purchases this money back belongs to. */
+  refund_of?: RefundOf[];
+}
+
+export interface PaidFrom {
+  spend_id: number;
+  goal_id: number;
+  goal_name: string;
+  amount: number | string;
+  refunded: number | string;
+  /** The purchase changed after the goal paid for it. */
+  needs_review: boolean;
+}
+
+export interface RefundOf {
+  refund_id: number;
+  spend_id: number;
+  goal_id: number;
+  goal_name: string;
+  amount: number | string;
 }
 
 export interface Transfer {
@@ -361,7 +387,77 @@ export interface SavingsGoal {
   priority?: number | null;
   created_at: string;
   allocations: GoalAllocation[];
+  /** What is set aside now; the first name of `set_aside_amount`. */
   current_amount: number;
+  // Read these through `goalMoney`: a copy saved on the device before goals
+  // could be spent from does not have them.
+  set_aside_amount?: number | string;
+  /** Paid from the goal so far, refunds taken off. */
+  used_amount?: number | string;
+  progress_amount?: number | string;
+  remaining_amount?: number | string;
+  spend_count?: number;
+  /** Purchases that changed after the goal paid for them. */
+  review_count?: number;
+  archived_at?: string | null;
+  /** The trip (or any collection) this goal is for. */
+  collection_id?: number | null;
+  collection_name?: string | null;
+  collection_emoji?: string | null;
+  collection_total?: number | string | null;
+  card_holds?: GoalCardHold[];
+  refund_suggestions?: GoalRefundOption[];
+}
+
+/** Money used from a goal that a card still has to be paid with. */
+export interface GoalCardHold {
+  card_account_id: number;
+  card_name: string;
+  amount: number | string;
+  /** The part in checking or cash, already left out of available to spend. */
+  spendable_amount?: number | string;
+}
+
+/** Money back that could belong to a goal-paid purchase. */
+export interface GoalRefundOption {
+  transaction_id: number;
+  description: string;
+  date: string;
+  amount: number | string;
+  spend_id: number;
+  goal_id: number;
+  goal_name: string;
+  purchase_description: string;
+  purchase_date: string;
+  /** From the same shop. */
+  likely: boolean;
+}
+
+export interface GoalSource { account_id: number; amount: number; }
+
+/** One purchase in a goal's history. */
+export interface GoalSpend {
+  spend_id: number;
+  transaction_id: number;
+  description: string;
+  date: string;
+  account_name: string;
+  purchase_amount: number | string;
+  amount: number | string;
+  refunded: number | string;
+  sources: { account_id: number | null; account_name: string; amount: number | string }[];
+  refunds: { refund_id: number; transaction_id: number; description: string; date: string; amount: number | string }[];
+  card_hold: number | string;
+  needs_review: boolean;
+}
+
+export interface GoalSpendResult {
+  goal: SavingsGoal;
+  transaction: Transaction | null;
+  /** Set aside again, and what could not be. */
+  restored: number | string;
+  not_restored: number | string;
+  returns: { account_id: number | null; account_name: string; restored: number | string; not_restored: number | string }[];
 }
 
 export type RecurringPeriod = 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';

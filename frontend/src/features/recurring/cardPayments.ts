@@ -54,6 +54,8 @@ export interface CardPaymentOutlook {
   flows: EstimatedFlow[];
   /** Cards whose payments are on the calendar, estimated here or set up as a bill. */
   coveredCardIds: Set<number>;
+  /** What pays each covered card: the start of its events' keys on the calendar. */
+  payers: Map<number, string>;
   /** Rows that paid a card. Not day-to-day spending, whatever they are filed under. */
   paymentRowIds: Set<number>;
   /** Cards that owe money and have no usual payment to go on. */
@@ -167,7 +169,7 @@ export function cardPaymentOutlook(options: {
   const spendable = new Set(accounts.filter(a => SPENDABLE_TYPES.includes(a.type)).map(a => a.id));
   const accountName = new Map(accounts.map(a => [a.id, a.name]));
   const cashBills = schedules.filter(s => s.amount < 0 && (s.accountId == null || spendable.has(s.accountId)));
-  const outlook: CardPaymentOutlook = { flows: [], coveredCardIds: new Set(), paymentRowIds: new Set(), notEstimated: [] };
+  const outlook: CardPaymentOutlook = { flows: [], coveredCardIds: new Set(), payers: new Map(), paymentRowIds: new Set(), notEstimated: [] };
 
   accounts.filter(a => a.type === 'credit_card').forEach(card => {
     const all = paymentsTo(card, transactions, transfers, ctx, spendable, addDays(today, -HISTORY_DAYS), today);
@@ -179,8 +181,10 @@ export function cardPaymentOutlook(options: {
     const typical = median(amounts);
     const owed = amountOwed(card);
 
-    if (cashBills.some(bill => paysCard(bill, card, all, day, typical))) {
+    const bill = cashBills.find(b => paysCard(b, card, all, day, typical));
+    if (bill) {
       outlook.coveredCardIds.add(card.id);
+      outlook.payers.set(card.id, String(bill.id));
       return;
     }
     if (day == null) {
@@ -189,6 +193,7 @@ export function cardPaymentOutlook(options: {
     }
 
     outlook.coveredCardIds.add(card.id);
+    outlook.payers.set(card.id, `card-${card.id}`);
     // The first usual day that is not the one the last payment was for.
     let on = dayInMonth(last.date, day, -1);
     while (daysApart(last.date, on) < MIN_GAP - DAY_SPREAD) on = stepDate(on, 'monthly', day);

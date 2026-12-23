@@ -150,14 +150,12 @@ export interface PrimaryGoal {
   id: number;
   name: string;
   target: number;
+  /** What counts toward the target: used and set aside. */
   current: number;
   /** 0..100, clamped. */
   progress: number;
   remaining: number;
   deadline: string | null;
-  /** Month label, e.g. "October 2026". Null when it can't be estimated. */
-  projectedCompletion: string | null;
-  monthsToCompletion: number | null;
   /** Why this goal was chosen as primary. */
   basis: 'deadline' | 'progress';
 }

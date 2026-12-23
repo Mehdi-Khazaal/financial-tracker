@@ -73,14 +73,6 @@ const MIN_BASELINE_MONTHS = 3;
 const MATERIAL_PCT = 0.05;
 /** A bill this far out is worth flagging this morning. */
 const BILL_HORIZON_DAYS = 7;
-/**
- * Completed months required before quoting a projected completion date.
- *
- * `selectPrimaryGoal` already refuses to project without a positive average,
- * but "positive" is not the same as "reliable" — one good month would produce a
- * date, and a date is read as a promise. Same threshold as the spending pace.
- */
-const MIN_PROJECTION_MONTHS = 3;
 /** "Recently" for the brief. */
 export const RECENT_WINDOW_DAYS = 7;
 
@@ -132,14 +124,13 @@ export interface BriefInputs {
   dataIncomplete: boolean;
   unreviewedCount: number;
   accounts: Account[];
-  /**
-   * The featured goal, already chosen and projected by
-   * `calculateSavingsMetrics` — the same figure the Analytics savings card
-   * quotes, rather than a second average computed here.
-   */
+  /** The featured goal, already chosen by `selectPrimaryGoal`. */
   primaryGoal: PrimaryGoal | null;
-  /** Completed months behind that average, for deciding whether to trust it. */
-  savingsMonths: number;
+  /**
+   * The month the goal plan reaches it (`March 2027`): the same date the
+   * Savings page gives. Null until the plan is known, or when it has none.
+   */
+  primaryGoalFinish?: string | null;
   /** Metrics over the trailing `RECENT_WINDOW_DAYS`. */
   recentMetrics: PeriodMetrics;
   /** Transactions over the same window, for merchant matching. */
@@ -176,7 +167,7 @@ export const BRIEF_LIMIT = 4;
 export function briefCandidates(inputs: BriefInputs): BriefItem[] {
   const {
     today, activity, dataIncomplete, unreviewedCount, accounts,
-    primaryGoal, savingsMonths,
+    primaryGoal, primaryGoalFinish = null,
     recentMetrics, recentTransactions, declaredRecurringKeys, pace, forecast,
     upcoming, undeclaredRecurringCount, lastCompleted, heroShowsActivityContext,
     collections = [],
@@ -366,12 +357,6 @@ export function briefCandidates(inputs: BriefInputs): BriefItem[] {
 
   if (primaryGoal) {
     const complete = primaryGoal.remaining <= 0;
-    // A completion date only when there is enough history behind the average
-    // that produced it. Otherwise the percentage stands on its own.
-    const projectable = !complete
-      && savingsMonths >= MIN_PROJECTION_MONTHS
-      && primaryGoal.projectedCompletion != null;
-
     items.push({
       id: complete ? 'goal-complete' : 'goal-next',
       priority: 12,
@@ -382,9 +367,7 @@ export function briefCandidates(inputs: BriefInputs): BriefItem[] {
         : `${dollars(primaryGoal.remaining)} to go on ${primaryGoal.name}`,
       detail: complete
         ? null
-        : projectable
-          ? `${primaryGoal.progress.toFixed(0)}% funded — on track for ${primaryGoal.projectedCompletion} at your recent rate.`
-          : `${primaryGoal.progress.toFixed(0)}% funded.`,
+        : `${primaryGoal.progress.toFixed(0)}% funded.${primaryGoalFinish ? ` Your goal plan reaches it in ${primaryGoalFinish}.` : ''}`,
       action: { label: 'Goals', to: linkToGoal(primaryGoal.id) },
     });
   }

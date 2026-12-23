@@ -3,7 +3,7 @@ import type {
   Collection, CollectionAddResult, CollectionDraft, CollectionSuggestion, HoldingsValuation, ImportRequest, MetalPrice, MetalHistoryPoint, RuleDraft, Transaction,
   TransferSuggestion, PaycheckPlan, PaycheckPlanInput, PaycheckSource, PayerAnswer, PayrollKind, MissingTransfers, InvestmentSummary,
 } from '../types';
-import { cachedRead, clearReadCache, invalidateReads, patchRead } from './readCache';
+import { cachedRead, clearReadCache, invalidateReads, patchRead, peekRead } from './readCache';
 import { eraseDeviceCopy } from './deviceCopy';
 
 export { READ_CACHE_MS, clearReadCache } from './readCache';
@@ -165,6 +165,9 @@ function afterWrite(config: any, data?: any): void {
   try { sent = typeof config.data === 'string' ? JSON.parse(config.data) : config.data ?? {}; } catch { /* treat as unknown */ }
   const filing = Boolean(match[2]) || (method === 'put' && Object.keys(sent).every(field => FILING_FIELDS.has(field)));
   const keep = filing ? KEEP_WHEN_FILING : KEEP_ALWAYS;
+  // A refund and its purchase name each other, so changing one changes both.
+  const held = peekRead<TransactionPage>(LEDGER)?.value.transactions.find(t => t.id === id);
+  if ([held, data].some(row => row?.refund_of?.length) || (held?.paid_from?.length && (removed || !filing))) { invalidateReads(); return; }
   invalidateReads(key => key !== LEDGER && !keep.includes(key));
   replaceRow(id, removed ? null : data);
 }
@@ -452,9 +455,6 @@ export const deleteSavingsGoal    = (id: number) => api.delete(`/savings-goals/$
 export const setGoalOrder = (goalIds: number[]) => api.put('/savings-goals/order', { goal_ids: goalIds });
 export const setGoalAllocations   = (goalId: number, allocations: { account_id: number; amount: number }[]) =>
   api.put(`/savings-goals/${goalId}/allocations`, { allocations });
-export const spendFromGoal = (goalId: number, data: { account_id: number; amount: number; description?: string; transaction_date: string }) =>
-  api.post(`/savings-goals/${goalId}/spend`, data);
-
 // ── Recurring Transactions ────────────────────────────────────────────────────
 export const getRecurring     = () => sharedGet('recurring', '/recurring');
 export const createRecurring  = (data: any) => api.post('/recurring', data);

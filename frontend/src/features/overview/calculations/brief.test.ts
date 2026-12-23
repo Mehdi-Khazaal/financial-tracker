@@ -33,7 +33,7 @@ const tx = (date: string, amount: number, description = 'Entry'): Transaction =>
 
 /**
  * A featured goal as `calculateSavingsMetrics` would hand it over — already
- * chosen, already projected. The brief no longer picks or projects goals
+ * chosen. The brief no longer picks or projects goals
  * itself, so the fixture mirrors that boundary.
  */
 const primaryGoal = (overrides: Partial<PrimaryGoal> = {}): PrimaryGoal => ({
@@ -44,8 +44,6 @@ const primaryGoal = (overrides: Partial<PrimaryGoal> = {}): PrimaryGoal => ({
   progress: 30,
   remaining: 7000,
   deadline: null,
-  projectedCompletion: null,
-  monthsToCompletion: null,
   basis: 'progress',
   ...overrides,
 });
@@ -76,7 +74,6 @@ const base: BriefInputs = {
   unreviewedCount: 0,
   accounts: [accounts[0]],
   primaryGoal: null,
-  savingsMonths: 0,
   recentMetrics: metrics(),
   recentTransactions: [],
   declaredRecurringKeys: new Set<string>(),
@@ -425,40 +422,15 @@ describe('goals', () => {
     expect(item?.text).toBe('Education is fully funded');
   });
 
-  it('quotes a completion date once there is enough history behind it', () => {
-    const item = find('goal-next', {
-      primaryGoal: primaryGoal({ projectedCompletion: 'March 2027', monthsToCompletion: 7 }),
-      savingsMonths: 6,
-    });
+  it('quotes the finish month of the goal plan, the same one the Savings page gives', () => {
+    const item = find('goal-next', { primaryGoal: primaryGoal(), primaryGoalFinish: 'March 2027' });
 
-    expect(item?.detail).toBe('30% funded — on track for March 2027 at your recent rate.');
-  });
-
-  it('stays silent on the date when the history is too thin to trust', () => {
-    const item = find('goal-next', {
-      primaryGoal: primaryGoal({ projectedCompletion: 'March 2027', monthsToCompletion: 7 }),
-      savingsMonths: 2,
-    });
-
-    expect(item?.detail).toBe('30% funded.');
-    expect(item?.detail).not.toContain('March 2027');
-  });
-
-  it('stays silent when the shared calculation refused to project', () => {
-    // `selectPrimaryGoal` returns a null completion for a zero or negative
-    // average, so a flat or overspending history produces no date here either.
-    const item = find('goal-next', {
-      primaryGoal: primaryGoal({ projectedCompletion: null }),
-      savingsMonths: 12,
-    });
-
-    expect(item?.detail).toBe('30% funded.');
+    expect(item?.detail).toBe('30% funded. Your goal plan reaches it in March 2027.');
   });
 
   it('never projects a date onto a goal that is already funded', () => {
     const item = find('goal-complete', {
-      primaryGoal: primaryGoal({ current: 10000, progress: 100, remaining: 0, projectedCompletion: 'March 2027' }),
-      savingsMonths: 12,
+      primaryGoal: primaryGoal({ current: 10000, progress: 100, remaining: 0 }), primaryGoalFinish: 'March 2027',
     });
 
     expect(item?.detail).toBeNull();

@@ -84,4 +84,20 @@ describe('buildCashCalendar', () => {
     expect(buildCashCalendar({ ...base, schedules: [], threshold: null }).firstBelow).toBeNull();
     expect(buildCashCalendar({ ...base, schedules: [] }).firstBelow).toBeNull();
   });
+
+  it('takes cash already held for a card payment out once, over as many payments as it covers', () => {
+    const payment = (date: string, amount: number) => ({
+      key: `card-2:${date}`, name: 'Visa payment', amount, date, kind: 'card-payment' as const, accountName: null, low: 0, high: 0,
+    });
+    const calendar = buildCashCalendar({
+      ...base,
+      schedules: [],
+      estimates: [payment('2026-11-07', -300), payment('2026-11-09', -400)],
+      held: new Map([['card-2', 500]]),
+    });
+    const day = (iso: string) => calendar.days.find(d => d.date === iso)!;
+    expect(day('2026-11-07').balance).toBe(2000);
+    expect(day('2026-11-07').events[0]).toMatchObject({ amount: -300, held: 300 });
+    expect(day('2026-11-09').balance).toBe(1800);
+  });
 });

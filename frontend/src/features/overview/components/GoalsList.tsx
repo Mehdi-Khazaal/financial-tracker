@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import type { SavingsGoal } from '../../../types';
 import ProgressBar from '../../../components/ProgressBar';
 import { dollars } from '../../analytics/format';
-import { describeGoal } from '../calculations/goals';
+import { describeGoal, goalMoney } from '../calculations/goals';
 import { linkToGoal, linkToSavings } from '../../../lib/deepLinks';
 
 /**
@@ -45,8 +45,7 @@ const GoalsList: React.FC<Props> = ({ goals, today }) => {
       <div className="row-list">
         {goals.slice(0, 4).map(goal => {
           const status = describeGoal(goal, today);
-          const target = Number(goal.target_amount) || 0;
-          const current = Number(goal.current_amount) || 0;
+          const { target, progress, used } = goalMoney(goal);
 
           return (
             // Opens the Savings tab scrolled to this goal, not the top of it.
@@ -65,7 +64,7 @@ const GoalsList: React.FC<Props> = ({ goals, today }) => {
 
               <div className="flex items-center justify-between gap-2 mb-2.5">
                 <p className="font-mono tabular-nums text-xs truncate" style={{ color: 'var(--muted)' }}>
-                  {dollars(current)}<span style={{ color: 'var(--dim)' }}> / {dollars(target)}</span>
+                  {dollars(progress)}<span style={{ color: 'var(--dim)' }}> / {dollars(target)}{used > 0 && !goal.is_emergency_fund ? ` · ${dollars(used)} used` : ''}</span>
                 </p>
                 {/* Status in words, so it does not depend on the bar's colour. */}
                 <p className="text-[10px] font-medium shrink-0" style={{ color: status.color }}>

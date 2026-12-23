@@ -459,7 +459,7 @@ describe('savings', () => {
     const primary = selectPrimaryGoal([
       goal({ id: 1, name: 'Far', deadline: '2027-01-01', current_amount: 900 }),
       goal({ id: 2, name: 'Near', deadline: '2026-09-01', current_amount: 100 }),
-    ], 100, TODAY);
+    ], TODAY);
     expect(primary?.name).toBe('Near');
     expect(primary?.basis).toBe('deadline');
   });
@@ -468,7 +468,7 @@ describe('savings', () => {
     const primary = selectPrimaryGoal([
       goal({ id: 1, name: 'Behind', current_amount: 100 }),
       goal({ id: 2, name: 'Ahead', current_amount: 900 }),
-    ], 100, TODAY);
+    ], TODAY);
     expect(primary?.name).toBe('Ahead');
     expect(primary?.basis).toBe('progress');
   });
@@ -477,23 +477,23 @@ describe('savings', () => {
     const primary = selectPrimaryGoal([
       goal({ id: 1, name: 'Expired', deadline: '2025-01-01', current_amount: 10 }),
       goal({ id: 2, name: 'Ahead', current_amount: 900 }),
-    ], 100, TODAY);
+    ], TODAY);
     expect(primary?.name).toBe('Ahead');
   });
 
-  it('does not project a completion date without a positive savings rate', () => {
-    const primary = selectPrimaryGoal([goal({ current_amount: 200 })], null, TODAY);
-    expect(primary?.projectedCompletion).toBeNull();
-
-    const negative = selectPrimaryGoal([goal({ current_amount: 200 })], -50, TODAY);
-    expect(negative?.projectedCompletion).toBeNull();
+  it('counts what was used from a goal toward it, and leaves the finish date to the goal plan', () => {
+    // $500 used and $1,500 set aside of $5,000: $3,000 still to save.
+    const primary = selectPrimaryGoal([goal({ current_amount: 1500, target_amount: 5000, used_amount: '500' })], TODAY);
+    expect(primary).toMatchObject({ current: 2000, progress: 40, remaining: 3000 });
+    expect(primary).not.toHaveProperty('projectedCompletion');
   });
 
-  it('projects a completion date from the average monthly saving', () => {
-    // 800 remaining at 200/month → 4 months → November 2026.
-    const primary = selectPrimaryGoal([goal({ current_amount: 200, target_amount: 1000 })], 200, TODAY);
-    expect(primary?.monthsToCompletion).toBe(4);
-    expect(primary?.projectedCompletion).toBe('November 2026');
+  it('never features an emergency fund for a date it is not due by', () => {
+    const primary = selectPrimaryGoal([
+      goal({ id: 1, name: 'Fund', deadline: '2026-09-01', is_emergency_fund: true, current_amount: 100 }),
+      goal({ id: 2, name: 'Ahead', current_amount: 900 }),
+    ], TODAY);
+    expect(primary?.name).toBe('Ahead');
   });
 });
 
