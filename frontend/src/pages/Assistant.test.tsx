@@ -231,3 +231,35 @@ describe('a change to confirm', () => {
     expect(screen.queryByText(card.summary)).not.toBeInTheDocument();
   });
 });
+
+const rows = [{ type: 'transaction_list', title: 'Transactions', scope: 'December', source: 'Fintrack ledger', rows: [{ id: 1, label: 'Koi', value: -42.99, date: '2026-12-18' }] }];
+
+test('the rows behind an answer stay closed until they are wanted', async () => {
+  await open();
+  chatReplies = [answer({ visual_blocks: rows })];
+  type('How much did I spend on dining?');
+  const line = await screen.findByText('See the numbers behind this');
+  expect(line.closest('details')).not.toHaveAttribute('open');
+});
+
+test('asking to see the items opens them with the answer', async () => {
+  await open();
+  chatReplies = [answer({ visual_blocks: rows })];
+  type('Show me my dining transactions');
+  const line = await screen.findByText('See the numbers behind this');
+  expect(line.closest('details')).toHaveAttribute('open');
+  expect(screen.getByText('Koi')).toBeInTheDocument();
+});
+
+test('the next question can be written while Fin is still working', async () => {
+  await open();
+  chatReplies = ['never'];
+  type('How much did I spend?');
+  expect(await screen.findByRole('button', { name: 'Stop response' })).toBeInTheDocument();
+  const box = screen.getByLabelText('Message Fin');
+  expect(box).toBeEnabled();
+  fireEvent.change(box, { target: { value: 'And last month?' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  expect(box).toHaveValue('And last month?');
+  expect(asked()).toHaveLength(1);
+});

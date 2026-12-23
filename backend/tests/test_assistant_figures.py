@@ -450,3 +450,25 @@ def test_a_new_income_moves_every_goal_in_the_plan(db_session, user, rich):
     assert changed == {"from": start, "monthly_surplus": 500.0, "finish_month_without_it": now["Emergency"]["planned_finish_month"]}
     ahead = assistant._add_months(rich["today"].replace(day=1), 8).strftime("%Y-%m")
     assert then["Emergency"]["planned_finish_month"] == ahead
+
+
+def test_the_usual_month_covers_every_month_like_the_savings_page(db_session, user, account):
+    """Six months in the chat and nine on the page gave two answers to one question."""
+    from routers.assistant import _user_today
+
+    this_month = _user_today(user).replace(day=1)
+    pay = Category(user_id=user.id, name="Pay", type="income")
+    db_session.add(pay)
+    db_session.commit()
+    for back, amount in [(9, 1000), (8, 1000), (7, 1000), *((m, 4000) for m in range(1, 7))]:
+        month = this_month
+        for _ in range(back):
+            month = (month - timedelta(days=1)).replace(day=1)
+        db_session.add(Transaction(user_id=user.id, account_id=account.id, category_id=pay.id, amount=Decimal(amount),
+                                   description="Pay", transaction_date=month.replace(day=10)))
+    db_session.commit()
+
+    health = READ["financial_health"](db_session, user)
+    assert health["months_of_data"] == 9
+    assert health["usual_monthly_surplus"] == 3000.0
+    assert len(health["monthly_history"]) == 6

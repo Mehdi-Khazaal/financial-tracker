@@ -93,7 +93,7 @@ def _all_tool_schemas() -> list:
         {
             "name": "financial_health",
             "description": (
-                "Headline financial ratios computed from the last 6 complete months: average "
+                "Headline financial ratios computed from every complete month on record: average "
                 "income, spending and surplus, the usual month without one-offs, savings rate, emergency-fund runway, "
                 "credit card debt, and net worth, plus the month-by-month history. Start here "
                 "for any broad question about how the user is doing or whether they can afford "

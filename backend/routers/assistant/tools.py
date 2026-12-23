@@ -578,6 +578,17 @@ def _monthly_flows(db: Session, user: User, *, months: int, today: date) -> list
     ]
 
 
+def _all_monthly_flows(db: Session, user: User, today: date) -> list[dict]:
+    """Every complete month since the first transaction: what the Savings page averages.
+
+    A shorter window gave a goal another finish date in the chat than on the page.
+    """
+    first = db.query(func.min(Transaction.transaction_date)).filter(Transaction.user_id == user.id).scalar()
+    first = min(first or today, today)
+    months = (today.year - first.year) * 12 + today.month - first.month
+    return _monthly_flows(db, user, months=max(1, months), today=today)
+
+
 def _average_monthly(flows: list[dict]) -> dict:
     """Average income/spending/surplus over months that had any activity."""
     active = [f for f in flows if f["income"] or f["spending"]]
@@ -593,7 +604,7 @@ def _average_monthly(flows: list[dict]) -> dict:
 
 
 class MonthlyAverages(NamedTuple):
-    """Six complete months: the plain average, and a usual month beside it."""
+    """Every complete month: the plain average, and a usual month beside it."""
     months: int
     income: Decimal
     spending: Decimal
@@ -633,7 +644,7 @@ def _t_financial_health(db: Session, user: User, **_) -> dict:
     """Headline ratios: savings rate, emergency runway, debt load, net worth."""
     today = _user_today(user)
     overview = _t_get_overview(db, user)
-    flows = _monthly_flows(db, user, months=6, today=today)
+    flows = _all_monthly_flows(db, user, today)
     averages = _averages(db, user, flows, today)
 
     cash = cash_position(db, user.id)
@@ -672,7 +683,7 @@ def _t_financial_health(db: Session, user: User, **_) -> dict:
                 "spending": _jsonable(f["spending"]),
                 "net": _jsonable(f["net"]),
             }
-            for f in flows
+            for f in flows[-6:]
         ],
     }
 
@@ -683,8 +694,7 @@ def _usual_monthly_surplus(db: Session, user: User, flows: list[dict], today: da
     The goal plan funds goals from a usual month (`services.one_offs`): a
     $7,000 motorcycle or a semester's tuition is not what a month keeps, and
     tuition is what the Education goal saves for, so counting it would charge
-    it twice. Routine is judged over the last year, so a monthly charge shows
-    up in other months.
+    it twice. Routine is judged over all history, as on the Savings page.
     """
     from services.one_offs import outside_usual_month
 
@@ -695,8 +705,6 @@ def _usual_monthly_surplus(db: Session, user: User, flows: list[dict], today: da
         db.query(Transaction)
         .filter(
             Transaction.user_id == user.id,
-            Transaction.transaction_date >= _add_months(_month_floor(today), -12),
-            Transaction.transaction_date < _month_floor(today),
         )
         .all()
     )
@@ -747,7 +755,7 @@ def _t_project_savings_goals(db: Session, user: User, new_monthly_income=None, i
     from services import goal_plan, paycheck_plan
 
     today = _user_today(user)
-    flows = _monthly_flows(db, user, months=6, today=today)
+    flows = _all_monthly_flows(db, user, today)
     averages = _averages(db, user, flows, today)
     surplus = averages.usual_surplus
     change = _income_change(averages, today, new_monthly_income, income_from)
@@ -952,7 +960,7 @@ def _t_simulate_scenario(
         raise HTTPException(status_code=400, detail="annual_return_pct must be between -100 and 100")
 
     today = _user_today(user)
-    averages = _averages(db, user, _monthly_flows(db, user, months=6, today=today), today)
+    averages = _averages(db, user, _all_monthly_flows(db, user, today), today)
     surplus = averages.usual_surplus
 
     change = _income_change(averages, today, new_monthly_income, income_from)
@@ -1044,7 +1052,7 @@ def _t_affordability_check(db: Session, user: User, amount=0, in_months: int = 0
     today = _user_today(user)
     zero = Decimal("0")
     cash = cash_position(db, user.id)
-    averages = _averages(db, user, _monthly_flows(db, user, months=6, today=today), today)
+    averages = _averages(db, user, _all_monthly_flows(db, user, today), today)
     surplus = averages.usual_surplus
 
     saved_first = surplus * in_months

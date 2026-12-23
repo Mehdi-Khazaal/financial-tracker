@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localDayOf, shortDay } from '../utils/date';
+import { shouldAutoFocus } from '../utils/device';
 import ReactMarkdown from 'react-markdown';
 import { answerFor, findSavedAnswer, waitingText } from '../features/assistant/recovery';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
@@ -212,6 +213,17 @@ const VisualBlock: React.FC<{ block: AssistantVisualBlock; onFollowUp: (prompt: 
   );
 };
 
+/** They asked for the items themselves, so the rows open with the answer. */
+const wantsToSee = (question?: string) => /\b(show|list|see|which transactions|what transactions)\b/i.test(question ?? '');
+
+/** The rows Fin looked up: one closed line under the answer, there to check it. */
+const Evidence: React.FC<{ blocks: AssistantVisualBlock[]; open: boolean; onFollowUp: (prompt: string) => void }> = ({ blocks, open, onFollowUp }) => (
+  <details className="assistant-evidence" open={open}>
+    <summary>See the numbers behind this</summary>
+    {blocks.map((block, index) => <VisualBlock block={block} onFollowUp={onFollowUp} key={`${block.type}-${index}`} />)}
+  </details>
+);
+
 const Assistant: React.FC = () => {
   const toast = useToast();
   const [conversations, setConversations] = useState<AssistantConversation[]>([]);
@@ -276,8 +288,33 @@ const Assistant: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, pending, loading, requestError]);
+    const scroller = scrollRef.current;
+    if (!scroller || !messages.length) return;
+    // An answer is read from its start: the question goes to the top. Anything
+    // else (a question just sent, an error) shows at the bottom.
+    const questions = scroller.querySelectorAll<HTMLElement>('.assistant-message.is-user');
+    const question = questions[questions.length - 1];
+    const last = messages[messages.length - 1];
+    const outcome = /^(confirmed|refused)-/.test(String(last.id));
+    const answered = !loading && !requestError && last.role === 'assistant' && !outcome;
+    const top = answered && question
+      ? scroller.scrollTop + question.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12
+      : scroller.scrollHeight;
+    scroller.scrollTo({ top, behavior: 'smooth' });
+  }, [messages, loading, requestError]);
+
+  // The iPhone slides the page up to show the box above the keyboard, though
+  // this page already fits above it. Slide it back, or the chat is off screen.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const settle = () => {
+      if (document.activeElement !== inputRef.current) return;
+      if (window.scrollY > 0) window.scrollTo(0, 0);
+    };
+    viewport.addEventListener('resize', settle);
+    return () => viewport.removeEventListener('resize', settle);
+  }, []);
 
   useEffect(() => {
     const textarea = inputRef.current;
@@ -342,7 +379,7 @@ const Assistant: React.FC = () => {
     setPending([]);
     setRequestError(null);
     setHistoryOpen(false);
-    requestAnimationFrame(() => inputRef.current?.focus());
+    if (shouldAutoFocus()) requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   const removeConversation = async (id: number) => {
@@ -424,6 +461,8 @@ const Assistant: React.FC = () => {
     const askedBefore = messages.filter(message => message.role === 'user' && message.content === content).length;
     const question = newAssistantQuestion(content, activeId);
     setInput('');
+    // On a phone the keyboard makes room for the answer.
+    if (!shouldAutoFocus()) inputRef.current?.blur();
     setPending([]);
     setMessages(previous => [...previous, { id: `user-${Date.now()}`, role: 'user', content }]);
     if (!navigator.onLine) {
@@ -539,8 +578,8 @@ const Assistant: React.FC = () => {
               <div className="assistant-thread">
                 {isEmpty && (
                   <section className="assistant-start" aria-labelledby="assistant-start-title">
-                    <h2 id="assistant-start-title">What do you want to know?</h2>
-                    <p>Fin answers from your ledger and prepares changes for you to confirm.</p>
+                    <h2 id="assistant-start-title">What’s on your mind?</h2>
+                    <p>Ask me anything about your money. I’ll check your numbers and tell you what I’d do.</p>
                     <div className="assistant-suggestions" role="group" aria-label="Suggested questions" aria-busy={!suggestions}>
                       {suggestions?.map(suggestion => (
                         <button type="button" key={suggestion.prompt} onClick={() => send(suggestion.prompt)}>
@@ -551,7 +590,7 @@ const Assistant: React.FC = () => {
                   </section>
                 )}
 
-                {messages.map(message => (
+                {messages.map((message, position) => (
                   <article className={`assistant-message is-${message.role}`} key={message.id} aria-label={`${message.role === 'user' ? 'You' : 'Fin'} said`}>
                     {message.role === 'assistant' && (
                       <span className="assistant-message-name">
@@ -574,7 +613,9 @@ const Assistant: React.FC = () => {
                     <div className="assistant-bubble">
                       {message.role === 'assistant' ? <AssistantReply content={message.content} /> : message.content}
                     </div>
-                    {message.blocks?.map((block, index) => <VisualBlock block={block} onFollowUp={send} key={`${message.id}-${block.type}-${index}`} />)}
+                    {!!message.blocks?.length && (
+                      <Evidence blocks={message.blocks} open={wantsToSee(messages[position - 1]?.content)} onFollowUp={send} />
+                    )}
                     {!!message.sources?.length && (
                       <footer className="assistant-sources" aria-label="Sources">
                         <span>Sources</span>
@@ -637,7 +678,6 @@ const Assistant: React.FC = () => {
                   maxLength={4000}
                   placeholder="Ask about your money"
                   aria-label="Message Fin"
-                  disabled={loading}
                 />
                 {loading ? (
                   <button type="button" className="assistant-send is-stop" onClick={stop} aria-label="Stop response" title="Stop response"><Icon name="stop" /></button>

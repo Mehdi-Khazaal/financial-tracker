@@ -134,6 +134,7 @@ body {
   --safe-left:    env(safe-area-inset-left, 0px);
   --visual-viewport-height: 100dvh;
   --keyboard-inset: 0px;
+  --visual-viewport-top: 0px;
   --dock-shell-height: 64px;
   --dock-shell-padding: 6px;
   --dock-edge-gap: 8px;
@@ -741,7 +742,7 @@ body {
 
   .app-topbar {
     z-index: var(--z-topbar);
-    top: calc(var(--safe-top) + var(--topbar-edge-gap));
+    top: calc(var(--visual-viewport-top) + var(--safe-top) + var(--topbar-edge-gap));
     right: calc(var(--safe-right) + 1rem);
     max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 2rem);
   }

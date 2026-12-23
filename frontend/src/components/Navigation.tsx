@@ -113,6 +113,7 @@ const Navigation: React.FC = () => {
       const textEntryActive = isTextEntry(document.activeElement);
 
       document.documentElement.style.setProperty('--visual-viewport-height', `${viewportHeight}px`);
+      document.documentElement.style.setProperty('--visual-viewport-top', `${viewport?.offsetTop ?? 0}px`);
       document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
       document.body.classList.toggle('mobile-text-entry', textEntryActive);
       document.body.classList.toggle('mobile-keyboard-open', textEntryActive && keyboardInset > 80);
@@ -140,6 +141,7 @@ const Navigation: React.FC = () => {
       document.body.classList.remove('mobile-text-entry', 'mobile-keyboard-open');
       document.documentElement.style.removeProperty('--keyboard-inset');
       document.documentElement.style.removeProperty('--visual-viewport-height');
+      document.documentElement.style.removeProperty('--visual-viewport-top');
     };
   }, []);
 
