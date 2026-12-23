@@ -181,6 +181,95 @@ def test_an_uncategorised_refund_is_filed_with_its_purchase(world):
     assert usual_exclusion(world) == D("400")
 
 
+def category_of(world, tx_id):
+    row = world.transaction(tx_id)
+    return row["category_id"], row["category_source"]
+
+
+def test_taking_an_uncategorised_refund_off_puts_its_category_back(world):
+    goal = world.goal(aside={world.savings: 2000})
+    flight = world.buy(500)
+    world.pay(goal, flight)
+    back = world.buy(-100, category=None, on="2026-12-10", description="United credit")
+    before = category_of(world, back)
+    for take_off in ("unmatch", "undo", "delete the purchase"):
+        world.refund(goal, world.spend_id(flight), back)
+        assert category_of(world, back)[0] == world.travel
+        link = world.transaction(back)["refund_of"][0]
+        if take_off == "unmatch":
+            answer = world.call("DELETE", f"/savings-goals/{goal}/spends/{link['spend_id']}/refunds/{link['refund_id']}")
+            assert answer["transaction"]["id"] == back and answer["transaction"]["category_id"] is None
+        elif take_off == "undo":
+            world.undo(goal, world.spend_id(flight))
+            world.pay(goal, flight)
+        else:
+            world.call("DELETE", f"/transactions/{flight}", expect=204)
+        assert category_of(world, back) == before, take_off
+
+
+def test_a_category_chosen_after_the_match_stays(world):
+    goal = world.goal(aside={world.savings: 2000})
+    flight = world.buy(500)
+    world.pay(goal, flight)
+    # Chosen again, even the same one, it is the user's.
+    for chosen in (world.moves, world.travel):
+        back = world.buy(-100, category=None, on="2026-12-10", description="United credit")
+        world.refund(goal, world.spend_id(flight), back)
+        world.call("PUT", f"/transactions/{back}", {"category_id": chosen})
+        for link in world.transaction(back)["refund_of"]:
+            world.call("DELETE", f"/savings-goals/{goal}/spends/{link['spend_id']}/refunds/{link['refund_id']}")
+        assert category_of(world, back) == (chosen, "user")
+
+
+def test_a_deposit_split_after_the_match_keeps_the_users_filing(world):
+    goal = world.goal(aside={world.savings: 2000})
+    flight = world.buy(500)
+    world.pay(goal, flight)
+    back = world.buy(-100, category=None, on="2026-12-10")
+    world.refund(goal, world.spend_id(flight), back)
+    food = world.call("POST", "/categories/", {"name": "Meals", "type": "expense", "color": "#123456"}, 201)["id"]
+    world.call("PUT", f"/transactions/{back}/splits", {"splits": [
+        {"category_id": world.travel, "amount": "80"}, {"category_id": food, "amount": "20"},
+    ]})
+    world.call("DELETE", f"/transactions/{back}/splits")
+    world.undo(goal, world.spend_id(flight))
+    assert category_of(world, back) == (world.travel, "user")
+
+
+def test_a_refund_edited_smaller_still_remembers_its_category(world):
+    goal = world.goal(aside={world.savings: 2000})
+    flight = world.buy(500)
+    world.pay(goal, flight)
+    back = world.buy(-100, category=None, on="2026-12-10")
+    world.refund(goal, world.spend_id(flight), back)
+    world.call("PUT", f"/transactions/{back}", {"amount": "60"})
+    assert category_of(world, back)[0] == world.travel
+    link = world.transaction(back)["refund_of"][0]
+    world.call("DELETE", f"/savings-goals/{goal}/spends/{link['spend_id']}/refunds/{link['refund_id']}")
+    assert category_of(world, back)[0] is None
+
+
+def test_part_of_an_uncategorised_deposit_is_not_a_refund_until_it_is_filed_or_split(world):
+    goal = world.goal(aside={world.savings: 2000})
+    flight = world.buy(500)
+    world.pay(goal, flight)
+    back = world.buy(-800, category=None, on="2026-12-10")
+    for amount in (None, 100):
+        detail = world.refund(goal, world.spend_id(flight), back, amount, expect=400)["detail"]
+        assert "split it" in detail and "$800.00" in detail
+    assert category_of(world, back)[0] is None
+    assert world.state(goal) == (D("500"), D("1500"), D("3000"))
+
+    income = world.call("POST", "/categories/", {"name": "Side job", "type": "income", "color": "#123456"}, 201)["id"]
+    world.call("PUT", f"/transactions/{back}/splits", {"splits": [
+        {"category_id": income, "amount": "700"}, {"category_id": world.travel, "amount": "100"},
+    ]})
+    world.refund(goal, world.spend_id(flight), back)
+    assert world.state(goal) == (D("400"), D("1600"), D("3000"))
+    row = world.transaction(back)
+    assert row["category_id"] == income and len(row["splits"]) == 2
+
+
 def test_a_refund_waits_for_the_purchase_to_have_a_category(world):
     goal = world.goal(aside={world.savings: 2000})
     flight = world.buy(500, category=None)

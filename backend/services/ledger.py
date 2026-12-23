@@ -179,6 +179,8 @@ class LedgerService:
             setattr(transaction, field, value)
 
         self._session.flush()
+        if "category_id" in changes:
+            goal_spending.category_chosen(self._session, transaction)
         goal_spending.after_change(self._session, transaction)
         return transaction
 

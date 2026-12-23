@@ -5,7 +5,8 @@ Revises: 20261222_000038
 
 * Four new tables: `goal_spends` (the part of a purchase a goal was for),
   `goal_spend_sources` (which set-aside money it used), `goal_spend_refunds`
-  and `goal_spend_returns` (refunds matched to it, and what went back).
+  and `goal_spend_returns` (refunds matched to it, what went back, and the
+  category a refund had before it was filed with its purchase).
 * `savings_goals.archived_at` and `savings_goals.collection_id` (one goal per
   collection).
 * One allocation row for each goal and account. Two rows for the same pair are
@@ -124,9 +125,20 @@ def upgrade() -> None:
             sa.Column("spend_id", sa.Integer(), nullable=False),
             sa.Column("transaction_id", sa.Integer(), nullable=False),
             sa.Column("amount", sa.Numeric(15, 2), nullable=False),
+            sa.Column("filed_category_id", sa.Integer(), nullable=True),
+            sa.Column("previous_category_id", sa.Integer(), nullable=True),
+            sa.Column("previous_category_source", sa.String(20), nullable=True),
             sa.Column("created_at", sa.DateTime(), nullable=True),
             sa.ForeignKeyConstraint(["spend_id"], ["goal_spends.id"], ondelete="CASCADE"),
             sa.ForeignKeyConstraint(["transaction_id"], ["transactions.id"], ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(
+                ["filed_category_id"], ["categories.id"],
+                name="fk_goal_spend_refunds_filed_category", ondelete="SET NULL",
+            ),
+            sa.ForeignKeyConstraint(
+                ["previous_category_id"], ["categories.id"],
+                name="fk_goal_spend_refunds_previous_category", ondelete="SET NULL",
+            ),
             sa.UniqueConstraint("spend_id", "transaction_id", name="uq_goal_spend_refunds_spend_transaction"),
             sa.CheckConstraint("amount > 0", name="ck_goal_spend_refunds_amount"),
         )

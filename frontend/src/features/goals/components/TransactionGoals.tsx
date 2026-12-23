@@ -117,7 +117,7 @@ const TransactionGoals: React.FC<Props> = ({ transaction: tx, goals, isPurchase,
           </span>
           <button type="button" className={link} style={{ color: 'var(--accent)', minHeight: 44, minWidth: 44 }} disabled={saving}
             aria-label={`Undo the refund for ${r.goal_name}`}
-            onClick={() => { void act(async () => { await unmatchGoalRefund(r.goal_id, r.spend_id, r.refund_id); toast.success('Refund taken off'); return { ...tx, refund_of: refunds.filter(x => x.refund_id !== r.refund_id) }; }, 'Could not undo that. Nothing changed.'); }}>
+            onClick={() => { void act(async () => { const { data } = await unmatchGoalRefund(r.goal_id, r.spend_id, r.refund_id); toast.success('Refund taken off'); return data.transaction; }, 'Could not undo that. Nothing changed.'); }}>
             Undo
           </button>
         </div>

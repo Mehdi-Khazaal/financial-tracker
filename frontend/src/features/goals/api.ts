@@ -25,7 +25,7 @@ export const getRefundOptions = (transactionId: number) =>
 export const matchGoalRefund = (goalId: number, spendId: number, transactionId: number) =>
   api.post<GoalSpendResult>(`/savings-goals/${goalId}/spends/${spendId}/refunds`, { transaction_id: transactionId });
 export const unmatchGoalRefund = (goalId: number, spendId: number, refundId: number) =>
-  api.delete<SavingsGoal>(`/savings-goals/${goalId}/spends/${spendId}/refunds/${refundId}`);
+  api.delete<GoalSpendResult>(`/savings-goals/${goalId}/spends/${spendId}/refunds/${refundId}`);
 /** Stop holding cash for a card that is already paid, or start again. */
 export const setGoalCardPaid = (goalId: number, cardAccountId: number, paid: boolean) =>
   api.post<SavingsGoal>(`/savings-goals/${goalId}/card-paid`, { card_account_id: cardAccountId, paid });

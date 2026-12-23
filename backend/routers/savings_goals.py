@@ -482,13 +482,13 @@ def add_refund(
     return _result(db, current_user, goal_id, body.transaction_id, summary)
 
 
-@router.delete("/{goal_id}/spends/{spend_id}/refunds/{refund_id}", response_model=SavingsGoalResponse)
+@router.delete("/{goal_id}/spends/{spend_id}/refunds/{refund_id}", response_model=GoalSpendResult)
 def remove_refund(
     goal_id: int, spend_id: int, refund_id: int,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
-    _run(db, lambda: goal_spending.unmatch_refund(db, current_user.id, goal_id, spend_id, refund_id))
-    return _respond(db, current_user, goal_id)
+    deposit = _run(db, lambda: goal_spending.unmatch_refund(db, current_user.id, goal_id, spend_id, refund_id))
+    return _result(db, current_user, goal_id, deposit)
 
 
 @router.post("/{goal_id}/card-paid", response_model=SavingsGoalResponse)

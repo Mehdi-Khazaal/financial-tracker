@@ -477,10 +477,15 @@ def _release(
 
 def _add_refund(
     db: Session, goal: SavingsGoal, spend: GoalSpend, transaction_id: int, amount: Decimal,
+    filed: Optional[tuple[Optional[int], Optional[int], Optional[str]]] = None,
 ) -> ReturnSummary:
+    """`filed`: the category matching gave the deposit, and the category and
+    source it had before."""
     refund = GoalSpendRefund(
         user_id=spend.user_id, spend_id=spend.id, transaction_id=transaction_id, amount=amount,
     )
+    if filed is not None:
+        refund.filed_category_id, refund.previous_category_id, refund.previous_category_source = filed
     db.add(refund)
     db.flush()
     rows: dict[int, GoalSpendReturn] = {}
@@ -504,7 +509,9 @@ def _add_refund(
     return ReturnSummary(goal, lines)
 
 
-def _remove_refund(db: Session, goal: SavingsGoal, spend: GoalSpend, refund: GoalSpendRefund) -> None:
+def _remove_refund(
+    db: Session, goal: SavingsGoal, spend: GoalSpend, refund: GoalSpendRefund, *, keep_category: bool = False,
+) -> None:
     """The refund no longer belongs here: used goes back up, and what it had
     put back is taken off the goal again, as far as it is still there."""
     for row in _returns(db, refund_id=refund.id):
@@ -518,9 +525,46 @@ def _remove_refund(db: Session, goal: SavingsGoal, spend: GoalSpend, refund: Goa
         db.flush()
         # Whatever the goal has since used elsewhere cannot cover this too.
         _shrink_source(db, source, restored - taken)
+    _drop_refund(db, refund, keep_category=keep_category)
+    db.expire(spend)
+
+
+def _drop_refund(db: Session, refund: GoalSpendRefund, *, keep_category: bool = False) -> None:
+    """Delete the link. If matching it filed the deposit under the purchase's
+    category, the deposit gets back the one it had, unless the user has filed
+    it since. While another refund still counts the deposit, that one keeps
+    the memory instead."""
+    from services.ledger import LedgerService
+
+    filed, previous = refund.filed_category_id, refund.previous_category_id
+    source = refund.previous_category_source
+    tx, user_id = refund.transaction, refund.user_id
     db.delete(refund)
     db.flush()
-    db.expire(spend)
+    if keep_category or filed is None or tx is None or tx.category_id != filed or tx.splits:
+        return
+    other = (
+        db.query(GoalSpendRefund)
+        .filter(GoalSpendRefund.transaction_id == tx.id, GoalSpendRefund.user_id == user_id)
+        .order_by(GoalSpendRefund.id)
+        .first()
+    )
+    if other is not None:
+        other.filed_category_id, other.previous_category_id = filed, previous
+        other.previous_category_source = source
+        db.flush()
+        return
+    LedgerService(db).stage_update(user_id, tx.id, {"category_id": previous})
+    tx.category_source = source if previous is not None else None
+    db.flush()
+
+
+def category_chosen(db: Session, tx: Transaction) -> None:
+    """The user filed this row: a refund taken off later leaves it alone."""
+    db.query(GoalSpendRefund).filter(
+        GoalSpendRefund.transaction_id == tx.id, GoalSpendRefund.user_id == tx.user_id,
+        GoalSpendRefund.filed_category_id.isnot(None),
+    ).update({"filed_category_id": None}, synchronize_session="fetch")
 
 
 def _shrink_source(db: Session, source: GoalSpendSource, by: Decimal) -> None:
@@ -847,13 +891,15 @@ def _undo(db: Session, goal: SavingsGoal, spend: GoalSpend) -> ReturnSummary:
         back = sum((money(r.restored) for r in _returns(db, source_id=source.id)), ZERO)
         due.append((source.account_id, _account_name(source), money(source.amount) - back))
     transaction_id = spend.transaction_id
-    refunded_by = [refund.transaction_id for refund in _refunds(db, spend)]
+    refunds = _refunds(db, spend)
+    refunded_by = [refund.transaction_id for refund in refunds]
     # Removed first: the hold on a card ends with it, which frees the room the
     # money goes back into.
-    for refund in _refunds(db, spend):
+    for refund in refunds:
         for row in _returns(db, refund_id=refund.id):
             db.delete(row)
-        db.delete(refund)
+        db.flush()
+        _drop_refund(db, refund)
     for source in _sources(db, spend):
         db.delete(source)
     db.delete(spend)
@@ -871,8 +917,9 @@ def _undo(db: Session, goal: SavingsGoal, spend: GoalSpend) -> ReturnSummary:
 def undo(db: Session, user_id: int, goal_id: int, spend_id: int) -> tuple[ReturnSummary, int]:
     """Undo a payment from a goal; returns what went back and the purchase's id. No commit."""
     lock(db, user_id)
-    transaction_id = _spend(db, user_id, goal_id, spend_id).transaction_id
-    _transactions(db, user_id, [transaction_id])
+    spend = _spend(db, user_id, goal_id, spend_id)
+    transaction_id = spend.transaction_id
+    _transactions(db, user_id, [transaction_id, *(refund.transaction_id for refund in _refunds(db, spend))])
     goal = _goal(db, user_id, goal_id)
     return _undo(db, goal, _spend(db, user_id, goal_id, spend_id)), transaction_id
 
@@ -884,6 +931,15 @@ def _changed(db: Session, *transactions: Optional[Transaction]) -> None:
 
 
 # ─── Refunds ──────────────────────────────────────────────────────────────────
+def _refundable(back: Transaction, lookups: Lookups) -> tuple[Decimal, bool]:
+    """How much of a deposit can be a refund, and whether it still has to be
+    filed under a spending category. Of a split one, only the parts that are."""
+    if back.splits:
+        lines = (line for line in back.splits if lookups.category_types.get(line.category_id) == "expense")
+        return sum((money(line.amount) for line in lines), ZERO), False
+    return money(back.amount), classify(back, lookups) != "refund"
+
+
 def match_refund(
     db: Session, user_id: int, goal_id: int, spend_id: int, refund_transaction_id: int,
     amount: Optional[Decimal] = None,
@@ -901,10 +957,12 @@ def match_refund(
         return ReturnSummary(goal)
 
     lookups = load_lookups(db, user_id)
-    kind = classify(back, lookups)
-    if kind not in ("refund", "card-payment", "income"):
+    if classify(back, lookups) not in ("refund", "card-payment", "income"):
         raise GoalSpendError("Only money that came back to you can be a refund.")
-    credit = money(back.amount) - money(
+    whole, unfiled = _refundable(back, lookups)
+    if whole <= ZERO:
+        raise GoalSpendError("No part of this deposit is filed under a spending category. File the refunded part first.")
+    credit = whole - money(
         db.query(func.sum(GoalSpendRefund.amount)).filter(GoalSpendRefund.transaction_id == back.id).scalar()
     )
     open_amount = money(spend.amount) - sum((money(refund.amount) for refund in refunds), ZERO)
@@ -916,30 +974,40 @@ def match_refund(
         raise GoalSpendError("Amount must be positive")
     if amount > most:
         raise GoalSpendError(f"At most {dollars(most)} of this refund can come off this purchase.")
-    if kind != "refund":
+    before = None
+    if unfiled:
         # Filed under no category, money back on a card reads as a card payment
         # and in a bank account as income. It comes off spending only under the
-        # purchase's own category.
+        # purchase's own category. That files the whole deposit, so all of it
+        # has to be the refund.
+        if amount < whole:
+            raise GoalSpendError(
+                f"Only {dollars(amount)} of this {dollars(whole)} deposit would be a refund for this goal. "
+                "Give the deposit a spending category first, or split it."
+            )
         if lookups.category_types.get(purchase.category_id) != "expense":
             raise GoalSpendError("Give the purchase a category first, so its refund can come off the same one.")
+        before = (purchase.category_id, back.category_id, back.category_source)
         LedgerService(db).stage_update(user_id, back.id, {"category_id": purchase.category_id})
-    summary = _add_refund(db, goal, spend, back.id, amount)
+    summary = _add_refund(db, goal, spend, back.id, amount, before)
     _changed(db, back, purchase)
     return summary
 
 
-def unmatch_refund(db: Session, user_id: int, goal_id: int, spend_id: int, refund_id: int) -> None:
-    """No commit."""
+def unmatch_refund(db: Session, user_id: int, goal_id: int, spend_id: int, refund_id: int) -> int:
+    """Returns the deposit's id. No commit."""
     lock(db, user_id)
     spend = _spend(db, user_id, goal_id, spend_id)
     refund = next((r for r in _refunds(db, spend) if r.id == refund_id), None)
     if refund is None:
         raise GoalNotFound("Refund not found")
-    rows = _transactions(db, user_id, [refund.transaction_id, spend.transaction_id])
+    deposit = refund.transaction_id
+    rows = _transactions(db, user_id, [deposit, spend.transaction_id])
     goal = _goal(db, user_id, goal_id)
     _remove_refund(db, goal, spend, refund)
     _changed(db, *rows.values())
     _lower_milestone(db, goal)
+    return deposit
 
 
 def set_card_paid(db: Session, user_id: int, goal_id: int, card_account_id: int, paid: bool) -> SavingsGoal:
@@ -1018,7 +1086,7 @@ def before_delete(db: Session, tx: Transaction) -> None:
     _lock_accounts_of(db, tx.user_id, spends + [refund.spend for refund in refunds])
     for refund in refunds:
         goal = _goal(db, tx.user_id, refund.spend.goal_id)
-        _remove_refund(db, goal, refund.spend, refund)
+        _remove_refund(db, goal, refund.spend, refund, keep_category=True)
         _lower_milestone(db, goal)
     for spend in spends:
         _undo(db, _goal(db, tx.user_id, spend.goal_id), spend)
@@ -1041,9 +1109,10 @@ def after_change(db: Session, tx: Transaction) -> None:
         goal = _goal(db, tx.user_id, spend.goal_id)
         keep = max(ZERO, had - over)
         over -= had - keep
-        _remove_refund(db, goal, spend, refund)
+        filed = (refund.filed_category_id, refund.previous_category_id, refund.previous_category_source)
+        _remove_refund(db, goal, spend, refund, keep_category=keep > ZERO)
         if keep:
-            _add_refund(db, goal, spend, tx.id, keep)
+            _add_refund(db, goal, spend, tx.id, keep, filed)
         spend.needs_review = True
         _lower_milestone(db, goal)
 
@@ -1120,7 +1189,7 @@ def _trim(db: Session, goal: SavingsGoal, spend: GoalSpend, cut: Decimal) -> Non
         if keep:
             refund.amount = keep
         else:
-            db.delete(refund)
+            _drop_refund(db, refund)
         db.flush()
     db.expire(spend)
 
@@ -1231,8 +1300,9 @@ def refund_options(db: Session, user_id: int, transaction_id: int) -> list[Refun
     back = db.query(Transaction).filter(Transaction.id == transaction_id, Transaction.user_id == user_id).first()
     if back is None:
         raise GoalNotFound("Transaction not found")
-    credit = money(back.amount) - sum((money(refund.amount) for refund in back.goal_refunds), ZERO)
-    if credit <= ZERO or classify(back, load_lookups(db, user_id)) not in ("refund", "card-payment", "income"):
+    lookups = load_lookups(db, user_id)
+    credit = _refundable(back, lookups)[0] - sum((money(refund.amount) for refund in back.goal_refunds), ZERO)
+    if credit <= ZERO or classify(back, lookups) not in ("refund", "card-payment", "income"):
         return []
     already = {refund.spend_id for refund in back.goal_refunds}
     options = [
@@ -1269,7 +1339,9 @@ def suggested_refunds(db: Session, user_id: int, today: date, lookups: Optional[
     for back in deposits:
         if classify(back, lookups) not in ("refund", "card-payment", "income"):
             continue
-        amount = money(back.amount)
+        amount = _refundable(back, lookups)[0]
+        if amount <= ZERO:
+            continue
         fits = [
             (spend, left) for spend, left in open_spends
             if amount <= left and _could_refund(back, spend) and _same_shop(back, spend.transaction)

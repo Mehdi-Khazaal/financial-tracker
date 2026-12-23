@@ -833,6 +833,15 @@ class GoalSpendRefund(Base):
     spend_id = Column(Integer, ForeignKey("goal_spends.id", ondelete="CASCADE"), nullable=False)
     transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False, index=True)
     amount = Column(Numeric(15, 2), nullable=False)
+    # Set when matching filed the deposit under the purchase's category, with
+    # what it was filed under before, so taking the refund off puts it back.
+    filed_category_id = Column(
+        Integer, ForeignKey("categories.id", name="fk_goal_spend_refunds_filed_category", ondelete="SET NULL"), nullable=True,
+    )
+    previous_category_id = Column(
+        Integer, ForeignKey("categories.id", name="fk_goal_spend_refunds_previous_category", ondelete="SET NULL"), nullable=True,
+    )
+    previous_category_source = Column(String(20), nullable=True)
     created_at = Column(DateTime, default=utc_now)
 
     spend = relationship("GoalSpend", back_populates="refunds")

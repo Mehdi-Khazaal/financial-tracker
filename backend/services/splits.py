@@ -110,6 +110,8 @@ def replace(db: Session, user_id: int, transaction: Transaction, lines: list[Spl
     largest = max(normalised, key=lambda line: abs(line.amount))  # first wins a tie
     transaction.category_id = largest.category_id
     transaction.category_source = "user"
+    from services import goal_spending
+    goal_spending.category_chosen(db, transaction)
     return transaction
 
 
