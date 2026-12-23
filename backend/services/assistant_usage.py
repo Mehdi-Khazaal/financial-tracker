@@ -8,9 +8,11 @@ record an admin can read. Both come from one small table with one row per
 Caps are environment settings so they can be tuned without a deploy:
 `ASSISTANT_DAILY_TURN_CAP` (default 150) and `ASSISTANT_DAILY_COST_CAP_USD`
 (default 3.00) are per person; `ASSISTANT_GLOBAL_DAILY_COST_CAP_USD` (default
-10.00) is what everyone together may spend on one date. A cap of 0 disables
-that limit. An answer that failed counts too: the provider billed it. "Day" is the user's own
-calendar day so the reset happens at their midnight, not the server's.
+10.00) is what everyone together may spend. A cap of 0 disables that limit. An
+answer that failed counts too: the provider billed it. A person's "day" is
+their own calendar day, so theirs resets at their midnight. The shared one is
+the UTC day, kept in its own row: people in two zones would otherwise count on
+two dates and pass one cap twice.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models.auth import User
-from models.database import AssistantUsageDaily
+from models.database import AssistantSpendDaily, AssistantUsageDaily, utc_now
 from utils.dates import user_today
 
 
@@ -84,29 +86,41 @@ def enforce_caps(db: Session, user: User) -> None:
         )
     everyone = global_cost_cap()
     if everyone:
-        spent = (
-            db.query(func.coalesce(func.sum(AssistantUsageDaily.cost_usd), 0))
-            .filter(AssistantUsageDaily.day == user_today(user))
-            .scalar()
-        )
-        if Decimal(str(spent)) >= everyone:
+        spent = db.query(AssistantSpendDaily.cost_usd).filter(AssistantSpendDaily.day == _utc_day()).scalar()
+        if Decimal(str(spent or 0)) >= everyone:
             raise HTTPException(
                 status_code=429,
-                detail="The assistant has reached today's spending limit for this service. It resets at midnight.",
+                detail="The assistant has reached today's spending limit for this service. It resets at midnight UTC.",
             )
 
 
+def _utc_day() -> date:
+    return utc_now().date()
+
+
+def _add(db: Session, model, key: dict, amounts: dict, **also) -> None:
+    """Insert the row or add to it, in one statement: the first two answers of a
+    day can finish together, and both have been paid for."""
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    dialect = postgresql if db.get_bind().dialect.name == "postgresql" else sqlite
+    row = dialect.insert(model).values(**key, **amounts, **also)
+    db.execute(row.on_conflict_do_update(
+        index_elements=list(key),
+        set_={**{name: getattr(model, name) + row.excluded[name] for name in amounts}, **{name: row.excluded[name] for name in also}},
+    ))
+
+
+def stage_turn(db: Session, user: User, cost_usd) -> None:
+    """Add one turn and its cost to this person's day and to the service's. Does not commit."""
+    cost = Decimal(str(cost_usd or 0))
+    _add(db, AssistantUsageDaily, {"user_id": user.id, "day": user_today(user)}, {"turns": 1, "cost_usd": cost}, updated_at=utc_now())
+    _add(db, AssistantSpendDaily, {"day": _utc_day()}, {"cost_usd": cost})
+
+
 def record_turn(db: Session, user: User, cost_usd) -> None:
-    """Add one turn and its estimated cost to today's row. Commits."""
-    day = user_today(user)
-    row = _row(db, user.id, day)
-    if row is None:
-        row = AssistantUsageDaily(user_id=user.id, day=day, turns=0, cost_usd=Decimal("0"))
-        db.add(row)
-        db.flush()
-    # Added in the database, so two answers finishing together both count.
-    row.turns = AssistantUsageDaily.turns + 1
-    row.cost_usd = AssistantUsageDaily.cost_usd + Decimal(str(cost_usd or 0))
+    """`stage_turn`, committed."""
+    stage_turn(db, user, cost_usd)
     db.commit()
 
 

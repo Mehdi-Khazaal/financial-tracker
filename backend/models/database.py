@@ -918,6 +918,17 @@ class AssistantPendingAction(Base):
     created_at = Column(DateTime, default=utc_now)
     expires_at = Column(DateTime, nullable=False, index=True)
     consumed_at = Column(DateTime, nullable=True)
+    # The message of the change that ran, saved with it. Repeated to a second confirm.
+    result = Column(Text, nullable=True)
+
+
+class AssistantSpendDaily(Base):
+    """What everyone's answers cost on one UTC day. The shared cost cap reads it."""
+
+    __tablename__ = "assistant_spend_daily"
+
+    day = Column(Date, primary_key=True)
+    cost_usd = Column(Numeric(12, 6), nullable=False, default=0, server_default="0")
 
 
 class AssistantUsageDaily(Base):
