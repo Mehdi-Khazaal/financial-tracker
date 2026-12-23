@@ -5,7 +5,7 @@ import pytest
 from models.auth import User, UserSession
 from routers import auth as auth_router
 from services.sessions import describe_device
-from tests.conftest import app
+from conftest import app
 from utils import auth as auth_utils
 from fastapi.testclient import TestClient
 
