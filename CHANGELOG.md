@@ -3,7 +3,7 @@
 ## [Unreleased] — renovation (branch `feat/renovation`)
 
 ### Before deploying
-Take a backup first (docs/BACKUP.md). Migrations `20261222_000037` to `000041` run at boot. The manual steps are in docs/DEPLOY.md, "After deploying `feat/renovation`".
+Take a backup first (docs/BACKUP.md). Migrations `20261222_000037` to `000042` run at boot. The manual steps are in docs/DEPLOY.md, "After deploying `feat/renovation`".
 
 ### Added
 - **Pay for a purchase from a goal**, from the transaction, from Review, or with "Spend from goal". Set aside goes down, used goes up, and the purchase still counts in its month, labelled "Paid from …". It is left out of a usual month. Refunds and Undo put the money back, never more than the account has free. Cash used on a credit card is held, not free, until the card is paid. An emergency fund that was used has to be refilled.

@@ -141,7 +141,7 @@ Nothing is required for the release itself. Migration `20261130_000036` adds fou
 
 ## After deploying `feat/renovation`
 
-Before: run a backup (docs/BACKUP.md). Migrations `20261222_000037` to `000041` run at boot; `000039` merges duplicate set-aside rows for the same goal and account and keeps their total.
+Before: run a backup (docs/BACKUP.md). Migrations `20261222_000037` to `000042` run at boot; `000039` merges duplicate set-aside rows for the same goal and account and keeps their total.
 
 1. Render → Environment: set `SIGNUPS_ENABLED` to `false`. A value already in the dashboard wins over `render.yaml`.
 2. cron-job.org: add a nightly `POST /cron/sync-banks` with the `X-Cron-Secret` header. Delete the every-minute `run-jobs` job if there is one.
