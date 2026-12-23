@@ -513,7 +513,7 @@ const Assistant: React.FC = () => {
   };
 
   const isEmpty = messages.length === 0;
-  const statusText = useMemo(() => loading ? 'Fin is working' : online ? 'Connected to your ledger' : 'Offline', [loading, online]);
+  const statusText = useMemo(() => loading ? 'Fin is working' : online ? 'Online' : 'Offline', [loading, online]);
 
   /** Running spend for this conversation. Only covers turns from this session —
    *  reloading a saved chat starts the tally over, since usage is not persisted. */

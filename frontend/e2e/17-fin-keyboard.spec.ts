@@ -6,13 +6,15 @@ import { expect, loginViaUi, test } from './fixtures';
  * Safari shrinks the visible part of the page and slides the page under it.
  * Chromium has no such keyboard, so the browser's report of one is faked.
  */
+type WithKeyboard = { keyboard: (height: number, offsetTop: number) => void };
+
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
 test('tapping the box keeps the whole chat on screen', async ({ page, registeredUser }) => {
   await page.addInitScript(() => {
     const fake = Object.assign(new EventTarget(), { height: 844, width: 390, offsetTop: 0, offsetLeft: 0, scale: 1 });
     Object.defineProperty(window, 'visualViewport', { value: fake, configurable: true });
-    (window as any).keyboard = (height: number, offsetTop: number) => {
+    (window as unknown as WithKeyboard).keyboard = (height: number, offsetTop: number) => {
       Object.assign(fake, { height, offsetTop });
       fake.dispatchEvent(new Event('resize'));
       fake.dispatchEvent(new Event('scroll'));
@@ -26,7 +28,7 @@ test('tapping the box keeps the whole chat on screen', async ({ page, registered
 
   await box.tap();
   for (const slide of [336, 120, 0]) {
-    await page.evaluate(offset => (window as any).keyboard(508, offset), slide);
+    await page.evaluate(offset => (window as unknown as WithKeyboard).keyboard(508, offset), slide);
     await expect.poll(async () => Math.round((await page.locator('.assistant-page').boundingBox())!.y)).toBe(slide);
     const header = (await title.boundingBox())!;
     const composer = (await page.locator('.assistant-composer').boundingBox())!;
