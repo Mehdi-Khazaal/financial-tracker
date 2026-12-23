@@ -147,7 +147,7 @@ Before: run a backup (docs/BACKUP.md). Migrations `20261222_000037` to `000041` 
 2. cron-job.org: add a nightly `POST /cron/sync-banks` with the `X-Cron-Secret` header. Delete the every-minute `run-jobs` job if there is one.
 3. Laptop: run `scripts/backup/setup.ps1` once and keep its password in a password manager. Without the password, a backup cannot be opened.
 4. Each device: Settings → Notifications → **Send test notification**. Open the installed app online twice, so it has a copy to open offline.
-5. Savings → **Edit plan**: add a Roth line. Tick "last day of the month" on month-end bills whose next date is in a short month.
+5. Savings → **Edit plan**: add a Roth line. Tick **Always the last day of the month** on month-end bills whose next date is in a short month.
 6. Fin: ask one quick question, one deep one and one that needs the web. If a model misbehaves, set its tier back: `ASSISTANT_MODEL_QUICK=claude-haiku-4-5`, or `ASSISTANT_MODEL_STANDARD` / `ASSISTANT_MODEL_DEEP=claude-sonnet-5`.
 7. Past purchases are not linked to goals by themselves: open one and choose **Pay from a goal**. For a card that is already paid, tap **Card already paid** on the goal.
 
