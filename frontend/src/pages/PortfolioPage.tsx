@@ -1,12 +1,11 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import React, { Suspense, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useRouteTab } from '../context/TabContext';
 import { useDeepLinkParams } from '../hooks/useDeepLinkParams';
 import { DEEP_LINK_KEYS, parseIdParam } from '../lib/deepLinks';
-import { Asset, SavingsGoal } from '../types';
+import { Asset } from '../types';
 import {
-  deleteAsset, deleteSavingsGoal, getHoldingValuations, forgetHoldingValuations,
+  deleteAsset, getHoldingValuations, forgetHoldingValuations,
 } from '../utils/api';
-import PaycheckPlanCard from '../features/paycheck/components/PaycheckPlanCard';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
 import PullToRefresh from '../components/PullToRefresh';
 import EmptyState from '../components/EmptyState';
@@ -18,18 +17,8 @@ import { useToast } from '../context/ToastContext';
 import { downloadCSV, printPDF } from '../utils/export';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import AddAssetModal from '../components/modals/AddAssetModal';
-import AddSavingsGoalModal from '../components/modals/AddSavingsGoalModal';
-import ManageAllocationsModal from '../components/modals/ManageAllocationsModal';
-import SpendFromGoalModal from '../components/modals/SpendFromGoalModal';
-import GoalCard from '../features/portfolio/components/GoalCard';
 import NetWorthTrend from '../features/portfolio/components/NetWorthTrend';
-import { MIN_PROJECTION_MONTHS, summariseGoals } from '../features/portfolio/calculations/goals';
-import { byPriority, planGoals } from '../features/portfolio/calculations/goalPlan';
-import GoalPlanCard from '../features/portfolio/components/GoalPlanCard';
-import { calculateSavingsMetrics } from '../features/analytics/calculations/savings';
-import { usualMonth } from '../features/analytics/calculations/oneOffs';
-import { buildClassificationContext } from '../features/analytics/calculations/transactions';
-import { monthKeyOf, resolvePeriod } from '../features/analytics/period';
+import { monthKeyOf } from '../features/analytics/period';
 import { useToday } from '../hooks/useToday';
 import {
   CHANGE_SINCE_RECORDED_DEFINITION,
@@ -37,12 +26,14 @@ import {
   indexValuations,
   valuePortfolio,
 } from '../features/portfolio/calculations/investments';
-import { calculateAccountTotals } from '../features/accounts/calculations/totals';
 import { calculateNetWorth, withCurrentNetWorth } from '../features/portfolio/calculations/wealth';
 import { describeMetal, summariseMetal, type MetalSummary } from '../features/portfolio/calculations/metal';
 import MetalSummaryCard from '../features/portfolio/components/MetalSummaryCard';
 import { InfoHint } from '../features/analytics/components/AnalyticsPrimitives';
 import InvestmentCard from '../features/investments/components/InvestmentCard';
+
+// Its sheets and planner are only for this tab, so they load with it.
+const SavingsTab = React.lazy(() => import('../features/goals/SavingsTab'));
 
 type Tab = 'investments' | 'assets' | 'savings';
 
@@ -105,10 +96,6 @@ const ASSET_META: Record<string, { icon: string; color: string }> = {
   other:       { icon: 'M7 3a1 1 0 000 2h6a1 1 0 100-2H7zM4 7a1 1 0 011-1h10a1 1 0 110 2H5a1 1 0 01-1-1zM2 11a2 2 0 012-2h12a2 2 0 012 2v4a2 2 0 01-2 2H4a2 2 0 01-2-2v-4z', color: 'var(--muted)' },
 };
 
-const TYPE_COLORS: Record<string, string> = {
-  checking: 'var(--accent)', savings: 'var(--pos)', cash: 'var(--warn)', investment: 'var(--cat-4)', credit_card: 'var(--neg)',
-};
-
 const PortfolioPage: React.FC = () => {
   const toast = useToast();
   const [tab, setTab] = useRouteTab('/portfolio');
@@ -140,9 +127,6 @@ const PortfolioPage: React.FC = () => {
 
   // Savings
   const [showAddGoal, setShowAddGoal] = useState(false);
-  const [editGoal, setEditGoal] = useState<SavingsGoal | null>(null);
-  const [editGoalDetails, setEditGoalDetails] = useState<SavingsGoal | null>(null);
-  const [spendGoal, setSpendGoal] = useState<SavingsGoal | null>(null);
 
   // Reads a save has touched come back by themselves; this asks for the rest.
   const { reload } = live;
@@ -200,13 +184,6 @@ const PortfolioPage: React.FC = () => {
     catch { toast.error('Failed to delete asset'); }
   };
 
-  const handleDeleteGoal = async (id: number, name: string) => {
-    const ok = await toast.confirm(`Delete goal "${name}"?`, { danger: true });
-    if (!ok) return;
-    try { await deleteSavingsGoal(id); load(); toast.success('Goal deleted'); }
-    catch { toast.error('Failed to delete goal'); }
-  };
-
   // Investment derived — one valuation pass, shared definitions. The page used
   // to headline only the live-priced subset while showing the cost of every
   // holding beside it, so an untickered holding vanished from the total.
@@ -236,45 +213,7 @@ const PortfolioPage: React.FC = () => {
       .toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     : null;
 
-  // Savings derived
-  const allocatedPerAccount: Record<number, number> = {};
-  goals.forEach(g => { g.allocations.forEach(a => { allocatedPerAccount[a.account_id] = (allocatedPerAccount[a.account_id] ?? 0) + Number(a.amount); }); });
-  // The base is what a goal can actually be earmarked against — every account
-  // but a credit card, brokerage included. Deliberately not net worth: this
-  // answers "how much of my money is spoken for", not "what am I worth", and
-  // it must match the account list rendered below it.
-  const totalBalance = calculateAccountTotals(accounts).allocatable;
-  const totalAllocated = Object.values(allocatedPerAccount).reduce((s, v) => s + v, 0);
-  const totalUnallocated = Math.max(0, totalBalance - totalAllocated);
-
-  // Pace comes from the shared savings metrics — the same average the Analytics
-  // savings card and the Morning Brief quote. Nothing here recomputes it.
   const savingsToday = useToday();
-  const savings = useMemo(() => {
-    const ctx = buildClassificationContext(accounts, categories);
-    const months = Array.from(new Set(transactions.map(t => t.transaction_date.slice(0, 7)))).sort();
-    const period = resolvePeriod('this-month', {
-      today: savingsToday,
-      customMonth: monthKeyOf(savingsToday),
-      earliestMonth: months[0] ?? null,
-    });
-    return calculateSavingsMetrics({
-      transactions,
-      goals,
-      period,
-      baseline: months.filter(m => m < monthKeyOf(savingsToday)),
-      ctx,
-      today: savingsToday,
-    });
-  }, [transactions, categories, accounts, goals, savingsToday]);
-
-  // A usual month, with big one-offs added back: what goals are funded from.
-  const usual = useMemo(() => {
-    const ctx = buildClassificationContext(accounts, categories);
-    const months = Array.from(new Set(transactions.map(t => t.transaction_date.slice(0, 7))))
-      .filter(m => m < monthKeyOf(savingsToday));
-    return usualMonth(transactions, ctx, months, savings.averageMonthlySaved);
-  }, [transactions, accounts, categories, savingsToday, savings.averageMonthlySaved]);
 
   // Gold and silver taken together, for the Assets tab.
   const metalSummaries = useMemo(
@@ -285,37 +224,6 @@ const PortfolioPage: React.FC = () => {
   );
 
   const historyUnavailable = failedSources.includes('transactions');
-  // The goal plan: goals funded in priority order, paycheck-plan lines first,
-  // then typical saving down the list. One finish date per goal, which the
-  // goal cards read too, so the page never shows two for the same goal.
-  const goalPlan = useMemo(() => {
-    const perMonth = Number(paycheckPlan?.paydays_per_month) || 0;
-    const fromPaychecks = new Map<number, number>(
-      (paycheckPlan?.configured ? paycheckPlan.lines : []).map(l => [l.goal_id ?? 0, (Number(l.amount) || 0) * perMonth]),
-    );
-    // Funded from a usual month: big one-offs are what goals are for.
-    const rateUsable = usual.usualMonthlySaved != null && savings.averageMonths >= MIN_PROJECTION_MONTHS;
-    return planGoals({
-      goals: byPriority(goals),
-      monthlySaving: rateUsable ? usual.usualMonthlySaved : null,
-      fromPaychecks,
-      today: savingsToday,
-    });
-  }, [goals, paycheckPlan, usual.usualMonthlySaved, savings.averageMonths, savingsToday]);
-
-  const goalSummary = useMemo(() => summariseGoals(byPriority(goals), {
-    today: savingsToday,
-    averageMonthlySaved: savings.averageMonthlySaved,
-    averageMonths: savings.averageMonths,
-    historyUnavailable,
-    plan: historyUnavailable ? undefined : new Map(goalPlan.goals.map(g => [g.goal.id, g])),
-    monthlySpending: savings.averageMonths >= MIN_PROJECTION_MONTHS ? usual.usualMonthlySpending : null,
-  }), [goals, savings.averageMonthlySaved, savings.averageMonths, savingsToday, historyUnavailable, goalPlan, usual.usualMonthlySpending]);
-
-  const goalProgress = useMemo(
-    () => new Map(goalSummary.goals.map(g => [g.goal.id, g])),
-    [goalSummary],
-  );
 
   const exportInvestments = (format: 'csv' | 'pdf') => {
     // "Recorded value", not "Cost basis" — the figure was captured when the
@@ -762,150 +670,24 @@ const PortfolioPage: React.FC = () => {
             <Skeleton h={260} rounded="rounded-xl" className="w-full" />
           )}
           {tab === 'savings' && !waiting('savings goals', 'transactions', 'categories', 'paycheck plan') && !failedSources.some(source => source === 'accounts' || source === 'savings goals') && (
-            <>
-              {/* Progress, not balance. "How much money do I have" is the
-                  Dashboard's question; this one is "am I getting there". */}
-              <div className="pb-6" style={{ borderBottom: '1px solid var(--line)' }}>
-                <div className="flex items-center gap-1.5 mb-1">
-                  <p className="label">Set aside across goals</p>
-                  <InfoHint
-                    label="What set aside means"
-                    text="Money in your accounts that you have labelled against a goal. It is a label on a balance you already hold, not a separate pot, and it is not the same as income minus expenses."
-                  />
-                </div>
-                <p className="value-display mb-1" style={{ fontSize: 'clamp(2rem, 4vw, 3rem)' }}>
-                  ${fmt(goalSummary.totalSetAside)}
-                </p>
-                {goalSummary.overallProgress != null && (
-                  <p className="text-xs mb-3" style={{ color: 'var(--muted)' }}>
-                    <span className="tabular-nums">{goalSummary.overallProgress.toFixed(0)}%</span> of
-                    {' '}<span className="tabular-nums">${fmt(goalSummary.totalTarget)}</span> across
-                    {' '}{goals.length === 1 ? '1 goal' : `${goals.length} goals`}
-                  </p>
-                )}
-                <div className="flex gap-6 flex-wrap pt-3" style={{ borderTop: '1px solid var(--line)' }}>
-                  <div>
-                    <p className="text-xs mb-0.5 text-muted">Still to find</p>
-                    <p className="font-mono tabular-nums text-sm font-semibold" style={{ color: 'var(--fg)' }}>${fmt(goalSummary.totalRemaining)}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs mb-0.5 text-muted">Complete</p>
-                    <p className="font-mono tabular-nums text-sm font-semibold" style={{ color: 'var(--pos)' }}>{goalSummary.completeCount}</p>
-                  </div>
-                  {goalSummary.behindCount > 0 && (
-                    <div>
-                      <p className="text-xs mb-0.5 text-muted">Behind schedule</p>
-                      <p className="font-mono tabular-nums text-sm font-semibold" style={{ color: 'var(--warn)' }}>{goalSummary.behindCount}</p>
-                    </div>
-                  )}
-                  <div>
-                    <p className="text-xs mb-0.5 text-muted">Unallocated</p>
-                    <p className="font-mono tabular-nums text-sm font-semibold" style={{ color: 'var(--muted)' }}>${fmt(totalUnallocated)}</p>
-                  </div>
-                </div>
-              </div>
-
-              <PaycheckPlanCard
-                plan={paycheckPlan}
-                goals={goals}
+            <Suspense fallback={<Skeleton h={260} rounded="rounded-xl" className="w-full" />}>
+              <SavingsTab
                 accounts={accounts}
+                goals={goals}
+                transactions={transactions}
+                categories={categories}
+                paycheckPlan={paycheckPlan}
                 today={savingsToday}
+                historyUnavailable={historyUnavailable}
+                focusGoalId={focusGoalId}
+                adding={showAddGoal}
+                onAdd={() => setShowAddGoal(true)}
+                onAddClosed={() => setShowAddGoal(false)}
+                onGoals={next => live.update('goals', () => next)}
                 onPlanChange={next => extras.update('paycheckPlan', () => next)}
-                onGoalsChanged={() => void load()}
+                reload={() => { void load(); }}
               />
-
-              {!historyUnavailable && (
-                <GoalPlanCard
-                  plan={goalPlan}
-                  oneOffs={usual.oneOffs}
-                  oneOffMonthly={usual.oneOffMonthly}
-                  onReordered={next => live.update('goals', () => next)}
-                />
-              )}
-
-              <div className="grid md:grid-cols-2 gap-4">
-                {/* Account overview */}
-                {accounts.filter(a => a.type !== 'credit_card').length > 0 && (
-                  <div>
-                    <p className="label mb-3">Accounts</p>
-                    <div className="space-y-2">
-                      {accounts.filter(a => a.type !== 'credit_card').map(account => {
-                        const allocated = allocatedPerAccount[account.id] ?? 0;
-                        const available = Math.max(0, Number(account.balance) - allocated);
-                        const allocPct = Number(account.balance) > 0 ? (allocated / Number(account.balance)) * 100 : 0;
-                        const color = TYPE_COLORS[account.type] ?? 'var(--accent)';
-                        return (
-                          <div key={account.id} className="card p-4">
-                            <div className="flex items-center justify-between mb-2">
-                              <div className="flex items-center gap-2">
-                                <div className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
-                                <p className="font-semibold text-sm text-text">{account.name}</p>
-                              </div>
-                              <p className="font-mono font-bold text-sm text-text" style={{ fontVariantNumeric: 'tabular-nums' }}>${fmt(Number(account.balance))}</p>
-                            </div>
-                            {allocated > 0 && (
-                              <>
-                                <div className="w-full h-1.5 rounded-full overflow-hidden mb-1" style={{ backgroundColor: 'var(--line)' }}>
-                                  <div className="h-full rounded-full" style={{ width: `${Math.min(allocPct, 100)}%`, backgroundColor: color }} />
-                                </div>
-                                <div className="flex justify-between text-xs text-muted">
-                                  <span>${fmt(allocated)} allocated</span>
-                                  <span style={{ color: available > 0 ? 'var(--pos)' : 'var(--muted)', fontVariantNumeric: 'tabular-nums' }}>${fmt(available)} free</span>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Goals */}
-                <div>
-                  <div className="flex items-center justify-between mb-3">
-                    <p className="label">Goals</p>
-                    <button onClick={() => setShowAddGoal(true)} className="text-xs font-semibold transition-colors" style={{ color: 'var(--accent)' }}>+ New Goal</button>
-                  </div>
-                  {goals.length === 0 ? (
-                    <div className="card py-10 text-center">
-                      <div className="w-10 h-10 mx-auto mb-3 rounded-lg flex items-center justify-center" style={{ backgroundColor: 'var(--elev-sub)', color: 'var(--accent)' }}>
-                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="w-5 h-5" aria-hidden="true">
-                          <circle cx="10" cy="10" r="7" /><circle cx="10" cy="10" r="3" /><path d="M10 1v3M19 10h-3" />
-                        </svg>
-                      </div>
-                      <p className="font-semibold text-text mb-1">No savings goals</p>
-                      <p className="text-sm text-muted mb-4">Set a target and allocate money from your accounts</p>
-                      <button onClick={() => setShowAddGoal(true)} className="btn-gradient px-5 py-2 text-sm">Create First Goal</button>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {goals.map(goal => {
-                        const progress = goalProgress.get(goal.id);
-                        if (!progress) return null;
-                        const allocationAccounts = goal.allocations.map(a => ({
-                          id: a.account_id,
-                          name: a.account_name,
-                          amount: Number(a.amount) || 0,
-                        }));
-                        return (
-                          <GoalCard
-                            key={goal.id}
-                            progress={progress}
-                            isFocused={focusGoalId === goal.id}
-                            allocationAccounts={allocationAccounts}
-                            onManageAllocations={() => setEditGoal(goal)}
-                            onEdit={() => setEditGoalDetails(goal)}
-                            onSpend={() => setSpendGoal(goal)}
-                            onDelete={() => handleDeleteGoal(goal.id, goal.name)}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
+            </Suspense>
           )}
 
           <div className="h-4 md:hidden" />
@@ -937,10 +719,6 @@ const PortfolioPage: React.FC = () => {
         mode="physical"
         asset={editAsset?.asset_class === 'physical' ? editAsset : null}
       />
-      <AddSavingsGoalModal isOpen={showAddGoal} onClose={() => setShowAddGoal(false)} onSuccess={load} />
-      <AddSavingsGoalModal isOpen={!!editGoalDetails} onClose={() => setEditGoalDetails(null)} onSuccess={load} goal={editGoalDetails} />
-      <SpendFromGoalModal isOpen={!!spendGoal} onClose={() => setSpendGoal(null)} onSuccess={load} goal={spendGoal} />
-      <ManageAllocationsModal isOpen={!!editGoal} onClose={() => setEditGoal(null)} onSuccess={load} goal={editGoal} allGoals={goals} accounts={accounts} />
     </AppShell>
   );
 };

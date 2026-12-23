@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import BottomSheet from '../BottomSheet';
 import { ALLOCATABLE_TYPES } from '../../features/accounts/calculations/totals';
+import { goalMoney } from '../../features/overview/calculations/goals';
 import { setGoalAllocations } from '../../utils/api';
 import { SavingsGoal, Account } from '../../types';
 import { useToast } from '../../context/ToastContext';
@@ -53,12 +54,16 @@ const ManageAllocationsModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, g
 
   const getAvailable = (account: Account): number => {
     const usedByOthers = getUsedByOthers(account.id);
-    return Math.max(0, Number(account.balance) - usedByOthers);
+    // Cash a card is still owed is not free for a goal either.
+    return Math.max(0, Math.round((Number(account.balance) - usedByOthers - (Number(account.held_for_cards) || 0)) * 100) / 100);
   };
 
   const totalAllocated = Object.values(inputs).reduce((s, v) => s + (parseFloat(v) || 0), 0);
-  const progress = Math.min((totalAllocated / Number(goal.target_amount)) * 100, 100);
-  const remaining = Math.max(Number(goal.target_amount) - totalAllocated, 0);
+  // What is left to set aside: the target, less what the goal already paid for.
+  const { target, used } = goalMoney(goal);
+  const toFill = Math.max(0, target - (goal.is_emergency_fund ? 0 : used));
+  const progress = toFill > 0 ? Math.min((totalAllocated / toFill) * 100, 100) : 100;
+  const remaining = Math.max(toFill - totalAllocated, 0);
 
   // Spendable accounts only (exclude credit cards since they have negative balances)
   const eligibleAccounts = accounts
@@ -76,7 +81,7 @@ const ManageAllocationsModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, g
 
   const handleMax = (account: Account) => {
     const available = getAvailable(account);
-    const stillNeeded = Math.max(Number(goal.target_amount) - totalAllocated + (parseFloat(inputs[account.id] || '0')), 0);
+    const stillNeeded = Math.max(toFill - totalAllocated + (parseFloat(inputs[account.id] || '0')), 0);
     const max = Math.min(available, stillNeeded);
     setInputs(prev => ({ ...prev, [account.id]: max.toFixed(2) }));
   };
@@ -115,14 +120,14 @@ const ManageAllocationsModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, g
   };
 
   return (
-    <BottomSheet isOpen={isOpen} onClose={onClose} title={`Allocate to "${goal.name}"`}>
+    <BottomSheet isOpen={isOpen} onClose={onClose} title={`Set aside for ${goal.name}`}>
       <div className="px-5 pb-6 space-y-4">
 
         {/* Goal summary */}
         <div className="rounded-2xl p-4" style={{ backgroundColor: 'var(--elev-1)', border: '1px solid var(--line)' }}>
           <div className="flex justify-between text-xs mb-2">
-            <span className="text-muted">Allocated</span>
-            <span className="font-mono font-semibold text-text">${fmt(totalAllocated)} / ${fmt(Number(goal.target_amount))}</span>
+            <span className="text-muted">Set aside</span>
+            <span className="font-mono font-semibold text-text">${fmt(totalAllocated)} / ${fmt(toFill)}</span>
           </div>
           {/* Progress bar */}
           <div className="w-full h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--elev-sub)' }}>
@@ -175,6 +180,12 @@ const ManageAllocationsModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, g
                       <div>
                         <p className="text-muted mb-0.5">Other goals</p>
                         <p className="font-mono font-semibold" style={{ color: 'var(--neg)' }}>-${fmt(usedByOthers)}</p>
+                      </div>
+                    )}
+                    {Number(account.held_for_cards) > 0 && (
+                      <div>
+                        <p className="text-muted mb-0.5">Held for a card</p>
+                        <p className="font-mono font-semibold" style={{ color: 'var(--fg)' }}>-${fmt(Number(account.held_for_cards))}</p>
                       </div>
                     )}
                     <div>

@@ -6,7 +6,7 @@ import AddSavingsGoalModal from './AddSavingsGoalModal';
 import { createSavingsGoal, updateSavingsGoal } from '../../utils/api';
 import type { SavingsGoal } from '../../types';
 
-vi.mock('../../utils/api', () => ({
+vi.mock('../../utils/api', () => ({ getCollections: vi.fn(() => Promise.resolve({ data: [] })),
   __esModule: true,
   createSavingsGoal: vi.fn(),
   updateSavingsGoal: vi.fn(),

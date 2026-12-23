@@ -1,16 +1,10 @@
-import { vi, type Mock } from 'vitest';
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import GoalPlanCard from './GoalPlanCard';
-import { setGoalOrder } from '../../../utils/api';
-import { planGoals } from '../calculations/goalPlan';
-import { summariseGoals } from '../calculations/goals';
+import PlanSummary from './PlanSummary';
+import { planGoals } from '../../portfolio/calculations/goalPlan';
+import { summariseGoals } from '../../portfolio/calculations/goals';
 import type { SavingsGoal } from '../../../types';
-
-vi.mock('../../../utils/api', () => ({ __esModule: true, setGoalOrder: vi.fn() }));
-const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn(), confirm: vi.fn() }));
-vi.mock('../../../context/ToastContext', () => ({ useToast: () => toast }));
 
 const TODAY = new Date(2026, 10, 10);
 
@@ -30,54 +24,29 @@ const goals = [
 const plan = (ordered = goals, saving: number | null = 783) =>
   planGoals({ goals: ordered, monthlySaving: saving, today: TODAY });
 
-describe('GoalPlanCard', () => {
-  it('states the gap once and lists goals in funding order', () => {
-    render(<GoalPlanCard plan={plan()} onReordered={vi.fn()} />);
+describe('PlanSummary', () => {
+  it('states the gap once', () => {
+    render(<PlanSummary plan={plan()} />);
 
     expect(screen.getByText('$6,405.69')).toBeInTheDocument();
     expect(screen.getByText('$783.00')).toBeInTheDocument();
     expect(screen.getByText(/not every goal can make its date/i)).toBeInTheDocument();
-    const names = screen.getAllByRole('listitem').map(li => li.textContent ?? '');
-    expect(names[0]).toMatch(/^1Emergency Funds/);
-    expect(names[3]).toMatch(/^4Trip/);
-    expect(screen.getByText('emergency fund')).toBeInTheDocument();
-  });
-
-  it('moves a goal up and hands back the saved order', async () => {
-    const reordered = [goals[0], goals[3], goals[1], goals[2]];
-    (setGoalOrder as Mock).mockResolvedValue({ data: reordered });
-    const onReordered = vi.fn();
-    render(<GoalPlanCard plan={plan()} onReordered={onReordered} />);
-
-    expect(screen.getByRole('button', { name: 'Move Emergency Funds up' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Move Trip up' }));
-
-    await waitFor(() => expect(setGoalOrder).toHaveBeenCalledWith([1, 2, 4, 3]));
-    expect(onReordered).toHaveBeenCalledWith(reordered);
-  });
-
-  it('says so when the order cannot be saved', async () => {
-    (setGoalOrder as Mock).mockRejectedValue(new Error('500'));
-    render(<GoalPlanCard plan={plan()} onReordered={vi.fn()} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Move Trip down' }));
-    expect(screen.getByRole('button', { name: 'Move Trip down' })).toBeDisabled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Move Education down' }));
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not change the order'));
   });
 
   it('is honest when there is no saving history yet', () => {
-    render(<GoalPlanCard plan={plan(goals, null)} onReordered={vi.fn()} />);
+    render(<PlanSummary plan={plan(goals, null)} />);
     expect(screen.getByText(/not enough saving history yet/i)).toBeInTheDocument();
-    // All four, the emergency fund included: its old July date no longer makes it "passed".
-    expect(screen.getAllByText('Waiting for money left over each month')).toHaveLength(4);
   });
 
   it('tells apart no history from history showing nothing kept', () => {
-    render(<GoalPlanCard plan={plan(goals, -250)} onReordered={vi.fn()} />);
+    render(<PlanSummary plan={plan(goals, -250)} />);
     expect(screen.getByText(/spent about what you earned/i)).toBeInTheDocument();
     expect(screen.queryByText(/not enough saving history/i)).not.toBeInTheDocument();
+  });
+
+  it('says retirement money is not for goals', () => {
+    render(<PlanSummary plan={planGoals({ goals, monthlySaving: 783, toRetirement: 200, today: TODAY })} />);
+    expect(screen.getByText('$200.00').parentElement).toHaveTextContent('$200.00 a month goes to retirement first');
   });
 });
 
@@ -117,18 +86,19 @@ describe('the usual month', () => {
     oneOff('PSU TUITION', 2055, '2026-05'),
   ];
 
-  it('funds goals from a usual month and names what it leaves out', () => {
-    render(<GoalPlanCard plan={plan(goals, 1935)} oneOffs={oneOffs} oneOffMonthly={2570} onReordered={vi.fn()} />);
+  it('names what it leaves out, one-offs and what goals paid for', () => {
+    render(<PlanSummary plan={plan(goals, 1935)} usual={{ oneOffs, oneOffMonthly: 2570, fromGoalsMonthly: 125 }} />);
 
     expect(screen.getByText('$1,935.00').parentElement).toHaveTextContent('in a usual month');
     const note = screen.getByText(/A usual month leaves out 4 big one-offs/);
     expect(note).toHaveTextContent('$2,570 a month');
     expect(note).toHaveTextContent('FALL 2026 TUITION $8,455 (Aug 2026), WITHDRAWAL *7190 $7,000 (Jun 2026), Catalytic Converter $3,050 (Apr 2026) and 1 more.');
+    expect(screen.getByText('$125').parentElement).toHaveTextContent('what goals paid for');
   });
 
-  it('says nothing about one-offs when there were none', () => {
-    render(<GoalPlanCard plan={plan()} onReordered={vi.fn()} />);
+  it('says nothing about either when there were none', () => {
+    render(<PlanSummary plan={plan()} usual={{ oneOffs: [], oneOffMonthly: 0, fromGoalsMonthly: 0 }} />);
 
-    expect(screen.queryByText(/big one-off/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/leaves out/)).not.toBeInTheDocument();
   });
 });

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import BottomSheet from '../BottomSheet';
-import { createSavingsGoal, updateSavingsGoal } from '../../utils/api';
+import { createSavingsGoal, getCollections, updateSavingsGoal } from '../../utils/api';
 import { useToast } from '../../context/ToastContext';
-import type { SavingsGoal } from '../../types';
+import { errorText } from '../../features/collections/errors';
+import type { Collection, SavingsGoal } from '../../types';
 
 /**
  * Create a savings goal, or edit one — one form for both, so the wording and
@@ -23,24 +24,41 @@ interface Props {
   onSuccess: () => void;
   /** The goal being edited; absent when creating. */
   goal?: SavingsGoal | null;
+  /** All the active goals: a collection can belong to only one. */
+  goals?: SavingsGoal[];
+  /** Numbers tried in "What would it take?", to start from instead of the saved ones. */
+  draft?: { target: number; deadline: string | null } | null;
 }
 
-const AddSavingsGoalModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, goal = null }) => {
+const AddSavingsGoalModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, goal = null, goals = [], draft = null }) => {
   const toast = useToast();
   const editing = goal != null;
   const [name, setName] = useState('');
   const [targetAmount, setTargetAmount] = useState('');
   const [deadline, setDeadline] = useState('');
   const [isEmergency, setIsEmergency] = useState(false);
+  const [collectionId, setCollectionId] = useState('');
+  const [collections, setCollections] = useState<Collection[] | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setName(goal?.name ?? '');
-    setTargetAmount(goal ? String(Number(goal.target_amount)) : '');
-    setDeadline(goal?.deadline?.slice(0, 10) ?? '');
+    setTargetAmount(goal ? String(draft?.target ?? Number(goal.target_amount)) : '');
+    setDeadline((draft ? draft.deadline : goal?.deadline)?.slice(0, 10) ?? '');
+    setCollectionId(goal?.collection_id != null ? String(goal.collection_id) : '');
     setIsEmergency(goal?.is_emergency_fund ?? false);
-  }, [isOpen, goal]);
+  }, [isOpen, goal, draft]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    getCollections()
+      .then(res => setCollections(Array.isArray(res.data) ? res.data : []))
+      .catch(() => setCollections(null));
+  }, [isOpen]);
+
+  const taken = new Set(goals.filter(g => g.id !== goal?.id).map(g => g.collection_id));
+  const choices = (collections ?? []).filter(c => !taken.has(c.id) && (!c.is_archived || c.id === goal?.collection_id));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,6 +69,8 @@ const AddSavingsGoalModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, goal
       // An emergency fund is never due (see `goalDeadline`), so it keeps no date.
       deadline: isEmergency ? null : deadline || null,
       is_emergency_fund: isEmergency,
+      // Only sent when it could be chosen, so a list that failed to load never unlinks one.
+      ...(collections && (choices.length > 0 || goal?.collection_id != null) ? { collection_id: collectionId ? Number(collectionId) : null } : {}),
     };
     try {
       if (goal) {
@@ -62,8 +82,8 @@ const AddSavingsGoalModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, goal
       }
       onSuccess();
       onClose();
-    } catch {
-      toast.error(goal ? 'Failed to update goal' : 'Failed to create goal');
+    } catch (error) {
+      toast.error(errorText(error, goal ? 'Failed to update goal' : 'Failed to create goal'));
     } finally {
       setLoading(false);
     }
@@ -97,6 +117,21 @@ const AddSavingsGoalModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, goal
           </div>
         )}
 
+        {!isEmergency && choices.length > 0 && (
+          <div>
+            <label className="label mb-2 block" htmlFor="goal-collection">
+              Collection <span className="text-dim">(optional)</span>
+            </label>
+            <select id="goal-collection" value={collectionId} onChange={e => setCollectionId(e.target.value)} className="input-dark">
+              <option value="">None</option>
+              {choices.map(c => <option key={c.id} value={c.id}>{c.emoji ? `${c.emoji} ` : ''}{c.name}</option>)}
+            </select>
+            <p className="text-xs mt-1" style={{ color: 'var(--muted)' }}>
+              For a trip: the goal shows its total cost, and offers to pay for its purchases.
+            </p>
+          </div>
+        )}
+
         <label className="flex items-start gap-3 cursor-pointer min-h-[44px]" htmlFor="goal-emergency">
           <input
             id="goal-emergency"
@@ -115,7 +150,7 @@ const AddSavingsGoalModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, goal
 
         {!editing && (
           <p className="text-xs text-muted">
-            After creating, use <span className="font-semibold" style={{ color: 'var(--accent)' }}>Manage allocation</span> to assign money from your accounts.
+            After creating, use <span className="font-semibold" style={{ color: 'var(--accent)' }}>Set money aside</span> to assign money from your accounts.
           </p>
         )}
 
