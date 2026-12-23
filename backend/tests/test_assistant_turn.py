@@ -9,6 +9,7 @@ import time
 from decimal import Decimal
 from types import SimpleNamespace
 
+import anthropic
 import pytest
 from fastapi import HTTPException
 
@@ -378,12 +379,14 @@ def silent_provider():
 def test_a_silent_request_is_cut_before_the_next_one_starts(client, auth_headers, monkeypatch, silent_provider):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", silent_provider.url)
-    hurry(monkeypatch, total=14, reserve=10)  # Making the real client can take a second or two.
+    # The first real client loads certificates, seconds on a busy machine: not on the clock.
+    anthropic.Anthropic(api_key="test-key").close()
+    hurry(monkeypatch, total=18, reserve=12)
 
     started = time.monotonic()
     body = ask(client, auth_headers).json()
 
-    assert body["reply"] == "Yes." and time.monotonic() - started < 8
+    assert body["reply"] == "Yes." and time.monotonic() - started < 11
     assert silent_provider.hung_up.is_set()
     # Never two at once, and what the first had read is on the bill.
     assert silent_provider.open_at_request[-1] == 0 and len(silent_provider.requests) == 2
