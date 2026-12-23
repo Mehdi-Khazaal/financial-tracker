@@ -97,11 +97,11 @@ def _visual_block_for_tool(name: str, tool_input: dict, result, *, as_of: Option
             {
                 "id": row.get("id"),
                 "label": row.get("name") or "Savings goal",
-                "value": float(row.get("saved") or 0),
+                "value": float(row.get("progress") or 0),
                 "target": float(row.get("target_amount") or 0),
                 "date": row.get("deadline"),
             }
-            for row in result[:8]
+            for row in [r for r in result if not r.get("archived_on")][:8]
         ]
         return {"type": "progress_list", "title": "Savings goals", "scope": scope, "source": source, "rows": rows}
 

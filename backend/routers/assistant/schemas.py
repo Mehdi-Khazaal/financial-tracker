@@ -87,7 +87,7 @@ def _all_tool_schemas() -> list:
             },
         },
         {"name": "list_recurring", "description": "List active recurring transactions (subscriptions, salary, bills).", "input_schema": {"type": "object", "properties": {}}},
-        {"name": "list_savings_goals", "description": "List savings goals with target and saved amounts.", "input_schema": {"type": "object", "properties": {}}},
+        {"name": "list_savings_goals", "description": "Every savings goal as the Savings page shows it: target, set aside now and in which accounts, used, what it paid for and refunds, its collection (trip), cash kept for a card payment, and archived goals last.", "input_schema": {"type": "object", "properties": {}}},
         {"name": "list_loans", "description": "List money the user has lent out and repayment status.", "input_schema": {"type": "object", "properties": {}}},
         {"name": "list_assets", "description": "List the user's assets (physical and investment).", "input_schema": {"type": "object", "properties": {}}},
         {
@@ -107,9 +107,16 @@ def _all_tool_schemas() -> list:
                 "For every savings goal: amount saved, remaining gap, percent complete, the "
                 "monthly contribution actually required to hit the deadline, and a verdict on "
                 "whether that is achievable at the user's real surplus. Use this instead of "
-                "list_savings_goals whenever the question is about progress or feasibility."
+                "list_savings_goals whenever the question is about progress or feasibility. With a new "
+                "take-home pay from a month, it also says how each goal's finish month moves."
             ),
-            "input_schema": {"type": "object", "properties": {}},
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "new_monthly_income": {"type": "number", "description": "New take-home pay a month, all income included."},
+                    "income_from": {"type": "string", "description": "First month of the new pay, YYYY-MM (default next month)."},
+                },
+            },
         },
         {
             "name": "analyze_portfolio",

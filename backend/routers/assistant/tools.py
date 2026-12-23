@@ -28,7 +28,7 @@ from models.database import (
 )
 from routers.assistant import _user_today
 from services import goal_spending
-from services.cash_position import cash_position
+from services.cash_position import CashPosition, cash_position
 from services.classification import Lookups, classify, classify_values, load_lookups
 from services.net_worth import current_net_worth
 from services.valuation import value_holdings
@@ -40,6 +40,11 @@ from services.recurring_schedule import UnsupportedPeriodError, occurrences_per_
 # ─── Read-tool implementations (execute immediately) ─────────────────────────
 # Checking, savings and cash: the app's "liquid" population.
 LIQUID_ACCOUNT_TYPES = {"checking", "savings", "cash"}
+
+
+def _held(cash: CashPosition) -> dict:
+    """Said only while there is some, like everything that needs explaining."""
+    return {"held_for_card_payments": _jsonable(cash.held_for_cards)} if cash.held_for_cards else {}
 
 
 def _t_get_overview(db: Session, user: User, **_) -> dict:
@@ -58,6 +63,8 @@ def _t_get_overview(db: Session, user: User, **_) -> dict:
     `credit_card_balance` + `retirement_put_in` + `holdings_value` =
     `net_worth`. `retirement_put_in` is what the user put into capital
     accounts (a Roth IRA, a 401(k)): counted in net worth, never spendable.
+    `held_for_card_payments` is cash a goal already spent on a card that is not
+    paid yet: still in the bank, no longer free.
     Cash sitting in investment-type accounts and money lent to other people
     are reported but not added — the first is already counted through the
     holdings it bought, the second may not come back.
@@ -78,6 +85,7 @@ def _t_get_overview(db: Session, user: User, **_) -> dict:
         "net_worth": _jsonable(worth.total),
         "available_to_spend": _jsonable(cash.available_to_spend),
         "set_aside_for_goals": _jsonable(cash.set_aside),
+        **_held(cash),
         "liquid_balance": _jsonable(liquid),
         "credit_card_balance": _jsonable(credit),
         "retirement_put_in": _jsonable(retirement),
@@ -90,10 +98,12 @@ def _t_get_overview(db: Session, user: User, **_) -> dict:
 
 def _t_list_accounts(db: Session, user: User, **_) -> list:
     rows = db.query(Account).filter(Account.user_id == user.id).order_by(Account.created_at).all()
+    held = goal_spending.held_by_account(db, user.id)
     return [
         {
             "id": a.id, "name": a.name, "type": a.type, "balance": _jsonable(a.balance), "currency": a.currency,
             **({"kind": a.investment_kind, "balance_is": "money put in, not market value"} if a.type == "capital" else {}),
+            **({"held_for_card_payments": _jsonable(held[a.id])} if held.get(a.id) else {}),
         }
         for a in rows
     ]
@@ -260,6 +270,7 @@ def _t_list_transactions(
     names = _category_names(db, user)
     accounts = dict(db.query(Account.id, Account.name).filter(Account.user_id == user.id).all())
     lookups = load_lookups(db, user.id)
+    goal_spending.prefetch(db, user.id, rows)
 
     def described(t: Transaction) -> dict:
         kind = classify(t, lookups)
@@ -274,6 +285,12 @@ def _t_list_transactions(
             **({"counts_as": kind} if kind not in ("income", "expense") else {}),
             **({"one_off": bool(t.one_off)} if t.one_off is not None else {}),
             **({"split": [{"category": names.get(s.category_id), "amount": _jsonable(s.amount)} for s in t.splits]} if t.splits else {}),
+            **({"paid_from_goals": [
+                {"goal": p["goal_name"], "amount": _jsonable(p["amount"]),
+                 **({"refunded": _jsonable(p["refunded"])} if p["refunded"] else {})}
+                for p in t.paid_from
+            ]} if t.goal_spends else {}),
+            **({"refund_of_goal_purchase": [{"goal": r["goal_name"], "amount": _jsonable(r["amount"])} for r in t.refund_of]} if t.goal_refunds else {}),
         }
 
     out = [described(t) for t in rows]
@@ -389,22 +406,68 @@ def _t_list_recurring(db: Session, user: User, **_) -> list:
     ]
 
 
+# A goal names this many of the purchases it paid for, newest first.
+GOAL_PURCHASES = 8
+
+
 def _t_list_savings_goals(db: Session, user: User, **_) -> list:
-    rows = db.query(SavingsGoal).filter(SavingsGoal.user_id == user.id, SavingsGoal.archived_at.is_(None)).all()
-    figures = goal_spending.figures(db, user.id, rows)
-    out = []
-    for g in rows:
-        saved = figures[g.id].set_aside
-        out.append(
-            {
-                "id": g.id,
-                "name": g.name,
-                "target_amount": _jsonable(g.target_amount),
-                "saved": _jsonable(saved),
-                "used": _jsonable(figures[g.id].used),
-                "deadline": _jsonable(g.deadline),
-            }
+    """Each goal as the Savings page shows it, archived ones last."""
+    from routers.savings_goals import _serialize
+
+    rows = (
+        db.query(SavingsGoal)
+        .filter(SavingsGoal.user_id == user.id)
+        .order_by(
+            SavingsGoal.archived_at.isnot(None), SavingsGoal.archived_at.desc(),
+            SavingsGoal.priority.is_(None), SavingsGoal.priority, SavingsGoal.created_at, SavingsGoal.id,
         )
+        .all()
+    )
+    out = []
+    for g in _serialize(db, user, rows):
+        entry = {
+            "id": g.id,
+            "name": g.name,
+            "target_amount": _jsonable(g.target_amount),
+            "set_aside": _jsonable(g.set_aside_amount),
+            "used": _jsonable(g.used_amount),
+            "progress": _jsonable(g.progress_amount),
+            "remaining": _jsonable(g.remaining_amount),
+            # An emergency fund is never due, whatever date is left on it.
+            "deadline": None if g.is_emergency_fund else _jsonable(g.deadline),
+            "kept_in": [{"account": a.account_name, "amount": _jsonable(a.amount)} for a in g.allocations],
+        }
+        if g.is_emergency_fund:
+            entry["is_emergency_fund"] = True
+        if g.archived_at:
+            entry["archived_on"] = g.archived_at.date().isoformat()
+        if g.collection_name:
+            entry["collection"] = {"name": g.collection_name, "net_cost": _jsonable(g.collection_total)}
+        if g.card_holds:
+            entry["held_for_card_payments"] = [{"card": h.card_name, "amount": _jsonable(h.amount)} for h in g.card_holds]
+        if g.refund_suggestions:
+            entry["refunds_to_match"] = [
+                {"transaction_id": r.transaction_id, "description": r.description, "amount": _jsonable(r.amount),
+                 "purchase": r.purchase_description}
+                for r in g.refund_suggestions
+            ]
+        if g.spend_count:
+            spends = goal_spending.history(db, user.id, g.id)
+            spends.sort(key=lambda s: (s.transaction.transaction_date, s.id), reverse=True)
+            entry["paid_for"] = [
+                {
+                    "transaction_id": s.transaction_id,
+                    "date": _jsonable(s.transaction.transaction_date),
+                    "description": s.transaction.description,
+                    "amount": _jsonable(s.amount),
+                    **({"refunded": _jsonable(s.refunded)} if s.refunded else {}),
+                    **({"purchase_changed_since": True} if s.needs_review else {}),
+                }
+                for s in spends[:GOAL_PURCHASES]
+            ]
+            if len(spends) > GOAL_PURCHASES:
+                entry["more_purchases"] = len(spends) - GOAL_PURCHASES
+        out.append(entry)
     return out
 
 
@@ -597,6 +660,7 @@ def _t_financial_health(db: Session, user: User, **_) -> dict:
         "emergency_cash": _jsonable(cash.emergency_cash),
         "available_to_spend": _jsonable(cash.available_to_spend),
         "set_aside_for_goals": _jsonable(cash.set_aside),
+        **_held(cash),
         "liquid_balance": overview["liquid_balance"],
         "credit_card_debt": _jsonable(credit_debt),
         "holdings_value": overview["holdings_value"],
@@ -648,13 +712,36 @@ def _usual_monthly_surplus(db: Session, user: User, flows: list[dict], today: da
     return usual, left_out / count
 
 
-def _t_project_savings_goals(db: Session, user: User, **_) -> list:
+class IncomeChange(NamedTuple):
+    """"From June I take home $X": what is kept a month from then on."""
+    new_income: Decimal
+    starts: date
+    kept: Decimal
+
+
+def _income_change(averages: MonthlyAverages, today: date, new_monthly_income, income_from) -> Optional[IncomeChange]:
+    """Spending stays as it is, so all of a rise or a cut in pay is kept or
+    missed, as in "What would it take?" on the Savings page."""
+    if new_monthly_income is None:
+        return None
+    new_income = _num(new_monthly_income)
+    if new_income < 0:
+        raise HTTPException(status_code=400, detail="new_monthly_income cannot be negative")
+    # A change cannot start in the past.
+    starts = max(_month_of(income_from, today), _month_floor(today)) if income_from else _add_months(_month_floor(today), 1)
+    return IncomeChange(new_income, starts, averages.usual_surplus + new_income - averages.income)
+
+
+def _t_project_savings_goals(db: Session, user: User, new_monthly_income=None, income_from=None, **_) -> list:
     """Per goal: the gap, what it needs a month, and when it is really reached.
 
     Goals are funded in the user's priority order (`services.goal_plan`), the
     same plan the Savings tab shows: paycheck-plan lines first, then the
     monthly surplus down the list. Judging each goal against the whole surplus
     on its own promised four goals the same money.
+
+    With `new_monthly_income` the plan changes from that month, and each goal
+    also says when it finishes without the change.
     """
     from models.database import PaycheckPlan
     from services import goal_plan, paycheck_plan
@@ -663,6 +750,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
     flows = _monthly_flows(db, user, months=6, today=today)
     averages = _averages(db, user, flows, today)
     surplus = averages.usual_surplus
+    change = _income_change(averages, today, new_monthly_income, income_from)
     goals = (
         db.query(SavingsGoal)
         .filter(SavingsGoal.user_id == user.id, SavingsGoal.archived_at.is_(None))
@@ -689,17 +777,20 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
     def deadline_of(goal: SavingsGoal):
         return None if goal.is_emergency_fund else goal.deadline
 
-    planned = goal_plan.plan(
-        [
-            goal_plan.GoalIn(g.id, figures[g.id].remaining, deadline_of(g))
-            for g in goals
-        ],
-        monthly_saving=surplus,
-        committed=committed,
-        to_retirement=to_retirement,
-        today=today,
-    )
-    by_id = {p.goal_id: p for p in planned}
+    def planned(saving_change: Optional[goal_plan.SavingChange] = None) -> dict:
+        return {p.goal_id: p for p in goal_plan.plan(
+            [goal_plan.GoalIn(g.id, figures[g.id].remaining, deadline_of(g)) for g in goals],
+            monthly_saving=surplus,
+            committed=committed,
+            to_retirement=to_retirement,
+            today=today,
+            change=saving_change,
+        )}
+
+    as_now = by_id = planned()
+    if change:
+        ahead = (change.starts.year - today.year) * 12 + change.starts.month - today.month
+        by_id = planned(goal_plan.SavingChange(max(1, ahead), change.kept))
 
     def month_label(months: Optional[int]) -> Optional[str]:
         if months is None:
@@ -727,7 +818,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
             "priority": position,
             "is_emergency_fund": bool(goal.is_emergency_fund),
             "target_amount": _jsonable(target),
-            "saved": _jsonable(state.set_aside),
+            "set_aside": _jsonable(state.set_aside),
             "used": _jsonable(state.used),
             "remaining": _jsonable(state.remaining),
             "percent_complete": _jsonable((state.progress / target * 100).quantize(Decimal("0.1"))) if target else None,
@@ -744,6 +835,11 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
             "late_by_months": result.late_by_months,
             "verdict": verdicts[result.status],
         }
+        if change:
+            entry["with_new_income"] = {
+                "from": change.starts.strftime("%Y-%m"), "monthly_surplus": _cents(change.kept),
+                "finish_month_without_it": month_label(as_now[goal.id].months_to_finish),
+            }
         out.append(entry)
     return out
 
@@ -859,18 +955,14 @@ def _t_simulate_scenario(
     averages = _averages(db, user, _monthly_flows(db, user, months=6, today=today), today)
     surplus = averages.usual_surplus
 
-    new_income = None if new_monthly_income is None else _num(new_monthly_income)
-    if new_income is not None and new_income < 0:
-        raise HTTPException(status_code=400, detail="new_monthly_income cannot be negative")
+    change = _income_change(averages, today, new_monthly_income, income_from)
     this_month = _month_floor(today)
-    changes_on = _month_of(income_from, today) if income_from else _add_months(this_month, 1)
-    surplus_after = surplus if new_income is None else new_income - averages.usual_spending
 
-    saves_surplus = monthly_contribution is None and new_income is not None
+    saves_surplus = monthly_contribution is None and change is not None
     contribution = _num(monthly_contribution if monthly_contribution is not None else 0)
 
     def surplus_in(month: date) -> Decimal:
-        return surplus_after if month >= changes_on else surplus
+        return change.kept if change and month >= change.starts else surplus
 
     if initial_amount is None:
         cash = cash_position(db, user.id)
@@ -919,16 +1011,16 @@ def _t_simulate_scenario(
             "surplus_shortfall": _cents(contribution - surplus) if contribution > surplus else None,
         },
     }
-    if new_income is not None:
+    if change:
         result["income_change"] = {
-            "from": changes_on.strftime("%Y-%m"),
+            "from": change.starts.strftime("%Y-%m"),
             "current_avg_monthly_income": _cents(averages.income),
-            "new_monthly_income": _cents(new_income),
+            "new_monthly_income": _cents(change.new_income),
             "usual_monthly_spending": _cents(averages.usual_spending),
             "surplus_before": _cents(surplus),
-            "surplus_after": _cents(surplus_after),
-            "surplus_changes_by": _cents(surplus_after - surplus),
-            "contribution_fits_after": bool(contribution <= surplus_after),
+            "surplus_after": _cents(change.kept),
+            "surplus_changes_by": _cents(change.kept - surplus),
+            "contribution_fits_after": bool(contribution <= change.kept),
         }
     return result
 
@@ -958,9 +1050,10 @@ def _t_affordability_check(db: Session, user: User, amount=0, in_months: int = 0
     saved_first = surplus * in_months
     available = cash.available_to_spend + saved_first
     free = available + cash.savings_free
-    # The four pots add up to the liquid balance.
+    # The four pots and what is held for card payments add up to the liquid
+    # balance. Held cash is already spent, so no purchase can take it.
     emergency_fund = max(zero, cash.emergency_cash - cash.available_to_spend - cash.savings_free)
-    goal_money = max(zero, cash.liquid - cash.emergency_cash)
+    goal_money = max(zero, cash.liquid - cash.emergency_cash - cash.held_for_cards)
 
     left = cost
     takes = {}
@@ -973,8 +1066,10 @@ def _t_affordability_check(db: Session, user: User, amount=0, in_months: int = 0
         if taken:
             takes[name] = _cents(taken)
 
-    if left > 0:
+    if left > cash.held_for_cards:
         verdict = "costs more than all the cash there is"
+    elif left > 0:
+        verdict = "no: the rest of the cash is kept to pay a card for something a goal already bought"
     elif "money_set_aside_for_other_goals" in takes:
         verdict = "only by taking money set aside for other goals"
     elif "emergency_fund" in takes:
@@ -1000,6 +1095,7 @@ def _t_affordability_check(db: Session, user: User, amount=0, in_months: int = 0
         "available_to_spend_now": _jsonable(cash.available_to_spend),
         "savings_not_set_aside_now": _jsonable(cash.savings_free),
         "set_aside_for_goals_now": _jsonable(cash.set_aside),
+        **_held(cash),
         "liquid_now": _jsonable(cash.liquid),
         "saved_before_buying": _cents(saved_first),
         "available_to_spend_after": _cents(available - cost),
@@ -1254,6 +1350,9 @@ def _t_list_collections(db: Session, user: User, name: Optional[str] = None, **_
     lookups = collection_service.load_lookups(db, user.id)
     totals = collection_service.totals_by_collection(db, user.id, lookups)
     category_names = dict(db.query(Category.id, Category.name).filter((Category.user_id == user.id) | (Category.user_id.is_(None))).all())
+    goals = dict(db.query(SavingsGoal.collection_id, SavingsGoal.name).filter(
+        SavingsGoal.user_id == user.id, SavingsGoal.collection_id.isnot(None),
+    ).all())
     today = _user_today(user)
     out = []
     for row in rows:
@@ -1266,6 +1365,7 @@ def _t_list_collections(db: Session, user: User, name: Optional[str] = None, **_
             "end_date": _jsonable(row.end_date),
             "active": collection_service.is_active(row, today),
             "archived": bool(row.is_archived),
+            **({"savings_goal": goals[row.id]} if row.id in goals else {}),
             "budget": _jsonable(row.budget),
             "spent": _jsonable(total.spent),
             "money_back": _jsonable(total.returned),

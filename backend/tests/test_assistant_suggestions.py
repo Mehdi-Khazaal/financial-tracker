@@ -42,6 +42,20 @@ def test_todays_figures_come_first(db_session, user, account, category):
     ]
 
 
+def test_only_a_goal_with_money_still_to_find_is_asked_about(client, db_session, user, auth_headers):
+    from tests.goal_world import World
+
+    world = World(client, auth_headers, db_session, user)
+    soon = (user_today(user) + timedelta(days=60)).isoformat()
+    world.goal("Shelter", 500, deadline=soon, is_emergency_fund=True)
+    bought = world.goal("Laptop", 700, deadline=soon)
+    world.pay(bought, world.buy(700))
+    old = world.goal("Old trip", 900, deadline=soon)
+    world.pay(old, world.buy(10))
+    world.call("POST", f"/savings-goals/{old}/archive")
+    assert not [p for p in prompts(db_session, user) if p.startswith("Am I on track")]
+
+
 def test_rows_without_a_category_are_counted(db_session, user, account):
     today = user_today(user)
     db_session.add_all(Transaction(user_id=user.id, account_id=account.id, amount=Decimal("-5"), transaction_date=today) for _ in range(3))

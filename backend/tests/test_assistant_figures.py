@@ -18,10 +18,12 @@ from models.database import (
 )
 from routers import assistant
 from routers.assistant import tools
+from routers.assistant.helpers import _visual_block_for_tool
 from routers.plaid_router.models import PlaidItem
 from services import weekly_summary
 from services.cash_position import cash_position
 from services.merchants import merchant_key
+from tests.goal_world import World
 from utils.dates import user_today
 
 READ = assistant.READ_TOOLS
@@ -346,3 +348,105 @@ def test_a_running_year_ends_with_this_month_as_the_year_page_does(db_session, u
     db_session.commit()
     assert readers._t_year_summary(db_session, user)["spending"] == 15.0
     assert readers._t_year_summary(db_session, user, year=2025)["spending"] == 0
+
+
+# ─── Goals that paid for something ────────────────────────────────────────────
+@pytest.fixture
+def paid(client, db_session, user, auth_headers, rich):
+    """The trip goal paid an $800 hotel bought on the card, which is not paid yet."""
+    world = World(client, auth_headers, db_session, user)
+    world.set_balance(world.savings, 0)
+    hotel = world.buy(800, account=rich["accounts"]["Card"].id, on=rich["today"].isoformat(), description="Hotel")
+    world.pay(rich["goals"]["Trip"].id, hotel)
+    world.hotel = hotel
+    return world
+
+
+def test_a_goal_that_paid_by_card_reads_as_the_savings_page_does(db_session, user, rich, paid):
+    page = {g["name"]: g for g in paid.goals()}
+    listed = {g["name"]: g for g in READ["list_savings_goals"](db_session, user)}
+    planned = {g["name"]: g for g in READ["project_savings_goals"](db_session, user)}
+
+    for name, goal in page.items():
+        for key, shown in (("set_aside", "set_aside_amount"), ("used", "used_amount"), ("remaining", "remaining_amount")):
+            assert Decimal(str(listed[name][key])) == Decimal(goal[shown]), (name, key)
+            assert Decimal(str(planned[name][key])) == Decimal(goal[shown]), (name, key)
+    trip = listed["Trip"]
+    assert (trip["set_aside"], trip["used"], trip["remaining"]) == (2100.0, 800.0, 100.0)
+    assert {a["account"]: a["amount"] for a in trip["kept_in"]} == {"Reserve": 1700.0, "Spend": 400.0}
+    assert trip["held_for_card_payments"] == [{"card": "Card", "amount": 800.0}]
+    assert [(p["description"], p["amount"]) for p in trip["paid_for"]] == [("Hotel", 800.0)]
+
+
+def test_cash_held_for_the_card_is_neither_free_nor_goal_money(db_session, user, rich, paid):
+    cash = cash_position(db_session, user.id)
+    overview = READ["get_overview"](db_session, user)
+    account = next(a for a in READ["list_accounts"](db_session, user) if a["name"] == "Reserve")
+    held = float(paid.accounts()[rich["accounts"]["Reserve"].id]["held_for_cards"])
+    check = READ["affordability_check"](db_session, user, amount=4700)
+
+    assert overview["held_for_card_payments"] == account["held_for_card_payments"] == held == 800.0
+    assert check["savings_not_set_aside_now"] == float(cash.savings_free) == 500.0
+    # 1,100 to spend, 500 free, 1,000 emergency, 2,100 for goals: 4,700 and no more.
+    assert check["would_use"]["money_set_aside_for_other_goals"] == 2100.0
+    assert sum(check["would_use"].values()) + held == overview["liquid_balance"] == 5500.0
+    more = READ["affordability_check"](db_session, user, amount=4701)
+    assert (more["short_by"], more["covers_cost"]) == (1.0, False)
+    assert more["verdict"].startswith("no: the rest of the cash is kept to pay a card")
+
+
+def test_what_a_goal_paid_is_named_on_the_purchase_and_left_out_of_a_usual_month(client, db_session, user, auth_headers, rich, paid):
+    row = READ["list_transactions"](db_session, user, search="hotel")[0]
+    assert row["paid_from_goals"] == [{"goal": "Trip", "amount": 800.0}]
+
+    # A routine-sized purchase of last month: nothing but the goal takes it out.
+    before = READ["financial_health"](db_session, user)
+    small = paid.buy(40, account=rich["accounts"]["Spend"].id, on=rich["last_month"]["date_from"], description="Museum")
+    paid.pay(rich["goals"]["Trip"].id, small)
+    after = READ["financial_health"](db_session, user)
+    assert after["avg_monthly_surplus"] == before["avg_monthly_surplus"] - 10.0
+    assert after["usual_monthly_surplus"] == before["usual_monthly_surplus"]
+    for tool, inp in (("affordability_check", {"amount": 5}), ("simulate_scenario", {"months": 1})):
+        result = READ[tool](db_session, user, **inp)
+        assert result.get("feasibility", result)["usual_monthly_surplus"] == after["usual_monthly_surplus"]
+
+
+def test_a_matched_refund_an_archived_goal_and_its_trip_are_said(client, db_session, user, auth_headers, rich, paid):
+    trip = rich["goals"]["Trip"].id
+    trip_book = paid.call("POST", "/collections/", {"name": "Lisbon"}, 201)["id"]
+    paid.call("PUT", f"/savings-goals/{trip}", {"collection_id": trip_book})
+    back = paid.call("POST", "/transactions/", {
+        "account_id": rich["accounts"]["Card"].id, "amount": "100", "description": "Hotel",
+        "transaction_date": rich["today"].isoformat(), "category_id": rich["cats"]["Travel"].id,
+    }, 201)["id"]
+
+    goal = next(g for g in READ["list_savings_goals"](db_session, user) if g["name"] == "Trip")
+    assert [r["transaction_id"] for r in goal["refunds_to_match"]] == [back]
+    assert goal["collection"]["name"] == "Lisbon"
+    assert READ["list_collections"](db_session, user)["collections"][0]["savings_goal"] == "Trip"
+
+    paid.refund(trip, paid.spend_id(paid.hotel), back)
+    rows = {r["id"]: r for r in READ["list_transactions"](db_session, user, search="hotel")}
+    assert rows[back]["refund_of_goal_purchase"] == [{"goal": "Trip", "amount": 100.0}]
+    assert rows[paid.hotel]["paid_from_goals"] == [{"goal": "Trip", "amount": 800.0, "refunded": 100.0}]
+
+    paid.call("POST", f"/savings-goals/{trip}/archive")
+    listed = READ["list_savings_goals"](db_session, user)
+    assert [g["name"] for g in listed] == ["Emergency", "Trip"]
+    assert listed[1]["archived_on"] and listed[1]["used"] == 700.0
+    assert [g["name"] for g in READ["project_savings_goals"](db_session, user)] == ["Emergency"]
+    block = _visual_block_for_tool("list_savings_goals", {}, listed)
+    assert [r["label"] for r in block["rows"]] == ["Emergency"]
+
+
+def test_a_new_income_moves_every_goal_in_the_plan(db_session, user, rich):
+    # The emergency fund lacks 4,000 at 2,150 a month: two months. Trip lacks 100.
+    start = assistant._add_months(rich["today"].replace(day=1), 1).strftime("%Y-%m")
+    now = {g["name"]: g for g in READ["project_savings_goals"](db_session, user)}
+    then = {g["name"]: g for g in READ["project_savings_goals"](db_session, user, new_monthly_income=2350, income_from=start)}
+
+    assert "with_new_income" not in now["Trip"]
+    changed = then["Emergency"]["with_new_income"]
+    assert changed == {"from": start, "monthly_surplus": 500.0, "finish_month_without_it": now["Emergency"]["planned_finish_month"]}
+    ahead = assistant._add_months(rich["today"].replace(day=1), 8).strftime("%Y-%m")
+    assert then["Emergency"]["planned_finish_month"] == ahead

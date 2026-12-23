@@ -5,7 +5,6 @@ worth offering here is the question they raise. Most urgent first.
 """
 
 from datetime import date, timedelta
-from decimal import Decimal
 from typing import Iterator, Optional
 
 from sqlalchemy.orm import Session
@@ -15,6 +14,7 @@ from models.database import RecurringTransaction, SavingsGoal, Transaction
 from routers.assistant import _user_today
 from routers.assistant.readers import _bank_connections, _t_get_paycheck_plan
 from routers.assistant.tools import _t_get_overview, _t_list_budgets, _t_spending_by_category
+from services import goal_spending
 
 SHOWN = 4
 PAYDAY_DAYS = 3
@@ -76,10 +76,13 @@ def _raised_by_today(db: Session, user: User, today: date) -> Iterator[tuple[str
         yield "Categories", f"Help me file my {unfiled} transactions without a category"
 
     goals = db.query(SavingsGoal).filter(
-        SavingsGoal.user_id == user.id, SavingsGoal.deadline >= today,
-    ).order_by(SavingsGoal.deadline, SavingsGoal.id)
+        SavingsGoal.user_id == user.id, SavingsGoal.deadline >= today, SavingsGoal.archived_at.is_(None),
+        # An emergency fund is never due, whatever date is left on it.
+        SavingsGoal.is_emergency_fund.is_(False),
+    ).order_by(SavingsGoal.deadline, SavingsGoal.id).all()
+    figures = goal_spending.figures(db, user.id, goals)
     for goal in goals:
-        if sum((a.amount for a in goal.allocations), Decimal("0")) < goal.target_amount:
+        if figures[goal.id].remaining > 0:
             yield "Goal", f"Am I on track for {goal.name[:60]}?"
             break
 
