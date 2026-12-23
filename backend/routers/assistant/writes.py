@@ -41,6 +41,7 @@ from models.database import (
     Category,
     Collection,
     CollectionTransaction,
+    GoalSpend,
     Loan,
     RecurringTransaction,
     SavingsGoal,
@@ -451,6 +452,96 @@ def _execute_set_aside(db: Session, user: User, inp: dict) -> str:
         goal_spending.set_allocations(db, user.id, goal.id, list(wanted.items()))
     db.commit()
     return f"{_usd(amount)} set aside for {goal.name}."
+
+
+def _goal_state(db: Session, user: User, goal: SavingsGoal, tx_id: int) -> dict:
+    """What a pay card shows and rests on, besides the purchase itself."""
+    figures = goal_spending.figures(db, user.id, [goal])[goal.id]
+    others = db.query(GoalSpend.goal_id, GoalSpend.amount).filter(
+        GoalSpend.user_id == user.id, GoalSpend.transaction_id == tx_id,
+    ).order_by(GoalSpend.goal_id)
+    return {
+        "name": goal.name,
+        "set_aside": str(figures.set_aside),
+        "used": str(figures.used),
+        "kept_in": [[account_id, str(amount.quantize(CENTS))] for account_id, amount in sorted(_allocated(goal).items())],
+        "paid_by_goals": [[goal_id, str(Decimal(str(amount)).quantize(CENTS))] for goal_id, amount in others],
+    }
+
+
+def _propose_pay_from_goal(db: Session, user: User, inp: dict) -> Proposal:
+    goal = _active_goal(db, user, inp.get("goal"))
+    try:
+        wanted = int(inp.get("transaction_id"))
+    except (TypeError, ValueError):
+        raise _bad("transaction_id is required: find the purchase with list_transactions first")
+    tx = db.query(Transaction).filter(Transaction.id == wanted, Transaction.user_id == user.id).first()
+    if tx is None:
+        raise _bad("Transaction not found", 404)
+    amount = None if inp.get("amount") is None else _amount(inp["amount"])
+    goal_id, rows, state = goal.id, _stored([tx]), _goal_state(db, user, goal, wanted)
+    row = f"{_row_label(tx)} · {tx.account.name}"
+
+    # Really paid, looked at, and taken back: the card shows what the app's own
+    # rule does with this purchase, not a second version of it.
+    trial = db.begin_nested()
+    try:
+        spend, is_new = goal_spending.pay(db, user.id, goal_id, wanted, amount)
+        if not is_new:
+            raise _bad(f"This purchase is already paid from {state['name']}.", 409)
+        paid = Decimal(str(spend.amount))
+        sources = [(s.account_id, s.account.name, Decimal(str(s.amount))) for s in spend.sources]
+        db.expire(goal, ["allocations"])
+        after = goal_spending.figures(db, user.id, [goal])[goal_id]
+        held = sum((h.amount for h in goal_spending.card_holds(db, user.id) if h.spend_id == spend.id), Decimal("0"))
+    except goal_spending.GoalSpendError as error:
+        raise _bad(str(error), error.status) from error
+    finally:
+        trial.rollback()
+        db.expire_all()
+
+    covered = sum((part for *_, part in sources), Decimal("0"))
+    details = [
+        row,
+        f"{state['name']} set aside: {_usd(state['set_aside'])} → {_usd(after.set_aside)}",
+        f"{state['name']} used: {_usd(state['used'])} → {_usd(after.used)}",
+        *(f"From {name}: {_usd(part)}" for _, name, part in sources),
+    ]
+    if held:
+        details.append(f"{_usd(held)} stays kept for the card payment")
+    details.append("No money moves. The purchase stays in its month and category, but a usual month leaves this amount out.")
+    warning = None
+    if covered < paid:
+        has = f"has only {_usd(covered)} set aside" if covered else "has nothing set aside"
+        warning = f"{state['name']} {has}, so {_usd(paid - covered)} of this comes from your other money."
+    return Proposal(
+        input={
+            "goal_id": goal_id, "transaction_id": wanted, "amount": str(paid.quantize(CENTS)),
+            "sources": [[account_id, str(part.quantize(CENTS))] for account_id, _, part in sources],
+            "rows": rows, "state": state,
+        },
+        summary=f"Pay {_usd(paid)} from {state['name']}",
+        details=details,
+        warning=warning,
+    )
+
+
+def _execute_pay_from_goal(db: Session, user: User, inp: dict) -> str:
+    goal_spending.lock(db, user.id)
+    _still_as_shown(db, user, inp["rows"])
+    goal = db.query(SavingsGoal).filter(SavingsGoal.id == inp["goal_id"], SavingsGoal.user_id == user.id).first()
+    if goal is None:
+        raise _bad("Goal not found", 404)
+    if _goal_state(db, user, goal, inp["transaction_id"]) != inp["state"]:
+        raise _bad(CHANGED, 409)
+    amount = _amount(inp["amount"])
+    with _goal_rules(db):
+        goal_spending.pay(
+            db, user.id, goal.id, inp["transaction_id"], amount,
+            [(account_id, Decimal(part)) for account_id, part in inp["sources"]],
+        )
+    db.commit()
+    return f"{_usd(amount)} paid from {goal.name}."
 
 
 # ─── Recurring bills ─────────────────────────────────────────────────────────
@@ -883,6 +974,7 @@ WRITES: dict[str, Write] = {
     "mark_one_off": Write(_propose_mark_one_off, _execute_mark_one_off),
     "record_transfer": Write(_propose_transfer, _execute_transfer),
     "set_aside_for_goal": Write(_propose_set_aside, _execute_set_aside),
+    "pay_from_goal": Write(_propose_pay_from_goal, _execute_pay_from_goal),
     "add_recurring_bill": Write(_propose_recurring, _execute_recurring),
     "pause_recurring_bill": Write(_propose_pause, _execute_pause),
     "record_fund_trade": Write(_propose_fund_trade, _execute_fund_trade),

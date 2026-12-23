@@ -64,7 +64,7 @@ def test_rows_without_a_category_are_counted(db_session, user, account):
 
 
 @pytest.mark.parametrize("message", [
-    "Mark my last transaction as a one-off", "File my recent transactions under Dining", "Move $50, my balance allows it",
+    "Mark my last transaction as a one-off", "Use my trip money for my last transaction", "File my recent transactions under Dining", "Move $50, my balance allows it",
 ])
 def test_a_change_never_goes_to_the_tier_without_write_tools(message):
     assert assistant._route_request(message) == "standard"

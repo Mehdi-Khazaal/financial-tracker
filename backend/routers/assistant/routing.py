@@ -32,7 +32,7 @@ _QUICK_MAX_CHARS = 120
 # A change needs the write tools, which the quick tier does not get: "mark my
 # last transaction as a one-off" reads like a lookup and is not one.
 _CHANGE_WORDS = re.compile(
-    r"\b(add|record|log|file|mark|move|transfer|pause|set|put|change|remember|bought|sold|(re)?categori[sz]e)\b"
+    r"\b(add|record|log|file|mark|move|transfer|pause|set|put|change|remember|pay|use|bought|sold|(re)?categori[sz]e)\b"
 )
 
 # The quick tier gets plain readers only — no analytics, no writes, no search.

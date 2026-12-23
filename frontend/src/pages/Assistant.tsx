@@ -59,6 +59,7 @@ const ACTION_LABELS: Record<string, string> = {
   mark_one_off: 'One-off',
   record_transfer: 'Transfer',
   set_aside_for_goal: 'Goal money',
+  pay_from_goal: 'Paid from a goal',
   add_recurring_bill: 'Recurring bill',
   pause_recurring_bill: 'Recurring bill',
   record_fund_trade: 'Fund',

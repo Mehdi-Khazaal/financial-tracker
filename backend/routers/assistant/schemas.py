@@ -364,6 +364,23 @@ def _all_tool_schemas() -> list:
             },
         },
         {
+            "name": "pay_from_goal",
+            "description": (
+                "Propose that a savings goal paid for a purchase already in the ledger, such as a flight from the trip "
+                "goal. What the goal has set aside goes down and what it used goes up. For a purchase that is not "
+                "recorded yet, record it first. Find its id with list_transactions."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "Goal name"},
+                    "transaction_id": {"type": "integer"},
+                    "amount": {"type": "number", "description": "Part of the purchase to pay. Omit for all of it."},
+                },
+                "required": ["goal", "transaction_id"],
+            },
+        },
+        {
             "name": "add_recurring_bill",
             "description": "Propose a new recurring bill, subscription or regular income. Check list_recurring first.",
             "input_schema": {

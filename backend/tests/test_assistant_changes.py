@@ -321,9 +321,110 @@ def test_setting_more_aside_keeps_the_other_accounts_and_respects_card_holds(db_
     assert trip.state(trip.trip) == (1000, 1500, 2500)
 
 
+def test_an_archived_goal_takes_no_money(db_session, user, trip, run):
+    trip.pay(trip.trip, trip.flight, 1000)
+    late = [run("set_aside_for_goal", {"goal": "Trip", "account": "Everyday", "amount": 5})]
+    other = trip.buy(20, description="Museum")
+    late.append(run("pay_from_goal", {"goal": "Trip", "transaction_id": other}))
+    trip.call("POST", f"/savings-goals/{trip.trip}/archive")
+
+    assert [card.confirm().status_code for card in late] == [409, 409]
+    assert "Trip is archived" in refused(db_session, user, "set_aside_for_goal", goal="Trip", account="Everyday", amount=5)
+    assert "Trip is archived" in refused(db_session, user, "pay_from_goal", goal="trip", transaction_id=other)
+    # A new goal of the same name is the one meant.
+    again = trip.goal("Trip", 100)
+    assert run("set_aside_for_goal", {"goal": "Trip", "account": "Everyday", "amount": 5}).card.input["goal_id"] == again
+
+
 def test_a_goal_added_by_fin_joins_the_end_of_the_plan(trip, run):
     assert run("add_savings_goal", {"name": "Laptop", "target_amount": 900}).confirm().status_code == 200
     assert [(g["name"], g["priority"]) for g in trip.goals()] == [("Trip", 1), ("Laptop", 2)]
+
+
+def test_paying_from_a_goal_shows_it_all_then_does_exactly_that(db_session, user, trip, run):
+    before = trip.balance(trip.savings), trip.balance(trip.card), len(trip.rows())
+    prepared = run("pay_from_goal", {"goal": "trip", "transaction_id": trip.flight})
+    card = prepared.card
+
+    # Preparing it changed nothing.
+    assert trip.state(trip.trip) == (0, 2000, 3000)
+    assert trip.transaction(trip.flight)["paid_from"] == []
+    assert card.summary == "Pay $1,800.00 from Trip" and card.warning is None
+    assert card.details[:6] == [
+        "Dec 5, 2026 · United · -$1,800.00 · Visa",
+        "Trip set aside: $2,000.00 → $200.00",
+        "Trip used: $0.00 → $1,800.00",
+        "From Savings: $1,500.00",
+        "From Everyday: $300.00",
+        "$1,800.00 stays kept for the card payment",
+    ]
+
+    first, second = prepared.confirm(), prepared.confirm()
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert first.json()["message"] == second.json()["message"] == "$1,800.00 paid from Trip."
+    assert trip.state(trip.trip) == (1800, 200, 3000)
+    assert (trip.balance(trip.savings), trip.balance(trip.card), len(trip.rows())) == before
+    assert trip.held(trip.savings) == 1500
+    assert "already paid from Trip" in refused(db_session, user, "pay_from_goal", goal="Trip", transaction_id=trip.flight)
+
+
+def test_a_goal_that_covers_only_part_says_where_the_rest_comes_from(trip, run):
+    big = trip.buy(2500, description="Cruise")
+    part = run("pay_from_goal", {"goal": "Trip", "transaction_id": big})
+    assert part.card.warning == "Trip has only $2,000.00 set aside, so $500.00 of this comes from your other money."
+    assert part.confirm().status_code == 200
+    assert trip.state(trip.trip) == (2500, 0, 2500)
+
+    empty = run("pay_from_goal", {"goal": "Trip", "transaction_id": trip.flight, "amount": 100})
+    assert empty.card.warning == "Trip has nothing set aside, so $100.00 of this comes from your other money."
+
+
+@pytest.mark.parametrize("change", ["set aside", "price", "paid by another goal", "undone and spent", "renamed"])
+def test_a_pay_card_is_refused_when_what_it_showed_moved(trip, run, change):
+    other = trip.goal("Beach", 500, {trip.checking: 100})
+    prepared = run("pay_from_goal", {"goal": "Trip", "transaction_id": trip.flight, "amount": 700})
+    if change == "set aside":
+        trip.set_aside(trip.trip, {trip.savings: 1400, trip.checking: 600})
+    elif change == "price":
+        trip.call("PUT", f"/transactions/{trip.flight}", {"amount": "-1750"})
+    elif change == "paid by another goal":
+        trip.pay(other, trip.flight, 50)
+    elif change == "undone and spent":
+        trip.pay(trip.trip, trip.buy(30))
+    else:
+        trip.call("PUT", f"/savings-goals/{trip.trip}", {"name": "Japan"})
+    before = trip.state(trip.trip)
+
+    response = prepared.confirm()
+
+    assert response.status_code == 409 and "changed after Fin prepared it" in response.json()["detail"]
+    assert trip.state(trip.trip) == before
+    assert "Trip" not in [p["goal_name"] for p in trip.transaction(trip.flight)["paid_from"]]
+
+
+def test_only_a_recorded_purchase_of_ones_own_can_be_paid_from_a_goal(db_session, user, trip, stranger):
+    _, _, theirs = stranger
+    income = trip.buy(-50, account=trip.checking, category=None)
+    for goal, transaction_id, why in (
+        ("Trip", theirs.id, "Transaction not found"), ("Trip", None, "transaction_id is required"),
+        ("Trip", income, "Only a purchase"), ("Moon", trip.flight, "No goal is called"),
+    ):
+        assert why in refused(db_session, user, "pay_from_goal", goal=goal, transaction_id=transaction_id)
+    assert "Only $1,800.00" in refused(db_session, user, "pay_from_goal", goal="Trip", transaction_id=trip.flight, amount=1801)
+    assert trip.state(trip.trip) == (0, 2000, 3000)
+
+
+@pytest.mark.parametrize("taken", ["purchase", "goal"])
+def test_a_pay_card_checks_whose_rows_they_are_again(db_session, trip, run, stranger, taken):
+    from models.database import GoalSpend
+
+    prepared = run("pay_from_goal", {"goal": "Trip", "transaction_id": trip.flight})
+    row = db_session.get(Transaction, trip.flight) if taken == "purchase" else db_session.get(SavingsGoal, trip.trip)
+    row.user_id = stranger[0].id
+    db_session.commit()
+
+    assert prepared.confirm().status_code in (404, 409)
+    assert db_session.query(GoalSpend).count() == 0
 
 
 def test_a_one_off_card_knows_a_goal_already_took_the_purchase_out(db_session, user, trip):
