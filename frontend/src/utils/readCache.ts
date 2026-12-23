@@ -18,6 +18,8 @@ interface Entry {
   /** When the request that brought `value` was sent. 0 when there is none. */
   at: number;
   dirty: boolean;
+  /** Came from this device, so it may be older than the last write: shown, never handed out as current. */
+  seeded?: boolean;
   pending?: Promise<unknown>;
 }
 
@@ -46,7 +48,7 @@ export const retryFailedReads = () => emit({ type: 'retry' });
 export function cachedRead<T>(key: string, load: (previous?: T) => Promise<T>): Promise<T> {
   const entry = entries.get(key);
   if (entry?.pending) return entry.pending as Promise<T>;
-  if (entry && !entry.dirty && Date.now() - entry.at < READ_CACHE_MS) return Promise.resolve(entry.value as T);
+  if (entry && !entry.dirty && !entry.seeded && Date.now() - entry.at < READ_CACHE_MS) return Promise.resolve(entry.value as T);
 
   const at = Date.now();
   const next: Entry = entry ?? { at: 0, dirty: true };
@@ -77,7 +79,7 @@ export function peekRead<T>(key: string): { value: T; at: number } | null {
 
 /** Start from a value saved earlier. Never replaces something newer. */
 export function seedRead(key: string, value: unknown, at: number): void {
-  if (!entries.has(key)) entries.set(key, { value, at, dirty: false });
+  if (!entries.has(key)) entries.set(key, { value, at, dirty: false, seeded: true });
 }
 
 /** Mark every read `matches` accepts as no longer trusted. */
@@ -101,7 +103,7 @@ export function patchRead<T>(key: string, change: (value: T) => T | null): void 
   if (!entry) return;
   const value = entry.pending || entry.dirty ? null : change(entry.value as T);
   if (value === null) { invalidateReads(k => k === key); return; }
-  entries.set(key, { value, at: entry.at, dirty: false });
+  entries.set(key, { ...entry, value });
   emit({ type: 'stored', key });
 }
 

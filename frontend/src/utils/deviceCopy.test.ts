@@ -36,6 +36,13 @@ it('gives the last figures back on the next open, with their time', async () => 
   expect(peekRead<any>('accounts')).toMatchObject({ value: { data: [{ balance: '10.00' }] }, at: expect.any(Number) });
 });
 
+it('asks the server again however recent the copy is: a write may have come after it', async () => {
+  await save();
+  clearReadCache();
+  await openDeviceCopy();
+  expect((await read('accounts', [{ id: 1, user_id: 1, balance: '4.00' }]) as any).data[0].balance).toBe('4.00');
+});
+
 it('keeps nothing beyond what the Overview reads', async () => {
   await save();
   await read('metal-prices', [{ id: 1 }]);
