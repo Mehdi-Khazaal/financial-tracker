@@ -699,6 +699,28 @@ def test_an_archived_goal_can_be_undone_and_restored(world):
     assert world.state(goal)[1] == D("0")
 
 
+def test_a_matched_refund_comes_off_what_the_collection_cost_once(world):
+    trip = world.call("POST", "/collections/", {"name": "Lisbon"}, 201)["id"]
+    goal = world.goal(aside={world.savings: 2000}, collection_id=trip)
+    flight = world.buy(1060)
+    world.call("PUT", f"/transactions/{flight}/collections", {"collection_ids": [trip]})
+    world.pay(goal, flight)
+    back = world.buy(-100, on="2026-12-10")
+
+    def cost_and_used():
+        row = world.goals()[0]
+        return D(row["collection_total"]), D(row["used_amount"])
+
+    assert cost_and_used() == (D("1060"), D("1060"))
+    world.refund(goal, world.spend_id(flight), back)
+    assert cost_and_used() == (D("960"), D("960"))
+    # Only the goal's line counts it: the collection holds what the user put in it.
+    assert D(world.call("GET", f"/collections/{trip}")["totals"]["net"]) == D("1060")
+    # In the collection as well, it is still one refund.
+    world.call("PUT", f"/transactions/{back}/collections", {"collection_ids": [trip]})
+    assert cost_and_used() == (D("960"), D("960"))
+
+
 def test_one_goal_for_each_collection(world):
     trip = world.call("POST", "/collections/", {"name": "Lisbon", "emoji": "✈️"}, 201)["id"]
     goal = world.goal(aside={world.savings: 2000}, collection_id=trip)

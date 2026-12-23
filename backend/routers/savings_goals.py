@@ -90,12 +90,14 @@ def _serialize(db: Session, user: User, goals: Sequence[SavingsGoal]) -> list[Sa
     linked = {goal.collection_id for goal in goals if goal.collection_id is not None}
     collections: dict[int, Collection] = {}
     totals: dict[int, collection_service.Totals] = {}
+    refunded_outside: dict[int, Decimal] = {}
     if linked:
         collections = {
             row.id: row
             for row in db.query(Collection).filter(Collection.user_id == user.id, Collection.id.in_(linked))
         }
         totals = collection_service.totals_by_collection(db, user.id)
+        refunded_outside = goal_spending.refunds_outside_collections(db, user.id)
 
     out = []
     for goal in goals:
@@ -130,7 +132,11 @@ def _serialize(db: Session, user: User, goals: Sequence[SavingsGoal]) -> list[Sa
             collection_id=collection.id if collection else None,
             collection_name=collection.name if collection else None,
             collection_emoji=collection.emoji if collection else None,
-            collection_total=totals.get(collection.id, collection_service.Totals()).net if collection else None,
+            # The cost beside what this goal paid, so a refund counts in both.
+            collection_total=(
+                totals.get(collection.id, collection_service.Totals()).net
+                - refunded_outside.get(collection.id, Decimal("0"))
+            ) if collection else None,
             card_holds=[
                 CardHoldOut(
                     card_account_id=card_id, card_name=card_names.get(card_id, "your card"),

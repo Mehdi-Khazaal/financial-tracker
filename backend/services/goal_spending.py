@@ -31,13 +31,14 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 
-from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy import and_, func
+from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from models.auth import User
 from models.database import (
     Account,
+    CollectionTransaction,
     GoalSpend,
     GoalSpendRefund,
     GoalSpendReturn,
@@ -1248,6 +1249,24 @@ def usual_month_parts(db: Session, user_id: int) -> dict[int, Decimal]:
         ):
             parts[transaction_id] += sign * money(amount)
     return dict(parts)
+
+
+def refunds_outside_collections(db: Session, user_id: int) -> dict[int, Decimal]:
+    """By collection: refunds matched to its purchases whose own row is not in
+    it. One that is in it already lowers the collection's total."""
+    bought, returned = aliased(CollectionTransaction), aliased(CollectionTransaction)
+    rows = (
+        db.query(bought.collection_id, func.sum(GoalSpendRefund.amount))
+        .join(GoalSpend, GoalSpend.transaction_id == bought.transaction_id)
+        .join(GoalSpendRefund, GoalSpendRefund.spend_id == GoalSpend.id)
+        .outerjoin(returned, and_(
+            returned.collection_id == bought.collection_id,
+            returned.transaction_id == GoalSpendRefund.transaction_id,
+        ))
+        .filter(bought.user_id == user_id, GoalSpend.user_id == user_id, returned.transaction_id.is_(None))
+        .group_by(bought.collection_id)
+    )
+    return {collection_id: money(amount) for collection_id, amount in rows}
 
 
 def history(db: Session, user_id: int, goal_id: int) -> list[GoalSpend]:
