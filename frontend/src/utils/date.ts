@@ -20,3 +20,7 @@ export const shortDay = (iso: string, today = localDateStr()): string => {
 /** The year people are filing for: last year until the April deadline has passed. */
 export const defaultTaxYear = (today: Date): number =>
   today.getFullYear() - (today.getMonth() < 3 || (today.getMonth() === 3 && today.getDate() <= 15) ? 1 : 0);
+
+/** The user's own calendar day of a server time. The API leaves the zone off; it is UTC. */
+export const localDayOf = (stamp: string): string =>
+  localDateStr(new Date(/(Z|[+-]\d\d:?\d\d)$/.test(stamp) ? stamp : `${stamp}Z`));

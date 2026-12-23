@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { localDayOf, shortDay } from '../utils/date';
 import ReactMarkdown from 'react-markdown';
 import { answerFor, findSavedAnswer, waitingText } from '../features/assistant/recovery';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
@@ -515,7 +516,7 @@ const Assistant: React.FC = () => {
                 <div className={`assistant-history-row ${conversation.id === activeId ? 'is-active' : ''}`} key={conversation.id}>
                   <button type="button" onClick={() => openConversation(conversation.id)} aria-current={conversation.id === activeId ? 'true' : undefined}>
                     <span>{conversation.title || 'Untitled chat'}</span>
-                    <time>{new Date(conversation.updated_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time>
+                    <time>{shortDay(localDayOf(conversation.updated_at))}</time>
                   </button>
                   <button type="button" className="assistant-delete-chat" onClick={() => removeConversation(conversation.id)} aria-label={`Delete ${conversation.title || 'chat'}`} title="Delete chat"><Icon name="trash" size={17} /></button>
                 </div>
