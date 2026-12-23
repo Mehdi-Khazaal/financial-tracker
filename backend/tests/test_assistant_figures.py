@@ -335,3 +335,14 @@ def test_schemas_and_tools_name_the_same_parameters():
             if p not in ("db", "user") and spec.kind is not inspect.Parameter.VAR_KEYWORD
         }
         assert set(schemas[name]) == accepted, name
+
+
+def test_a_running_year_ends_with_this_month_as_the_year_page_does(db_session, user, account, monkeypatch):
+    from routers.assistant import readers
+
+    monkeypatch.setattr(readers, "_user_today", lambda _user: date(2026, 6, 10))
+    for on, amount in ((date(2026, 5, 1), "-10"), (date(2026, 6, 30), "-5"), (date(2026, 9, 1), "-700")):
+        db_session.add(Transaction(user_id=user.id, account_id=account.id, amount=Decimal(amount), transaction_date=on))
+    db_session.commit()
+    assert readers._t_year_summary(db_session, user)["spending"] == 15.0
+    assert readers._t_year_summary(db_session, user, year=2025)["spending"] == 0

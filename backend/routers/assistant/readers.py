@@ -5,6 +5,7 @@ the screens read (the paycheck plan's own response, the shared classifier), so
 Fin and the page cannot show two different figures.
 """
 
+from calendar import monthrange
 from datetime import date, timezone
 from decimal import Decimal
 from typing import Optional
@@ -185,9 +186,14 @@ def _t_year_summary(db: Session, user: User, year: Optional[int] = None, **_) ->
     today = _user_today(user)
     try:
         year = int(year) if year is not None else today.year
-        start, end = date(year, 1, 1), date(year, 12, 31)
+        start, year_end = date(year, 1, 1), date(year, 12, 31)
     except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=400, detail="year must be a year, like 2026")
+    # As the Your year page: a year in progress ends with the current month, so
+    # rows dated for later months are left out. Retirement money there goes by
+    # calendar year, whole.
+    last_month = 12 if year < today.year else today.month if year == today.year else 1
+    end = date(year, last_month, monthrange(year, last_month)[1])
 
     everything = db.query(Transaction).filter(Transaction.user_id == user.id).all()
     rows = [t for t in everything if start <= t.transaction_date <= end]
@@ -214,7 +220,7 @@ def _t_year_summary(db: Session, user: User, year: Optional[int] = None, **_) ->
     }
     added = taken_out = ZERO
     for t in db.query(Transfer).filter(
-        Transfer.user_id == user.id, Transfer.transfer_date >= start, Transfer.transfer_date <= end,
+        Transfer.user_id == user.id, Transfer.transfer_date >= start, Transfer.transfer_date <= year_end,
     ):
         into, out_of = t.to_account_id in retirement, t.from_account_id in retirement
         if into and not out_of:
@@ -224,7 +230,7 @@ def _t_year_summary(db: Session, user: User, year: Optional[int] = None, **_) ->
     payroll = {"own": ZERO, "employer": ZERO}
     for c in db.query(PayrollContribution).filter(
         PayrollContribution.user_id == user.id,
-        PayrollContribution.contributed_on >= start, PayrollContribution.contributed_on <= end,
+        PayrollContribution.contributed_on >= start, PayrollContribution.contributed_on <= year_end,
     ):
         payroll[c.kind] = payroll.get(c.kind, ZERO) + Decimal(str(c.amount))
 
