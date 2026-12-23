@@ -488,6 +488,9 @@ export interface AssistantPendingAction {
   tool: string;
   input: Record<string, unknown>;
   summary: string;
+  /** The preview: which rows, and from what to what. */
+  details?: string[];
+  warning?: string | null;
   action_token: string;
 }
 export interface AssistantMetric { label: string; value: number; format: 'currency' | 'number'; }
@@ -550,26 +553,39 @@ const browserTimezone = (): string | undefined => {
 export const assistantListConversations = () => api.get<AssistantConversation[]>('/assistant/conversations');
 export const assistantGetConversation   = (id: number) => api.get<{ id: number; title: string; messages: AssistantMessage[] }>(`/assistant/conversations/${id}`);
 export const assistantDeleteConversation = (id: number) => api.delete(`/assistant/conversations/${id}`);
-export const assistantGetBriefing = () => {
+export interface AssistantSuggestion { label: string; prompt: string; }
+export const assistantGetSuggestions = () => {
   const tz = browserTimezone();
-  return api.get<{ as_of: string; blocks: AssistantVisualBlock[] }>(
-    '/assistant/briefing',
+  return api.get<{ as_of: string; suggestions: AssistantSuggestion[] }>(
+    '/assistant/suggestions',
     { params: tz ? { tz } : undefined },
   );
 };
-export const assistantChat = (message: string, conversation_id?: number | null, signal?: AbortSignal) =>
-  api.post<AssistantChatResponse>(
-    '/assistant/chat',
-    { message, conversation_id: conversation_id ?? null, timezone: browserTimezone() },
-    { signal },
-  );
-export const assistantExecute = (action: AssistantPendingAction, conversation_id?: number | null) =>
-  api.post<{ success: boolean; message: string }>('/assistant/execute', {
+
+/** One question as it was first sent. Sent again unchanged, the server answers it once. */
+export interface AssistantQuestion {
+  key: string;
+  body: { message: string; conversation_id: number | null; timezone?: string };
+}
+export const newAssistantQuestion = (message: string, conversation_id: number | null): AssistantQuestion => ({
+  key: newIdempotencyKey(),
+  body: { message, conversation_id, timezone: browserTimezone() },
+});
+export const assistantChat = (question: AssistantQuestion, signal?: AbortSignal) =>
+  api.post<AssistantChatResponse>('/assistant/chat', question.body, { signal, headers: { 'Idempotency-Key': question.key } });
+
+/** The key of each card's confirmation, so a second tap repeats the first one's answer. */
+const confirmationKeys = new WeakMap<AssistantPendingAction, string>();
+export const assistantExecute = (action: AssistantPendingAction, conversation_id?: number | null) => {
+  const key = confirmationKeys.get(action) ?? newIdempotencyKey();
+  confirmationKeys.set(action, key);
+  return api.post<{ success: boolean; message: string }>('/assistant/execute', {
     tool: action.tool,
     input: action.input,
     action_token: action.action_token,
     conversation_id: conversation_id ?? null,
-  });
+  }, { headers: { 'Idempotency-Key': key } });
+};
 export const assistantListMemories  = () => api.get('/assistant/memories');
 export const assistantDeleteMemory  = (id: number) => api.delete(`/assistant/memories/${id}`);
 

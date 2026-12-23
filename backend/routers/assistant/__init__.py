@@ -19,7 +19,8 @@ registry; the behaviour lives in the submodules and is re-exported here so
 - `prompt`         the cached system prompt and message assembly
 - `pending`        confirmation tokens for proposed writes
 - `usage`          token accounting and pricing
-- `conversations`  conversation, memory and briefing routes
+- `conversations`  conversation, memory and suggestion routes
+- `suggestions`    the questions on an empty chat, from plain code
 - `turn`           one answer: the model loop, its tools and its deadline
 - `chat`           the `/chat` route and `/execute`
 """

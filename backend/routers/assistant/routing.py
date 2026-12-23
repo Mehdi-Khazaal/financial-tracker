@@ -1,5 +1,7 @@
 """Which tier answers a question, and which server-side tools ride along."""
 
+import re
+
 from models.auth import User
 from routers.assistant import MODEL, WEB_SEARCH_MAX_USES, _clean_timezone
 from routers.assistant.model_specs import SPECS
@@ -27,6 +29,11 @@ _QUICK_SIGNALS = (
     "what are my", "recent transaction", "last transaction",
 )
 _QUICK_MAX_CHARS = 120
+# A change needs the write tools, which the quick tier does not get: "mark my
+# last transaction as a one-off" reads like a lookup and is not one.
+_CHANGE_WORDS = re.compile(
+    r"\b(add|record|log|file|mark|move|transfer|pause|set|put|change|remember|bought|sold|(re)?categori[sz]e)\b"
+)
 
 # The quick tier gets plain readers only — no analytics, no writes, no search.
 QUICK_TOOL_NAMES = (
@@ -48,6 +55,8 @@ def _route_request(message: str) -> str:
         return "deep"
     if any(signal in text for signal in _DEEP_SIGNALS):
         return "deep"
+    if _CHANGE_WORDS.search(text):
+        return "standard"
     if len(text.strip()) <= _QUICK_MAX_CHARS and any(signal in text for signal in _QUICK_SIGNALS):
         return "quick"
     return "standard"

@@ -529,7 +529,7 @@ class ChatRequest(BaseModel):
     conversation_id: Optional[int] = Field(default=None, gt=0)
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     # IANA zone from the browser. Persisted on the user so every later turn and
-    # the briefing endpoint agree on what "today" means.
+    # the suggestions agree on what "today" means.
     timezone: Optional[str] = Field(default=None, max_length=64)
 
 

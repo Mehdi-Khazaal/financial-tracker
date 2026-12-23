@@ -1,4 +1,4 @@
-"""Conversation, memory and briefing routes."""
+"""Conversation, memory and suggestion routes."""
 
 from typing import Optional
 
@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import AssistantConversation, AssistantMemory, AssistantMessage, get_db
 from routers.assistant import MAX_LISTED_CONVERSATIONS, MAX_REPLY_CHARS, MAX_STORED_MESSAGES, _clean_timezone, _user_today
-from routers.assistant.helpers import _jsonable, _visual_block_for_tool
-from routers.assistant.tools import _t_get_overview, _t_list_transactions, _t_spending_by_category
+from routers.assistant.helpers import _jsonable
+from routers.assistant.suggestions import suggested_questions
 from utils.auth import get_current_user
 
 router = APIRouter()
@@ -54,13 +54,13 @@ def list_conversations(db: Session = Depends(get_db), current_user: User = Depen
     return [{"id": c.id, "title": c.title, "updated_at": _jsonable(c.updated_at)} for c in rows]
 
 
-@router.get("/briefing")
-def get_briefing(
+@router.get("/suggestions")
+def get_suggestions(
     tz: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Return a fast, model-free briefing sourced only from the user's ledger.
+    """A few questions worth asking today, without a model call.
 
     `tz` lets the browser report its zone here too, so a user who has never sent
     a chat message still gets dates in their own zone rather than the server's.
@@ -69,20 +69,7 @@ def get_briefing(
     if reported_zone and reported_zone != current_user.timezone:
         current_user.timezone = reported_zone
         db.commit()
-
-    today = _user_today(current_user)
-    month_input = {"date_from": today.replace(day=1).isoformat(), "date_to": today.isoformat()}
-    overview = _t_get_overview(db, current_user)
-    categories = _t_spending_by_category(db, current_user, **month_input)
-    transactions = _t_list_transactions(db, current_user, **month_input, limit=5)
-    blocks = []
-    if overview.get("account_count", 0):
-        blocks.append(_visual_block_for_tool("get_overview", {}, overview, as_of=today))
-    if categories:
-        blocks.append(_visual_block_for_tool("spending_by_category", month_input, categories, as_of=today))
-    elif transactions:
-        blocks.append(_visual_block_for_tool("list_transactions", month_input, transactions, as_of=today))
-    return {"as_of": today.isoformat(), "blocks": [block for block in blocks if block]}
+    return {"as_of": _user_today(current_user).isoformat(), "suggestions": suggested_questions(db, current_user)}
 
 
 @router.get("/conversations/{conversation_id}")

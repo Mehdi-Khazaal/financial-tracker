@@ -52,38 +52,15 @@ def test_overview_block_adds_up_and_keeps_loans_out_of_the_total():
     assert "Owed to you (not counted)" not in [metric["label"] for metric in no_loans["metrics"]]
 
 
-def test_briefing_is_authenticated_and_ledger_backed(
-    client, db_session, user, account, category, auth_headers
-):
-    db_session.add(
-        Transaction(
-            user_id=user.id,
-            account_id=account.id,
-            category_id=category.id,
-            amount=Decimal("-42.50"),
-            description="Groceries",
-            # The user's day, not the machine's: late in the evening the two
-            # differ, and a row dated by the machine lands in the wrong month.
-            transaction_date=assistant._user_today(user),
-        )
-    )
-    db_session.commit()
-
-    assert client.get("/assistant/briefing").status_code == 401
-    response = client.get("/assistant/briefing", headers=auth_headers)
-
-    assert response.status_code == 200
-    payload = response.json()
-    # Dates resolve in the user's zone, not the server's, so compare against the
-    # same helper the endpoint uses rather than the test machine's clock.
-    assert payload["as_of"] == assistant._user_today(user).isoformat()
-    assert [block["type"] for block in payload["blocks"]] == ["metric_grid", "category_breakdown"]
-    category_block = payload["blocks"][1]
-    assert category_block["source"] == "Fintrack ledger"
-    assert category_block["total"] == 42.5
+def test_suggestions_are_authenticated_and_need_no_model(client, account, auth_headers, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert client.get("/assistant/suggestions").status_code == 401
+    payload = client.get("/assistant/suggestions", headers=auth_headers).json()
+    assert len(payload["suggestions"]) == 4
+    assert all(s["label"] and s["prompt"] for s in payload["suggestions"])
 
 
-def test_briefing_dates_in_reported_timezone_not_server_utc(
+def test_suggestions_date_in_reported_timezone_not_server_utc(
     client, db_session, user, auth_headers
 ):
     """The server runs in UTC; "today" must follow the user across the dateline.
@@ -92,10 +69,10 @@ def test_briefing_dates_in_reported_timezone_not_server_utc(
     different calendar days. That makes this independent of when it runs.
     """
     ahead = client.get(
-        "/assistant/briefing", headers=auth_headers, params={"tz": "Pacific/Kiritimati"}
+        "/assistant/suggestions", headers=auth_headers, params={"tz": "Pacific/Kiritimati"}
     )
     behind = client.get(
-        "/assistant/briefing", headers=auth_headers, params={"tz": "Pacific/Niue"}
+        "/assistant/suggestions", headers=auth_headers, params={"tz": "Pacific/Niue"}
     )
 
     assert ahead.status_code == 200 and behind.status_code == 200
@@ -106,9 +83,9 @@ def test_briefing_dates_in_reported_timezone_not_server_utc(
     assert user.timezone == "Pacific/Niue"
 
 
-def test_briefing_ignores_a_bogus_timezone(client, db_session, user, auth_headers):
+def test_suggestions_ignore_a_bogus_timezone(client, db_session, user, auth_headers):
     response = client.get(
-        "/assistant/briefing", headers=auth_headers, params={"tz": "Mars/Olympus_Mons"}
+        "/assistant/suggestions", headers=auth_headers, params={"tz": "Mars/Olympus_Mons"}
     )
 
     assert response.status_code == 200

@@ -170,17 +170,23 @@ sequenceDiagram
   participant C as /assistant/chat
   participant M as model
   participant X as /assistant/execute
-  U->>C: message
-  C->>C: caps check (turns, cost per user per day) · route tier
-  C->>M: cached persona + memories + tools
+  U->>C: message + idempotency key
+  C->>C: caps check (turns, cost) · route tier
+  C->>M: cached persona + memories + tools, live figures last
   M->>C: read tool call → runs, result wrapped as untrusted data
-  M->>C: write tool call (add_*, set_budget, add_rule, save_memory)
-  C->>U: confirmation card + one-time token (stored hashed)
+  M->>C: write tool call → propose() checks it and writes the preview
+  C->>U: card (rows, before → after, warning) + one-time token (stored hashed)
   U->>X: confirm (token)
-  X->>X: consume token once → run through ledger/services
+  X->>X: consume token once → execute() checks again → ledger/services
 ```
 
-The model never writes anything directly. Every change is a pending action that the person confirms.
+- **Changes** (`routers/assistant/writes.py`): the model never writes anything. `WRITES` holds every change as two functions. `propose` only reads: it resolves names to the user's rows, and what it returns is what the person confirms. `execute` checks ownership again and refuses with 409 when a row, budget or bill is no longer what the card showed; money limits, such as what is free for a goal, are checked again. Several rows change together or not at all (at most 100). A new kind of change is one entry there, a schema and a label.
+- **Figures**: read tools use the same services as the screens (`classification`, `cash_position`, `one_offs`, `net_worth`, `paycheck_plan`), and `tests/test_assistant_figures.py` compares them on one ledger. Spending is net of refunds and follows splits. A surplus is quoted twice: the usual month without one-offs, and the plain average. A purchase is measured against cash available to spend; what it would take from savings or goals is named.
+- **Time** (`turn.py`): the hosting proxy drops a request after about 120 seconds, so a turn ends within 100. At 70 seconds with nothing written, the model gets one last call without tools to answer from what it has. The browser keeps the idempotency key of its question: Retry repeats the same request, and after a dropped line it first looks for the saved answer (`features/assistant/recovery.ts`).
+- **Models** (`model_specs.py`): each tier's model comes from `ASSISTANT_MODEL_QUICK`, `_STANDARD` and `_DEEP`. The file holds what each model accepts and costs; a name it does not know falls back to the default.
+- **Cost** (`services/assistant_usage.py`): per person and day, turns and dollars; and dollars for everyone together (`ASSISTANT_GLOBAL_DAILY_COST_CAP_USD`). Web searches and turns that fail count.
+- **Cache**: exactly four breakpoints, the most the API allows. Clock and balances stay at the end of the messages, never in the system prompt.
+- **Suggested questions** (`suggestions.py`) come from the day's figures, without a model call.
 
 ## Sign-in
 

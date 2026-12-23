@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import { answerFor, findSavedAnswer, waitingText } from '../features/assistant/recovery';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
 import { useToast } from '../context/ToastContext';
 import {
@@ -7,13 +8,16 @@ import {
   AssistantMessage,
   AssistantPendingAction,
   AssistantVisualBlock,
-  assistantChat,
   assistantDeleteConversation,
   assistantExecute,
-  assistantGetBriefing,
   assistantGetConversation,
+  assistantGetSuggestions,
   assistantListConversations,
+  newAssistantQuestion,
+  type AssistantChatResponse,
+  type AssistantQuestion,
   type AssistantSource,
+  type AssistantSuggestion,
   type AssistantTier,
   type AssistantUsage,
 } from '../utils/api';
@@ -39,13 +43,15 @@ const formatCost = (usd: number): string =>
 
 type RequestError = { message: string; kind: 'error' | 'offline' | 'stopped' } | null;
 
-const SUGGESTIONS = [
-  { label: 'This month', prompt: 'How much did I spend this month?' },
-  { label: 'Categories', prompt: 'What are my biggest spending categories this month?' },
-  { label: 'Record expense', prompt: 'Add a $12 coffee expense to my main account' },
-  { label: 'Savings', prompt: 'Am I on track with my savings goals?' },
-  { label: 'Budgets', prompt: 'How am I doing against my budgets this month?' },
+/** Shown when today's questions could not be loaded. */
+const SUGGESTIONS: AssistantSuggestion[] = [
+  { label: 'This month', prompt: 'How does this month compare with a usual one?' },
+  { label: 'Cash', prompt: 'How much can I spend without touching money set aside?' },
+  { label: 'Year', prompt: 'What did I earn, spend and keep this year?' },
 ];
+
+const inThread = (id: number, saved: AssistantMessage[]): ChatMessage[] =>
+  saved.map((message, index) => ({ ...message, id: `${id}-${index}` }));
 
 const ACTION_LABELS: Record<string, string> = {
   add_transaction: 'Transaction',
@@ -209,11 +215,13 @@ const Assistant: React.FC = () => {
   const [conversations, setConversations] = useState<AssistantConversation[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [briefing, setBriefing] = useState<AssistantVisualBlock[]>([]);
+  // Null while loading: showing the fixed ones first would swap them under a finger.
+  const [suggestions, setSuggestions] = useState<AssistantSuggestion[] | null>(null);
   const [pending, setPending] = useState<AssistantPendingAction[]>([]);
   const [executingToken, setExecutingToken] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState(waitingText(0));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [requestError, setRequestError] = useState<RequestError>(null);
@@ -223,27 +231,39 @@ const Assistant: React.FC = () => {
   const drawerRef = useRef<HTMLElement>(null);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const lastPromptRef = useRef('');
+  /** The last question, kept as sent so Retry repeats it instead of asking anew. */
+  const questionRef = useRef<AssistantQuestion | null>(null);
+  /** Ids of the saved chats, once known. Tells a new chat from an old one of the same name. */
+  const knownChatsRef = useRef<Set<number> | null>(null);
 
   const loadConversations = useCallback(async () => {
     try {
       const { data } = await assistantListConversations();
       setConversations(data);
+      knownChatsRef.current = new Set(data.map(chat => chat.id));
     } catch {
       // Chat remains usable when history is temporarily unavailable.
     }
   }, []);
 
-  const loadBriefing = useCallback(async () => {
+  const loadSuggestions = useCallback(async () => {
     try {
-      const { data } = await assistantGetBriefing();
-      setBriefing(data.blocks);
+      const { data } = await assistantGetSuggestions();
+      setSuggestions(data.suggestions?.length ? data.suggestions : SUGGESTIONS);
     } catch {
-      setBriefing([]);
+      setSuggestions(SUGGESTIONS);
     }
   }, []);
 
-  useEffect(() => { loadConversations(); loadBriefing(); }, [loadBriefing, loadConversations]);
+  useEffect(() => { loadConversations(); loadSuggestions(); }, [loadSuggestions, loadConversations]);
+
+  useEffect(() => {
+    if (!loading) return;
+    const started = Date.now();
+    setProgress(waitingText(0));
+    const timer = window.setInterval(() => setProgress(waitingText((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [loading]);
 
   useEffect(() => {
     const goOnline = () => setOnline(true);
@@ -289,13 +309,23 @@ const Assistant: React.FC = () => {
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  /** Stops waiting for an answer that belongs to the chat being left. It is saved there. */
+  const leaveQuestion = () => {
+    const controller = abortRef.current;
+    abortRef.current = null;
+    controller?.abort();
+    questionRef.current = null;
+    setLoading(false);
+  };
+
   const openConversation = async (id: number) => {
     closeHistory();
     if (id === activeId) return;
     try {
       const { data } = await assistantGetConversation(id);
+      leaveQuestion();
       setActiveId(id);
-      setMessages(data.messages.map((message, index) => ({ ...message, id: `${id}-${index}` })));
+      setMessages(inThread(id, data.messages));
       setPending([]);
       setRequestError(null);
     } catch {
@@ -304,7 +334,7 @@ const Assistant: React.FC = () => {
   };
 
   const newChat = () => {
-    abortRef.current?.abort();
+    leaveQuestion();
     setActiveId(null);
     setMessages([]);
     setPending([]);
@@ -323,61 +353,92 @@ const Assistant: React.FC = () => {
     }
   };
 
-  const send = useCallback(async (text?: string) => {
+  const showAnswer = useCallback((data: AssistantChatResponse) => {
+    questionRef.current = null;
+    setActiveId(data.conversation_id);
+    setMessages(previous => [...previous, {
+      id: `assistant-${Date.now()}`,
+      role: 'assistant',
+      content: data.reply,
+      blocks: data.visual_blocks ?? [],
+      sources: data.sources ?? [],
+      tier: data.tier,
+      usage: data.usage,
+    }]);
+    setPending(data.pending_actions ?? []);
+    loadConversations();
+  }, [loadConversations]);
+
+  /** Sends a question, or the same one again. `askedBefore` counts it in the thread already. */
+  const ask = useCallback(async (question: AssistantQuestion, askedBefore: number) => {
+    const controller = new AbortController();
+    const stopped = () => {
+      // Not when another chat took over: its thread has nothing to do with this.
+      if (abortRef.current === controller) setRequestError({ kind: 'stopped', message: 'Fin may still finish it. Retry shows that answer.' });
+    };
+    abortRef.current = controller;
+    questionRef.current = question;
+    setRequestError(null);
+    setLoading(true);
+    try {
+      showAnswer(await answerFor(question, controller.signal));
+    } catch (error: any) {
+      if (controller.signal.aborted) { stopped(); return; }
+      const status = error?.response?.status;
+      // The server refused this question for good; asking again needs a new one.
+      if (status === 409) questionRef.current = newAssistantQuestion(question.body.message, question.body.conversation_id);
+      // No answer, or a gateway's: Fin may have finished after the line dropped.
+      if (!status || status >= 500 || status === 409) {
+        const saved = await findSavedAnswer(question, askedBefore, knownChatsRef.current);
+        if (controller.signal.aborted) { stopped(); return; }
+        if (saved) {
+          try {
+            // Asked again with its key, the server repeats the whole answer, cards included.
+            if (status === 409) throw error;
+            showAnswer(await answerFor(question, controller.signal));
+          } catch {
+            if (controller.signal.aborted) { stopped(); return; }
+            questionRef.current = null;
+            setActiveId(saved.id);
+            setMessages(inThread(saved.id, saved.messages));
+            loadConversations();
+          }
+          return;
+        }
+      }
+      const detail = error?.response?.data?.detail;
+      setRequestError({
+        kind: navigator.onLine ? 'error' : 'offline',
+        message: typeof detail === 'string' ? detail : 'No answer arrived. Retry picks up the same question.',
+      });
+    } finally {
+      if (abortRef.current === controller) { abortRef.current = null; setLoading(false); }
+    }
+  }, [loadConversations, showAnswer]);
+
+  const send = useCallback((text?: string) => {
     const content = (text ?? input).trim();
     if (!content || loading) return;
+    const askedBefore = messages.filter(message => message.role === 'user' && message.content === content).length;
+    const question = newAssistantQuestion(content, activeId);
+    setInput('');
+    setPending([]);
+    setMessages(previous => [...previous, { id: `user-${Date.now()}`, role: 'user', content }]);
     if (!navigator.onLine) {
-      lastPromptRef.current = content;
+      questionRef.current = question;
       setRequestError({ kind: 'offline', message: 'You are offline. Reconnect to ask Fin.' });
       return;
     }
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    lastPromptRef.current = content;
-    setInput('');
-    setPending([]);
-    setRequestError(null);
-    setMessages(previous => [...previous, { id: `user-${Date.now()}`, role: 'user', content }]);
-    setLoading(true);
-    try {
-      const { data } = await assistantChat(content, activeId, controller.signal);
-      setActiveId(data.conversation_id);
-      setMessages(previous => [...previous, {
-        id: `assistant-${Date.now()}`,
-        role: 'assistant',
-        content: data.reply,
-        blocks: data.visual_blocks ?? [],
-        sources: data.sources ?? [],
-        tier: data.tier,
-        usage: data.usage,
-      }]);
-      setPending(data.pending_actions ?? []);
-      loadConversations();
-      loadBriefing();
-    } catch (error: any) {
-      if (controller.signal.aborted) {
-        setRequestError({ kind: 'stopped', message: 'Response stopped. You can retry the request.' });
-      } else {
-        const detail = error?.response?.data?.detail || 'Fin could not respond. Please try again.';
-        setRequestError({ kind: navigator.onLine ? 'error' : 'offline', message: detail });
-      }
-    } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setLoading(false);
-    }
-  }, [activeId, input, loadBriefing, loadConversations, loading]);
+    void ask(question, askedBefore);
+  }, [activeId, ask, input, loading, messages]);
 
   const stop = () => abortRef.current?.abort();
 
   const retryLastPrompt = () => {
-    const prompt = lastPromptRef.current;
-    setMessages(previous => {
-      const last = previous[previous.length - 1];
-      return last?.role === 'user' && last.content === prompt ? previous.slice(0, -1) : previous;
-    });
-    setRequestError(null);
-    window.setTimeout(() => send(prompt), 0);
+    const question = questionRef.current;
+    if (!question || loading) return;
+    const asked = messages.filter(message => message.role === 'user' && message.content === question.body.message).length;
+    void ask(question, asked - 1);
   };
 
   const confirmAction = async (action: AssistantPendingAction) => {
@@ -387,9 +448,17 @@ const Assistant: React.FC = () => {
       setPending(previous => previous.filter(item => item.action_token !== action.action_token));
       setMessages(previous => [...previous, { id: `confirmed-${Date.now()}`, role: 'assistant', content: data.message }]);
       toast.success(data.message);
-      loadBriefing();
+      loadSuggestions();
     } catch (error: any) {
-      toast.error(error?.response?.data?.detail || 'Could not complete that action');
+      const { status, data } = error?.response ?? {};
+      const detail = typeof data?.detail === 'string' ? data.detail : null;
+      if (detail && status >= 400 && status < 500 && status !== 429 && status !== 425) {
+        // The card is used up, so it goes; the reason stays in the chat.
+        setPending(previous => previous.filter(item => item.action_token !== action.action_token));
+        setMessages(previous => [...previous, { id: `refused-${Date.now()}`, role: 'assistant', content: detail }]);
+      } else {
+        toast.error(detail || 'No answer arrived. Confirm again; it will not run twice.');
+      }
     } finally {
       setExecutingToken(null);
     }
@@ -403,7 +472,7 @@ const Assistant: React.FC = () => {
   };
 
   const isEmpty = messages.length === 0;
-  const statusText = useMemo(() => loading ? 'Fin is reviewing your ledger' : online ? 'Connected to your ledger' : 'Offline', [loading, online]);
+  const statusText = useMemo(() => loading ? 'Fin is working' : online ? 'Connected to your ledger' : 'Offline', [loading, online]);
 
   /** Running spend for this conversation. Only covers turns from this session —
    *  reloading a saved chat starts the tally over, since usage is not persisted. */
@@ -467,15 +536,15 @@ const Assistant: React.FC = () => {
             <div ref={scrollRef} className="assistant-scroll app-scrollbar" role="log" aria-live="polite" aria-relevant="additions" aria-busy={loading}>
               <div className="assistant-thread">
                 {isEmpty && (
-                  <section className="assistant-briefing" aria-labelledby="assistant-briefing-title">
-                    <div className="assistant-briefing-intro">
-                      <div><span>Daily briefing</span><h2 id="assistant-briefing-title">Your finances, ready to discuss.</h2></div>
-                      <p>Ask for an explanation, a comparison, or prepare a change for your approval.</p>
-                    </div>
-                    {briefing.map((block, index) => <VisualBlock block={block} onFollowUp={send} key={`briefing-${block.type}-${index}`} />)}
-                    {!briefing.length && <div className="assistant-no-data"><strong>No ledger data yet</strong><span>Connect or add an account, then Fin can build a grounded briefing.</span></div>}
-                    <div className="assistant-suggestions" aria-label="Suggested questions">
-                      {SUGGESTIONS.map(suggestion => <button type="button" key={suggestion.label} onClick={() => send(suggestion.prompt)}><span>{suggestion.label}</span>{suggestion.prompt}</button>)}
+                  <section className="assistant-start" aria-labelledby="assistant-start-title">
+                    <h2 id="assistant-start-title">What do you want to know?</h2>
+                    <p>Fin answers from your ledger and prepares changes for you to confirm.</p>
+                    <div className="assistant-suggestions" role="group" aria-label="Suggested questions" aria-busy={!suggestions}>
+                      {suggestions?.map(suggestion => (
+                        <button type="button" key={suggestion.prompt} onClick={() => send(suggestion.prompt)}>
+                          <span>{suggestion.label}</span>{suggestion.prompt}
+                        </button>
+                      ))}
                     </div>
                   </section>
                 )}
@@ -523,6 +592,12 @@ const Assistant: React.FC = () => {
                   <section className="assistant-confirmation" key={action.action_token} aria-label={`Confirm ${ACTION_LABELS[action.tool] || 'change'}`}>
                     <div className="assistant-confirmation-heading"><span>Approval required</span><strong>{ACTION_LABELS[action.tool] || action.tool}</strong></div>
                     <p>{action.summary}</p>
+                    {!!action.details?.length && (
+                      <ul className="assistant-confirmation-details">
+                        {action.details.map((line, index) => <li key={index}>{line}</li>)}
+                      </ul>
+                    )}
+                    {action.warning && <p className="assistant-confirmation-warning"><strong>Check first.</strong> {action.warning}</p>}
                     <div>
                       <button type="button" className="assistant-confirm" disabled={executingToken === action.action_token} onClick={() => confirmAction(action)}>{executingToken === action.action_token ? 'Saving...' : 'Confirm change'}</button>
                       <button type="button" className="assistant-dismiss" disabled={executingToken === action.action_token} onClick={() => setPending(previous => previous.filter(item => item.action_token !== action.action_token))}>Dismiss</button>
@@ -530,7 +605,7 @@ const Assistant: React.FC = () => {
                   </section>
                 ))}
 
-                {loading && <div className="assistant-thinking" role="status"><span /><span /><span /><p>Reviewing your ledger...</p></div>}
+                {loading && <div className="assistant-thinking" role="status"><span /><span /><span /><p>{progress}</p></div>}
                 {requestError && (
                   <div className={`assistant-error is-${requestError.kind}`} role="alert">
                     <div><strong>{requestError.kind === 'offline' ? 'Connection unavailable' : requestError.kind === 'stopped' ? 'Response stopped' : 'Could not complete request'}</strong><span>{requestError.message}</span></div>

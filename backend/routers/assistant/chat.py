@@ -73,7 +73,7 @@ def chat(
 
     user_id = current_user.id
 
-    # Remember the browser's zone so the assistant, and the briefing endpoint,
+    # Remember the browser's zone so the assistant, and the suggestions,
     # resolve "today" the way the user experiences it rather than in UTC.
     reported_zone = _clean_timezone(req.timezone)
     if reported_zone and reported_zone != current_user.timezone:
