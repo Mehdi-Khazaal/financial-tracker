@@ -72,11 +72,12 @@ def test_execute_through_the_api_is_exactly_once(client, db_session, user, auth_
     second = client.post("/assistant/execute", headers=auth_headers, json=body)
 
     assert first.status_code == 200
-    assert second.status_code == 400
+    # The recorded outcome, not "invalid": the person may have missed the first answer.
+    assert second.status_code == 200 and second.json() == first.json()
     assert db_session.query(Account).filter(Account.name == "Persisted").count() == 1
 
 
-def test_prune_removes_expired_and_consumed_rows_only(db_session, user):
+def test_prune_removes_expired_rows_and_keeps_a_used_one_to_repeat_its_answer(db_session, user):
     live = assistant._register_pending_action(db_session, user.id, None, "add_account", {"name": "a", "type": "cash"})
     used = assistant._register_pending_action(db_session, user.id, None, "add_account", {"name": "b", "type": "cash"})
     stale = assistant._register_pending_action(db_session, user.id, None, "add_account", {"name": "c", "type": "cash"})
@@ -87,6 +88,69 @@ def test_prune_removes_expired_and_consumed_rows_only(db_session, user):
     )
     db_session.commit()
 
-    assert prune_expired_pending_actions(db_session) == 2
+    assert prune_expired_pending_actions(db_session) == 1
     remaining = db_session.query(AssistantPendingAction).all()
-    assert [r.token_hash for r in remaining] == [_token_hash(live)]
+    assert [r.token_hash for r in remaining] == [_token_hash(live), _token_hash(used)]
+
+
+# ─── One transaction ──────────────────────────────────────────────────────────
+@pytest.fixture
+def two_accounts(db_session, user):
+    rows = [Account(user_id=user.id, name=n, type="checking", balance=100) for n in ("One", "Two")]
+    db_session.add_all(rows)
+    db_session.commit()
+    return rows
+
+
+def _transfer(db_session, user, accounts, conversation_id=None):
+    from routers.assistant.writes import propose
+
+    card = propose(db_session, user, "record_transfer", {"from_account": "One", "to_account": "Two", "amount": 5})
+    token = assistant._register_pending_action(db_session, user.id, conversation_id, "record_transfer", card.input)
+    return {"tool": "record_transfer", "input": card.input, "action_token": token, "conversation_id": conversation_id}
+
+
+def test_a_failure_after_the_money_moved_undoes_it_and_the_card_still_works(client, db_session, user, auth_headers, two_accounts, monkeypatch):
+    """The transfer helper commits by itself; the note after it used to be able to fail alone."""
+    from models.database import AssistantConversation, AssistantMessage, Transfer
+    from routers.assistant import chat
+
+    conv = AssistantConversation(user_id=user.id, title="t")
+    db_session.add(conv)
+    db_session.commit()
+    body = _transfer(db_session, user, two_accounts, conv.id)
+
+    def broken(*_args):
+        raise RuntimeError("the note could not be written")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat, "_action_summary", broken)
+        with pytest.raises(RuntimeError):
+            client.post("/assistant/execute", headers=auth_headers, json=body)
+    db_session.expire_all()
+    assert db_session.query(Transfer).count() == 0 and two_accounts[0].balance == 100
+
+    answers = [client.post("/assistant/execute", headers=auth_headers, json=body) for _ in range(2)]
+    db_session.expire_all()
+    assert [a.status_code for a in answers] == [200, 200] and answers[0].json() == answers[1].json()
+    assert db_session.query(Transfer).count() == 1 and two_accounts[0].balance == 95
+    assert db_session.query(AssistantMessage).count() == 1
+
+
+def test_a_repeat_with_another_payload_is_still_refused(client, db_session, user, auth_headers, two_accounts):
+    body = _transfer(db_session, user, two_accounts)
+    assert client.post("/assistant/execute", headers=auth_headers, json=body).status_code == 200
+    changed = {**body, "input": {**body["input"], "amount": "50"}}
+    assert client.post("/assistant/execute", headers=auth_headers, json=changed).status_code == 400
+
+
+def test_a_refused_change_leaves_the_card_usable(client, db_session, user, auth_headers, two_accounts):
+    body = _transfer(db_session, user, two_accounts)
+    two_accounts[0].user_id, owner = None, two_accounts[0].user_id
+    two_accounts[0].plaid_account_id = "linked"
+    two_accounts[0].user_id = owner
+    db_session.commit()
+    assert client.post("/assistant/execute", headers=auth_headers, json=body).status_code == 409
+    two_accounts[0].plaid_account_id = None
+    db_session.commit()
+    assert client.post("/assistant/execute", headers=auth_headers, json=body).status_code == 200

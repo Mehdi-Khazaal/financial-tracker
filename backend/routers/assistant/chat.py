@@ -13,6 +13,7 @@ from models.auth import User
 from models.database import (
     AssistantConversation,
     AssistantMessage,
+    AssistantPendingAction,
     get_db,
     utc_now,
 )
@@ -25,7 +26,7 @@ from routers.assistant import (
     _clean_timezone,
 )
 from routers.assistant.model_specs import model_for
-from routers.assistant.pending import _consume_pending_action, _register_pending_action
+from routers.assistant.pending import _consume_pending_action, _stage_pending_action
 from routers.assistant.prompt import _assemble_messages, _build_system_blocks, _live_context_text
 from routers.assistant.routing import QUICK_TOOL_NAMES, _route_request, _server_tools
 from routers.assistant.schemas import ChatRequest, ExecuteRequest, _action_summary, _tool_schemas
@@ -138,9 +139,6 @@ def chat(
     pending_actions = turn.pending_actions
 
     usage_summary = _price_usage(turn.usage, model)
-    # Count the turn against today's caps whatever the reply looked like: the
-    # tokens were spent either way.
-    assistant_usage.record_turn(db, current_user, turn.cost)
     # A cache_hit_rate near zero on a long conversation means the prefix is being
     # invalidated — the cheapest possible signal that the layout has regressed.
     logger.info(
@@ -156,8 +154,11 @@ def chat(
         ),
     )
 
-    # Persist this turn (user message + assistant reply text only).
+    # The answer, its cards and its cost, together or not at all. Saved apart, a
+    # failure in between left an answer in the history that a retry paid for and
+    # wrote a second time.
     try:
+        assistant_usage.stage_turn(db, current_user, turn.cost)
         if conv is None:
             conv = AssistantConversation(user_id=user_id, title=message[:60])
             db.add(conv)
@@ -167,23 +168,20 @@ def chat(
         conv.updated_at = utc_now()
         db.flush()
         _prune_conversation_messages(db, conv.id)
+        for action in pending_actions:
+            action["action_token"] = _stage_pending_action(db, user_id, conv.id, action["tool"], action["input"])
+        # Read before the commit: nothing may touch the database after it.
+        conversation_id, title = conv.id, conv.title
         db.commit()
     except Exception:
         db.rollback()
+        # Nothing was saved, but the tokens were spent.
+        assistant_usage.record_turn(db, current_user, turn.cost)
         raise
 
-    for action in pending_actions:
-        action["action_token"] = _register_pending_action(
-            db,
-            user_id,
-            conv.id,
-            action["tool"],
-            action["input"],
-        )
-
     return {
-        "conversation_id": conv.id,
-        "title": conv.title,
+        "conversation_id": conversation_id,
+        "title": title,
         "reply": reply,
         "pending_actions": pending_actions,
         "visual_blocks": turn.visual_blocks[-4:],
@@ -201,29 +199,47 @@ def execute_action(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Run a write action the user has confirmed."""
+    """Run a write action the user has confirmed.
+
+    Using up the token, the change, its note in the conversation and the answer
+    are one transaction. An error therefore means nothing changed and the card
+    still works; a repeated confirm gets the recorded answer.
+    """
     del request
-    action = _consume_pending_action(db, req.action_token, current_user.id, req.conversation_id)
-    if req.tool != action["tool"] or req.input != action["input"]:
-        raise HTTPException(status_code=400, detail="Pending action payload does not match")
-    tool, inp = action["tool"], action["input"]
-    if tool not in WRITE_TOOLS:
-        raise HTTPException(status_code=400, detail=f"'{tool}' is not an executable action")
+    user_id = current_user.id
+    try:
+        action = _consume_pending_action(db, req.action_token, user_id, req.conversation_id)
+        tool, inp = action["tool"], action["input"]
+        if req.tool != tool or req.input != inp:
+            raise HTTPException(status_code=400, detail="Pending action payload does not match")
+        if tool not in WRITE_TOOLS:
+            raise HTTPException(status_code=400, detail=f"'{tool}' is not an executable action")
+        if action["result"] is not None:
+            return {"success": True, "message": action["result"]}
 
-    message = execute_write(db, current_user, tool, inp)
+        # The services a change goes through commit when they are done. In this
+        # session that ends a savepoint; the transaction stays open around it.
+        with Session(bind=db.connection(), join_transaction_mode="create_savepoint", autoflush=False) as inner:
+            message = execute_write(inner, inner.get(User, user_id), tool, inp)
 
-    # Leave a breadcrumb in the conversation so follow-up turns have context.
-    if req.conversation_id:
-        conv = _get_conversation(db, current_user, req.conversation_id)
-        db.add(
-            AssistantMessage(
-                conversation_id=conv.id,
-                user_id=current_user.id,
-                role="user",
-                content=f"[Confirmed] {_action_summary(tool, inp)}",
-            )
+        db.query(AssistantPendingAction).filter(AssistantPendingAction.id == action["id"]).update(
+            {"result": message}, synchronize_session=False,
         )
-        conv.updated_at = utc_now()
+        # Leave a breadcrumb in the conversation so follow-up turns have context.
+        if req.conversation_id:
+            conv = _get_conversation(db, current_user, req.conversation_id)
+            db.add(
+                AssistantMessage(
+                    conversation_id=conv.id,
+                    user_id=user_id,
+                    role="user",
+                    content=f"[Confirmed] {_action_summary(tool, inp)}",
+                )
+            )
+            conv.updated_at = utc_now()
         db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
     return {"success": True, "message": message}

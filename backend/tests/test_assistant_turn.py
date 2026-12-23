@@ -269,3 +269,50 @@ def test_the_shared_cap_counts_everyone_and_zero_turns_it_off(db_session, user, 
     assistant_usage.enforce_caps(db_session, user)
     monkeypatch.delenv("ASSISTANT_GLOBAL_DAILY_COST_CAP_USD")
     assert assistant_usage.global_cost_cap() == Decimal("10.00")
+
+
+def test_the_shared_cap_is_one_utc_day_whatever_the_zone(db_session, user, monkeypatch):
+    """Two zones whose local dates never agree still fill one cap."""
+    other = User(email="z@example.com", username="far", hashed_password=auth_utils.get_password_hash("Password123"), timezone="Pacific/Kiritimati")
+    user.timezone = "Pacific/Niue"
+    db_session.add(other)
+    db_session.commit()
+    monkeypatch.setenv("ASSISTANT_GLOBAL_DAILY_COST_CAP_USD", "2")
+    assistant_usage.record_turn(db_session, other, Decimal("2"))
+    with pytest.raises(HTTPException) as refused:
+        assistant_usage.enforce_caps(db_session, user)
+    assert "UTC" in refused.value.detail
+
+
+def test_two_first_answers_of_a_day_both_count(db_session, user, monkeypatch):
+    """Both looked before either had written, and found no row for the day."""
+    monkeypatch.setattr(assistant_usage, "_row", lambda *_args: None)
+    assistant_usage.record_turn(db_session, user, Decimal("0.01"))
+    assistant_usage.record_turn(db_session, user, Decimal("0.02"))
+    row = db_session.query(AssistantUsageDaily).one()
+    assert (row.turns, Decimal(str(row.cost_usd))) == (2, Decimal("0.03"))
+
+
+# ─── Saving ───────────────────────────────────────────────────────────────────
+def test_an_answer_whose_cards_cannot_be_saved_leaves_nothing_but_its_cost(client, db_session, auth_headers, account, monkeypatch):
+    from routers.assistant import chat
+
+    card = tool_use("add_loan", {"borrower_name": "Sam", "amount": 5})
+
+    def once():
+        return script(monkeypatch, answer(card, stop="tool_use"), answer(text("Ready.")))
+
+    def broken(*_args):
+        raise RuntimeError("no room")
+
+    once()
+    with monkeypatch.context() as patch:
+        patch.setattr(chat, "_stage_pending_action", broken)
+        with pytest.raises(RuntimeError):
+            ask(client, auth_headers)
+    assert db_session.query(AssistantConversation).count() == db_session.query(AssistantMessage).count() == 0
+    assert db_session.query(AssistantUsageDaily).one().turns == 1
+
+    once()
+    assert len(ask(client, auth_headers).json()["pending_actions"]) == 1
+    assert db_session.query(AssistantMessage).count() == 2

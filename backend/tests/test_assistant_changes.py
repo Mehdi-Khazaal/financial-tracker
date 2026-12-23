@@ -94,8 +94,8 @@ def test_recategorize_shows_every_step_and_files_all_rows(db_session, user, book
 
 def test_a_second_confirm_does_nothing(book, run):
     prepared = run("recategorize_transactions", {"category": "Transport", "search": "uber"})
-    assert prepared.confirm().status_code == 200
-    assert prepared.confirm().status_code == 400
+    first, second = prepared.confirm(), prepared.confirm()
+    assert first.status_code == second.status_code == 200 and first.json() == second.json()
 
 
 def test_one_row_changed_since_means_none_change(db_session, user, book, run):
