@@ -54,8 +54,10 @@ Declared in `render.yaml`; secrets are entered in the Render dashboard.
 | `ANTHROPIC_API_KEY` | for the assistant | |
 | `CRON_SECRET` | yes | header for `/cron/*` |
 | `ALLOWED_ORIGINS` | optional | CSV of extra browser origins (custom domain, preview URLs) |
-| `SIGNUPS_ENABLED` (true), `SIGNUP_INVITE_CODE`, `REQUIRE_EMAIL_VERIFICATION` (false) | optional | launch controls |
+| `SIGNUPS_ENABLED` (false in `render.yaml`), `SIGNUP_INVITE_CODE`, `REQUIRE_EMAIL_VERIFICATION` (false) | optional | launch controls |
 | `ASSISTANT_DAILY_TURN_CAP` (150), `ASSISTANT_DAILY_COST_CAP_USD` (3.00) | optional | per user per day; 0 disables |
+| `ASSISTANT_GLOBAL_DAILY_COST_CAP_USD` (10.00) | optional | everyone together per day (UTC); 0 disables |
+| `ASSISTANT_MODEL_QUICK`, `ASSISTANT_MODEL_STANDARD`, `ASSISTANT_MODEL_DEEP` | optional | the model per tier; see `render.yaml` |
 | `AUTO_CATEGORIZE` (true) | optional | operator kill switch for inferred categories (rules still apply) |
 | `RUN_MIGRATIONS_ON_BOOT` (true), `AUTO_PREPARE_DB` (true) | optional | boot-time migrations / legacy repairs |
 | `DB_POOL_SIZE` (5), `DB_MAX_OVERFLOW` (5), `DB_POOL_RECYCLE_SECONDS` (300), `DB_POOL_TIMEOUT_SECONDS` (10), `DB_STATEMENT_TIMEOUT_MS` (15000), `DB_CONNECT_TIMEOUT_SECONDS` (10) | optional | Neon pool tuning. The statement timeout is only sent to direct (non-`-pooler`) hosts: Neon's pooler rejects startup parameters. |
@@ -77,6 +79,7 @@ All are `POST https://<api>/cron/<name>` with header `X-Cron-Secret: $CRON_SECRE
 | `check-budgets` | nightly · **new** | over-budget push, once per budget per month |
 | `check-balances` | nightly · **new** | low-balance push for opted-in users, once per dip; also "cash not invested yet" for Roth IRA and other capital accounts, once per deposit that sits a week |
 | `weekly-summary` | Sundays, 9:00 · **new** | the week's spending, bills due and the fullest budget, as one push; once per user per week, nothing in a quiet week |
+| `sync-banks` | nightly · **new** | syncs every connected bank, so a missed webhook costs a day at most |
 | `prune-idempotency-keys` | hourly | drops expired idempotency keys, pending assistant actions and old bookkeeping |
 
 ## Health and monitoring
@@ -135,3 +138,17 @@ Nothing is required for the release itself. Migration `20261130_000036` adds fou
 2. Transactions → Review: the Fidelity withdrawal now offers **Add to Fidelity Roth IRA**. If it was already marked as a transfer, open the Roth from Portfolio → Investments (or the Dashboard) and tap **Add** under "Deposits to add".
 3. On the Roth's page, **Record a buy** for each fund bought, in dollars.
 
+
+## After deploying `feat/renovation`
+
+Before: run a backup (docs/BACKUP.md). Migrations `20261222_000037` to `000041` run at boot; `000039` merges duplicate set-aside rows for the same goal and account and keeps their total.
+
+1. Render → Environment: set `SIGNUPS_ENABLED` to `false`. A value already in the dashboard wins over `render.yaml`.
+2. cron-job.org: add a nightly `POST /cron/sync-banks` with the `X-Cron-Secret` header. Delete the every-minute `run-jobs` job if there is one.
+3. Laptop: run `scripts/backup/setup.ps1` once and keep its password in a password manager. Without the password, a backup cannot be opened.
+4. Each device: Settings → Notifications → **Send test notification**. Open the installed app online twice, so it has a copy to open offline.
+5. Savings → **Edit plan**: add a Roth line. Tick "last day of the month" on month-end bills whose next date is in a short month.
+6. Fin: ask one quick question, one deep one and one that needs the web. If a model misbehaves, set its tier back: `ASSISTANT_MODEL_QUICK=claude-haiku-4-5`, or `ASSISTANT_MODEL_STANDARD` / `ASSISTANT_MODEL_DEEP=claude-sonnet-5`.
+7. Past purchases are not linked to goals by themselves: open one and choose **Pay from a goal**. For a card that is already paid, tap **Card already paid** on the goal.
+
+Suggested: Render → Settings → Auto-Deploy → "After CI checks pass".

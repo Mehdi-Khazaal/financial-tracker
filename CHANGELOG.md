@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased] — renovation (branch `feat/renovation`)
+
+### Before deploying
+Take a backup first (docs/BACKUP.md). Migrations `20261222_000037` to `000041` run at boot. The manual steps are in docs/DEPLOY.md, "After deploying `feat/renovation`".
+
+### Added
+- **Pay for a purchase from a goal**, from the transaction, from Review, or with "Spend from goal". Set aside goes down, used goes up, and the purchase still counts in its month, labelled "Paid from …". It is left out of a usual month. Refunds and Undo put the money back, never more than the account has free. Cash used on a credit card is held, not free, until the card is paid. An emergency fund that was used has to be refilled.
+- **Savings shows each goal once**: used, set aside and still to save, its purchases, the total of its linked collection, and archived goals. **"What would it take?"** tries a different amount, target, date or future pay and moves every goal's date. Dashboard and Savings share one finish date.
+- **Payday on the Dashboard**: bills before the next paycheck, goal and Roth lines, and what is free. It asks about a new regular deposit and notices when a payer goes quiet. 401(k) payroll contributions and the employer match can be recorded.
+- **Your year** on one printable page, and a **tax folder** with employers, tuition, scholarships, interest and IRA deposits, a checklist of forms, and a CSV.
+- **Alerts when something breaks**: a bank that needs you to sign in, a nightly sync that failed, and a "Send test notification" button. Reconnecting a bank keeps its history.
+- **Weekly encrypted backup on the laptop** (docs/BACKUP.md), and an export that contains every table you own.
+- **The installed app opens on its last figures**, also offline. An entry the server missed is kept and sent once.
+- **Fin** can prepare recategorizing, one-offs, transfers, goal money, paying from a goal, bills, fund trades and collections. Each card shows what will change, and nothing happens until it is confirmed. Its empty page suggests questions about your day.
+
+### Changed
+- "+" is on every page on the phone, sheets close with a swipe, and Review covers every month.
+- Fin's figures are the screens' figures; money set aside is never called spendable. Long answers end in time, and Retry never pays twice. Web searches and failed answers count toward the caps, and there is a cap for everyone together.
+- Past-year dates show their year, and monthly bills on the 29th to 31st stay on their day.
+- The 2027 IRA limit, and April 15 deposits that post a few days later.
+- New accounts are closed by default (`SIGNUPS_ENABLED=false`).
+
+### Fixed
+- Month comparisons use the same stretch of both months, and a usual month is compared like for like.
+- A backdated payroll contribution corrects past net worth straight away.
+- A server that does not answer is no longer treated as signed out.
+
 ## [Unreleased] — Roth IRA moves to Portfolio
 
 ### Before deploying
