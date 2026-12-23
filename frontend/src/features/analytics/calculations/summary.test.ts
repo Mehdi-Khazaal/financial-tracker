@@ -102,7 +102,7 @@ describe('buildPeriodSummary', () => {
     const drop = category({ name: 'Dining', current: 300, previous: 500, average: 290, deltaVsPrevious: -200 });
     expect(buildPeriodSummary(ctx({ categories: [drop] })).sentences).toContain('The biggest single change was Dining, down $200.00 — back around its usual level.');
     const rise = category({ name: 'Travel', current: 900, previous: 100, deltaVsPrevious: 800, drivenByOneTransaction: true });
-    expect(buildPeriodSummary(ctx({ categories: [rise] })).sentences).toContain('The biggest single change was Travel, up $800.00, almost all of it a single purchase.');
+    expect(buildPeriodSummary(ctx({ categories: [rise] })).sentences).toContain('The biggest single change was Travel, up $800.00, most of it a single purchase.');
   });
 
   it('reports a savings-rate change in percentage points, never as a percentage of itself', () => {

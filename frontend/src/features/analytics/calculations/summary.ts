@@ -149,7 +149,7 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
       `The biggest single change was ${topDrop.name}, down ${dollars(Math.abs(topDrop.deltaVsPrevious))}${tail}.`,
     );
   } else if (topRise) {
-    const oneOff = topRise.drivenByOneTransaction ? ', almost all of it a single purchase' : '';
+    const oneOff = topRise.drivenByOneTransaction ? ', most of it a single purchase' : '';
     sentences.push(
       `The biggest single change was ${topRise.name}, up ${dollars(topRise.deltaVsPrevious)}${oneOff}.`,
     );
