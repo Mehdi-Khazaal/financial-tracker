@@ -10,7 +10,8 @@ A change happens in two steps:
 * **execute** runs from `/assistant/execute`, up to ten minutes later. It
   trusts nothing from the first step: ownership is checked again, and
     - a change *to* something (a category, a mark, a budget, a pause) is
-      refused with 409 when that thing is no longer what the card showed;
+      refused with 409 when that thing is no longer what the card showed, and
+      so is one whose rows, rule matches or bank link are different now;
     - a change *by* something (a transfer, money set aside, a purchase of a
       fund) checks its limits again, such as what is still free.
   Several rows change together or not at all. A second tap finds the token
@@ -23,6 +24,7 @@ until all of them are there. Money moves only through `LedgerService` or the
 service that owns it, never here.
 """
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -62,6 +64,8 @@ from services.recurring_bills import is_linked
 # One card changes at most this many rows; a preview lists this many of them.
 MAX_ROWS = 100
 SAMPLE_ROWS = 5
+# As far back as a rule looks when it files past transactions.
+MAX_RULE_ROWS = 5000
 CENTS = Decimal("0.01")
 CHANGED = "This changed after Fin prepared it, so nothing was done. Ask again to see it as it is now."
 
@@ -188,17 +192,37 @@ def _sample(rows: list[Transaction], label: Callable[[Transaction], str] = _row_
     return lines
 
 
-def _still_there(db: Session, user: User, rows: list) -> dict[int, Transaction]:
-    """The stored `[id, amount, …]` rows as they are now, or 409 if one changed amount or is gone."""
-    stored = {row[0]: Decimal(row[1]) for row in rows}
+def _as_shown(tx: Transaction) -> str:
+    """A short mark of everything a card shows or relies on about a row."""
+    seen = (
+        tx.transaction_date.isoformat(), str(Decimal(str(tx.amount)).quantize(CENTS)), tx.description or "",
+        tx.account_id, tx.category_id, tx.one_off,
+        sorted((s.category_id or 0, str(Decimal(str(s.amount)).quantize(CENTS))) for s in tx.splits),
+    )
+    return hashlib.sha256(repr(seen).encode("utf-8")).hexdigest()[:12]
+
+
+def _stored(rows: list[Transaction]) -> list:
+    return [[tx.id, _as_shown(tx)] for tx in rows]
+
+
+def _still_as_shown(db: Session, user: User, rows: list) -> None:
+    """409 unless every stored row is there and is what the card showed."""
+    stored = {row[0]: row[1] for row in rows}
     found = {
         tx.id: tx for tx in db.query(Transaction)
         .filter(Transaction.user_id == user.id, Transaction.id.in_(stored))
         .order_by(Transaction.id).with_for_update()
     }
-    if set(found) != set(stored) or any(Decimal(str(tx.amount)) != stored[tx.id] for tx in found.values()):
+    if set(found) != set(stored) or any(_as_shown(tx) != stored[tx.id] for tx in found.values()):
         raise _bad(CHANGED, 409)
-    return found
+
+
+def _still_linked(db: Session, user: User, linked: dict) -> None:
+    """409 when an account joined or left a bank since the card, which changes what it warned about."""
+    for account_id, was in linked.items():
+        if is_linked(_owned_account(db, user, int(account_id), lock=True)) is not was:
+            raise _bad(CHANGED, 409)
 
 
 def _update_rows(db: Session, user: User, changes: dict[int, dict]) -> None:
@@ -243,7 +267,7 @@ def _propose_recategorize(db: Session, user: User, inp: dict) -> Proposal:
     return Proposal(
         input={
             "category_id": category.id, "category": category.name, "came_from": came_from,
-            "rows": [[t.id, str(t.amount), t.category_id] for t in rows],
+            "rows": _stored(rows),
         },
         summary=f"File {_count(len(rows), 'transaction')} under \"{category.name}\"",
         details=details,
@@ -251,9 +275,7 @@ def _propose_recategorize(db: Session, user: User, inp: dict) -> Proposal:
 
 
 def _execute_recategorize(db: Session, user: User, inp: dict) -> str:
-    found = _still_there(db, user, inp["rows"])
-    if any(found[row[0]].category_id != row[2] or found[row[0]].splits for row in inp["rows"]):
-        raise _bad(CHANGED, 409)
+    _still_as_shown(db, user, inp["rows"])
     _update_rows(db, user, {row[0]: {"category_id": inp["category_id"]} for row in inp["rows"]})
     return f"{_count(len(inp['rows']), 'transaction')} filed under {inp['category']}. Before: {inp['came_from']}."
 
@@ -281,7 +303,7 @@ def _propose_mark_one_off(db: Session, user: User, inp: dict) -> Proposal:
         return f"{_row_label(tx)} · {'stays ' if before == after else f'{before} → '}{after}"
 
     return Proposal(
-        input={"one_off": mark, "rows": [[t.id, str(t.amount), t.one_off] for t in rows]},
+        input={"one_off": mark, "rows": _stored(rows)},
         summary=f"Mark {_count(len(rows), 'purchase')} as {'a one-off' if len(rows) == 1 else 'one-offs'}" if mark
         else f"Count {_count(len(rows), 'purchase')} as usual spending",
         details=_sample(rows, label),
@@ -289,9 +311,7 @@ def _propose_mark_one_off(db: Session, user: User, inp: dict) -> Proposal:
 
 
 def _execute_mark_one_off(db: Session, user: User, inp: dict) -> str:
-    found = _still_there(db, user, inp["rows"])
-    if any(found[row[0]].one_off is not row[2] for row in inp["rows"]):
-        raise _bad(CHANGED, 409)
+    _still_as_shown(db, user, inp["rows"])
     _update_rows(db, user, {row[0]: {"one_off": inp["one_off"]} for row in inp["rows"]})
     n = _count(len(inp["rows"]), "purchase")
     return f"{n} left out of a usual month." if inp["one_off"] else f"{n} counted as usual spending."
@@ -310,6 +330,7 @@ def _propose_transfer(db: Session, user: User, inp: dict) -> Proposal:
     resolved = {
         "from_account_id": source.id, "to_account_id": target.id, "amount": str(amount), "transfer_date": on.isoformat(),
         "note": _clean_text(inp.get("note"), "note", 500, required=False),
+        "linked": {str(a.id): is_linked(a) for a in (source, target)},
     }
     details = [
         f"{account.name}: {_usd(account.balance)} → {_usd(Decimal(str(account.balance)) + change)}"
@@ -345,7 +366,9 @@ def _execute_transfer(db: Session, user: User, inp: dict) -> str:
     from models.schemas import TransferCreate
     from routers.transfers import create_transfer
 
-    made = create_transfer(TransferCreate(**inp), db, user)
+    values = dict(inp)
+    _still_linked(db, user, values.pop("linked", {}))
+    made = create_transfer(TransferCreate(**values), db, user)
     return f"Transfer of {_usd(made.amount)} recorded."
 
 
@@ -444,7 +467,7 @@ def _propose_recurring(db: Session, user: User, inp: dict) -> Proposal:
         else "Fintrack records it on each due date"
     )
     return Proposal(
-        input=resolved,
+        input={**resolved, "linked": {str(account.id): is_linked(account)}},
         summary=f"Add recurring {'income' if income else 'bill'} \"{name}\": {_usd(amount)} {inp['period']}",
         details=details,
         warning=f"\"{twin.description}\" ({_usd(abs(twin.amount))} {twin.period}) is already on the list." if twin else None,
@@ -455,7 +478,9 @@ def _execute_recurring(db: Session, user: User, inp: dict) -> str:
     from models.schemas import RecurringTransactionCreate
     from routers.recurring_transactions import create_recurring
 
-    made = create_recurring(RecurringTransactionCreate(**inp), db, user)
+    values = dict(inp)
+    _still_linked(db, user, values.pop("linked", {}))
+    made = create_recurring(RecurringTransactionCreate(**values), db, user)
     return f"\"{made.description}\" added to recurring."
 
 
@@ -561,7 +586,7 @@ def _propose_add_to_collection(db: Session, user: User, inp: dict) -> Proposal:
     if already:
         details.append(f"{already} already in it")
     return Proposal(
-        input={"collection_id": collection.id, "collection": collection.name, "rows": [[t.id, str(t.amount)] for t in rows]},
+        input={"collection_id": collection.id, "collection": collection.name, "rows": _stored(rows)},
         summary=f"Add {_count(len(rows), 'transaction')} to {collection.name}",
         details=details,
     )
@@ -570,11 +595,15 @@ def _propose_add_to_collection(db: Session, user: User, inp: dict) -> Proposal:
 def _execute_add_to_collection(db: Session, user: User, inp: dict) -> str:
     from services import collections as service
 
-    _still_there(db, user, inp["rows"])
+    _still_as_shown(db, user, inp["rows"])
     try:
         collection = service.owned_collection(db, user.id, inp["collection_id"])
         result = service.add_transactions(db, user.id, collection, [row[0] for row in inp["rows"]])
     except (service.CollectionNotFound, service.TransactionNotFound):
+        db.rollback()
+        raise _bad(CHANGED, 409)
+    # One of them was added elsewhere, or counts as a card payment now.
+    if result.added != len(inp["rows"]):
         db.rollback()
         raise _bad(CHANGED, 409)
     db.commit()
@@ -609,7 +638,10 @@ def _propose_transaction(db: Session, user: User, inp: dict) -> Proposal:
     if category is None:
         details.append("No category given: Fintrack files it if it knows the merchant")
     return Proposal(
-        input={key: inp[key] for key in ("account_id", "amount", "direction", "description", "transaction_date", "category") if inp.get(key) is not None},
+        input={
+            **{key: inp[key] for key in ("account_id", "amount", "direction", "description", "transaction_date", "category") if inp.get(key) is not None},
+            "linked": {str(account.id): is_linked(account)},
+        },
         summary=f"Record {inp['direction']} of {_usd(abs(values['amount']))}: \"{values['description'] or 'No note'}\" on {_day(values['transaction_date'])}",
         details=details,
         warning=(
@@ -620,6 +652,7 @@ def _propose_transaction(db: Session, user: User, inp: dict) -> Proposal:
 
 
 def _execute_transaction(db: Session, user: User, inp: dict) -> str:
+    _still_linked(db, user, inp.get("linked", {}))
     _, _, values = _transaction_values(db, user, inp)
     # Same path as a hand-entered transaction: ownership, enrichment and
     # an atomic balance update all come from the ledger service.
@@ -770,17 +803,24 @@ def _new_rule(user: User, pattern: str, rule_field: str, category: Category):
     )
 
 
+def _rule_matches(db: Session, user: User, rule) -> tuple[object, str]:
+    """What the rule hits now, and a mark of exactly which rows and what happens to each."""
+    from services import categorization_rules as rules_service
+
+    seen = rules_service.preview(db, user.id, rules_service.compile_row(rule), sample_size=MAX_RULE_ROWS)
+    rows = sorted((r.id, str(r.amount), str(r.transaction_date), r.description or "", r.category_id or 0, r.would_change) for r in seen.sample)
+    return seen, hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()
+
+
 def _propose_rule(db: Session, user: User, inp: dict) -> Proposal:
     from routers.assistant.schemas import _action_summary
-    from services import categorization_rules as rules_service
 
     pattern, rule_field, category = _rule_parts(db, user, inp)
     past = bool(inp.get("apply_to_past"))
     resolved = {"pattern": pattern, "field": rule_field, "category": category.name, "apply_to_past": past}
     details = []
     if past:
-        seen = rules_service.preview(db, user.id, rules_service.compile_row(_new_rule(user, pattern, rule_field, category)))
-        resolved["will_file"] = seen.would_change
+        seen, resolved["matches"] = _rule_matches(db, user, _new_rule(user, pattern, rule_field, category))
         details.append(f"{_count(seen.would_change, 'past transaction')} would move to {category.name}")
         details += [
             f"{_day(r.transaction_date)} · {(r.description or 'No description')[:60]} · {_usd(r.amount)}"
@@ -796,12 +836,11 @@ def _execute_rule(db: Session, user: User, inp: dict) -> str:
 
     pattern, rule_field, category = _rule_parts(db, user, inp)
     rule = _new_rule(user, pattern, rule_field, category)
+    if "matches" in inp and _rule_matches(db, user, rule)[1] != inp["matches"]:
+        raise _bad(CHANGED, 409)
     db.add(rule)
     db.flush()
     changed = rules_service.apply_to_past(db, user.id, rule) if inp.get("apply_to_past") else 0
-    if "will_file" in inp and changed != inp["will_file"]:
-        db.rollback()
-        raise _bad(CHANGED, 409)
     db.commit()
     tail = f" {_count(changed, 'past transaction')} filed." if inp.get("apply_to_past") else ""
     return f"Rule added: \"{pattern}\" → {category.name}.{tail}"

@@ -392,3 +392,61 @@ def test_every_write_has_a_schema_and_every_card_a_summary():
     schemas = {s["name"] for s in assistant._tool_schemas()}
     assert assistant.WRITE_TOOLS <= schemas
     assert not assistant.WRITE_TOOLS & set(assistant.READ_TOOLS)
+
+
+# ─── The world moved between the card and the tap ─────────────────────────────
+@pytest.mark.parametrize("change", [
+    {"description": "SOMETHING ELSE"}, {"transaction_date": date(2026, 11, 20)}, {"amount": Decimal("-13")}, {"one_off": True},
+])
+@pytest.mark.parametrize("tool, inp", [
+    ("recategorize_transactions", {"category": "Transport", "search": "uber"}),
+    ("add_to_collection", {"collection": "Ohio", "search": "uber"}),
+])
+def test_a_row_that_reads_differently_now_is_refused(db_session, user, book, run, tool, inp, change):
+    book["add"](Collection(user_id=user.id, name="Ohio"))
+    db_session.commit()
+    prepared = run(tool, inp)
+    for name, value in change.items():
+        setattr(book["rides"][0], name, value)
+    db_session.commit()
+    assert prepared.confirm().status_code == 409
+    assert db_session.query(CollectionTransaction).count() == 0
+
+
+def test_a_collection_gets_every_row_on_the_card_or_none(db_session, user, book, run):
+    ohio = book["add"](Collection(user_id=user.id, name="Ohio"))
+    db_session.commit()
+    prepared = run("add_to_collection", {"collection": "Ohio", "search": "uber"})
+    db_session.add(CollectionTransaction(collection_id=ohio.id, transaction_id=book["rides"][0].id, user_id=user.id))
+    db_session.commit()
+    assert prepared.confirm().status_code == 409
+    assert db_session.query(CollectionTransaction).count() == 1
+
+
+def test_a_rule_files_the_rows_on_the_card_not_as_many_others(db_session, user, book, run):
+    prepared = run("add_rule", {"pattern": "uber", "category": "Transport", "apply_to_past": True})
+    shown = book["rides"][1]
+    shown.category_id, shown.category_source = book["Dining"].id, "user"
+    other = book["add"](Transaction(user_id=user.id, account_id=book["Spend"].id, amount=Decimal("-9"), description="UBER NEW", transaction_date=date(2026, 11, 9)))
+    db_session.commit()
+
+    assert prepared.confirm().status_code == 409
+    from models.database import CategorizationRule
+    assert db_session.query(CategorizationRule).count() == 0
+    assert db_session.get(Transaction, other.id).category_id is None
+
+
+@pytest.mark.parametrize("tool, inp", [
+    ("add_transaction", {"account_id": None, "amount": 5, "direction": "expense", "transaction_date": "2026-11-05"}),
+    ("record_transfer", {"from_account": "Spend", "to_account": "Reserve", "amount": 5}),
+    ("add_recurring_bill", {"description": "Gym", "amount": 30, "period": "monthly", "next_date": "2027-01-05", "account": "Spend"}),
+])
+def test_an_account_that_joined_a_bank_since_is_refused(db_session, user, book, run, tool, inp):
+    if "account_id" in inp:
+        inp = {**inp, "account_id": book["Spend"].id}
+    prepared = run(tool, inp)
+    book["Spend"].plaid_account_id = "new-link"
+    db_session.commit()
+    assert prepared.confirm().status_code == 409
+    assert db_session.query(Transaction).count() == 3
+    assert db_session.query(Transfer).count() == db_session.query(RecurringTransaction).count() == 0
