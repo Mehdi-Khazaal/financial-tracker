@@ -154,3 +154,40 @@ def test_one_paycheck_tick_sets_money_aside_once(pg, attempt):
     tick = lambda db: paycheck_plan.tick(db, ids["user"], ids["line"], date(2026, 12, 18), True)  # noqa: E731
     together(Session, *[tick] * 4)
     assert aside(Session, ids["bike"]) == D("100")
+
+
+def test_a_card_fin_is_showing_holds_no_lock_and_two_of_them_pay_once(pg):
+    from sqlalchemy import text
+
+    from fastapi import HTTPException
+    from routers.assistant import writes
+
+    Session, ids = pg
+    with Session() as chat:
+        user = chat.get(User, ids["user"])
+        card = writes.propose(chat, user, "pay_from_goal", {"goal": "Trip", "transaction_id": ids["buys"][0]})
+        # The chat's own transaction is still open while others write.
+        with Session() as other:
+            other.execute(text("SET LOCAL lock_timeout = '2s'"))
+            goal_spending.lock(other, ids["user"])
+            goal_spending.set_allocations(other, ids["user"], ids["bike"], [(ids["savings"], D("10"))])
+            other.commit()
+
+    gate, results = threading.Barrier(2), []
+
+    def confirm():
+        with Session() as db:
+            me = db.get(User, ids["user"])
+            gate.wait()
+            try:
+                results.append(writes.execute(db, me, "pay_from_goal", card.input))
+            except HTTPException as error:
+                results.append(error.status_code)
+
+    threads = [threading.Thread(target=confirm) for _ in range(2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(results, key=str) == ["$400.00 paid from Trip.", 409]
+    with Session() as db:
+        assert db.query(GoalSpend).count() == 1
+        assert db.query(SavingsGoalAllocation.amount).filter_by(goal_id=ids["trip"]).scalar() == 100

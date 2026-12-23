@@ -218,7 +218,8 @@ def test_assistant_execute_requires_server_pending_action_and_is_one_time(
     replay = client.post("/assistant/execute", headers=auth_headers, json=body)
 
     assert first.status_code == 200
-    assert replay.status_code == 400
+    # The replay is answered with what the first one did; nothing runs again.
+    assert (replay.status_code, replay.json()) == (200, first.json())
     assert db_session.query(Account).filter(Account.user_id == user.id, Account.name == "AI checking").count() == 1
 
 
