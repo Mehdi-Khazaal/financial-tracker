@@ -49,7 +49,13 @@ beforeEach(() => {
   mocked('getHoldingValuations').mockRejectedValue(new Error('down'));
   mocked('getNetWorthHistory').mockResolvedValue({ data: [{ month: '2026-03', net_worth: 1000 }] });
   mocked('getCollections').mockResolvedValue({ data: [] });
-  mocked('getInvestmentAccounts').mockResolvedValue({ data: [investment(5, 'roth_ira', [move(1, '2026-06-01', 500, 2026)])] });
+  mocked('getInvestmentAccounts').mockResolvedValue({ data: [
+    investment(5, 'roth_ira', [move(1, '2026-06-01', 500, 2026)]),
+    investment(6, '401k', [], { payroll: [
+      { id: 1, date: '2026-06-15', amount: 300, kind: 'own' },
+      { id: 2, date: '2026-06-15', amount: 150, kind: 'employer' },
+    ] }),
+  ] });
   mocked('getTaxFolder').mockResolvedValue({ data: { year: 2026, choices: {} } });
   mocked('saveTaxFolder').mockResolvedValue({ data: {} });
 });
@@ -62,17 +68,24 @@ describe('the year page', () => {
     show('/year/2026');
     expect(await screen.findByRole('heading', { level: 1, name: 'Your 2026' })).toBeInTheDocument();
     await screen.findByText(/Since March 2026, so far\. 4 transactions\./);
-    expect(figure('Earned')).toHaveTextContent('$4,000.00');
+    expect(figure('Came in')).toHaveTextContent('$4,000.00');
+    expect(figure('Came in')).toHaveTextContent('take-home pay and other money received');
     expect(figure('Spent')).toHaveTextContent('$1,200.00');
     expect(figure('Kept')).toHaveTextContent('$2,800.00');
     expect(figure('Savings rate')).toHaveTextContent('70');
-    expect(figure('Into retirement')).toHaveTextContent('$500.00');
+    expect(figure('Into retirement')).toHaveTextContent('$950.00');
+    expect(figure('Into retirement')).toHaveTextContent('$150 employer match');
+    expect(screen.getByText(/Take-home pay and other money received, alongside spending each month/)).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Came in' })).toBeInTheDocument();
     expect(screen.getByText(/Net worth went from .* at the end of March 2026 to .* now\./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Tax folder for 2026 →' })).toHaveAttribute('href', '/year/2026/taxes');
     fireEvent.click(screen.getByRole('button', { name: 'Print' }));
     const [title, , rows] = (printPDF as Mock).mock.calls[0];
+    expect(rows).toContainEqual(['Came in', '$4,000.00 (take-home pay and other money received)']);
+    expect(rows).toContainEqual(['Month', 'Came in / spent / kept']);
     expect(title).toBe('Your 2026 — Since March 2026, so far');
     expect(rows).toContainEqual(['Education', '$900.00']);
+    expect(screen.queryByText(/earned/i)).not.toBeInTheDocument();
   });
 
   it('has something honest to say for a year with nothing in it, a year to come and a typo', async () => {
@@ -93,9 +106,9 @@ describe('the year page', () => {
     mocked('getInvestmentAccounts').mockRejectedValue(new Error('down'));
     show('/year/2026');
     expect(await screen.findByText(/could not be loaded, so the year cannot be added up/)).toBeInTheDocument();
-    expect(screen.queryByText('Earned')).not.toBeInTheDocument();
+    expect(screen.queryByText('Came in')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /retry|try again/i }));
-    await screen.findByText('Earned');
+    await screen.findByText('Came in', { selector: 'dt' });
     expect(figure('Into retirement')).toHaveTextContent('—');
   });
 });
@@ -128,6 +141,28 @@ describe('the tax folder', () => {
     expect(box).not.toBeChecked();
     await waitFor(() => expect(box).toBeChecked());
     expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('serialises each choice, sends only its latest queued value, and never rolls it back after an older failure', async () => {
+    let rejectFirst!: (reason: Error) => void;
+    let resolveSecond!: (value: { data: object }) => void;
+    mocked('saveTaxFolder')
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+    show('/year/2026/taxes');
+    const box = await screen.findByRole('checkbox', { name: 'W-2 received from Acme Works' });
+
+    fireEvent.click(box);
+    await waitFor(() => expect(box).toBeChecked());
+    fireEvent.click(box);
+    expect(box).not.toBeChecked();
+    expect(mocked('saveTaxFolder')).toHaveBeenCalledTimes(1);
+
+    rejectFirst(new Error('first save failed'));
+    await waitFor(() => expect(mocked('saveTaxFolder')).toHaveBeenCalledTimes(2));
+    expect(mocked('saveTaxFolder')).toHaveBeenLastCalledWith(2026, { 'd:w2:acme works': null });
+    expect(box).not.toBeChecked();
+    resolveSecond({ data: {} });
   });
 
   it('adds a payee by name', async () => {

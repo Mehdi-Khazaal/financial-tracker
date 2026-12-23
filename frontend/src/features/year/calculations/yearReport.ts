@@ -36,19 +36,29 @@ export function movementsOf(
 export interface YearRetirement {
   /** Deposits made during the year. */
   added: number;
+  /** The part of `added` supplied by an employer rather than the user. */
+  employerMatch: number;
   takenOut: number;
   /** The part of `added` counted toward the tax year before. */
   forYearBefore: number;
 }
 
 export function retirementInYear(investments: InvestmentSummary[], year: number): YearRetirement {
-  const total: YearRetirement = { added: 0, takenOut: 0, forYearBefore: 0 };
+  const total: YearRetirement = { added: 0, employerMatch: 0, takenOut: 0, forYearBefore: 0 };
   movementsOf(investments, RETIREMENT_KINDS).forEach(({ movement }) => {
     if (Number(movement.date.slice(0, 4)) !== year) return;
     const amount = Number(movement.amount);
     if (amount < 0) { total.takenOut -= amount; return; }
     total.added += amount;
     if (movement.year != null && movement.year < year) total.forYearBefore += amount;
+  });
+  investments.filter(account => account.kind === '401k').forEach(account => {
+    (account.payroll ?? []).forEach(contribution => {
+      if (Number(contribution.date.slice(0, 4)) !== year) return;
+      const amount = Number(contribution.amount);
+      total.added += amount;
+      if (contribution.kind === 'employer') total.employerMatch += amount;
+    });
   });
   return total;
 }
@@ -141,7 +151,7 @@ function buildHighlights(transactions: Transaction[], trend: TrendMonth[], ctx: 
   if (whole.length >= 2) {
     const best = whole.reduce((a, b) => (b.net > a.net ? b : a));
     const most = whole.reduce((a, b) => (b.expenses > a.expenses ? b : a));
-    if (best.net > 0) out.push(`You kept the most in ${monthLabel(best.month)}: ${dollars(best.net)}.`);
+    if (best.net > 0) out.push(`Most left after spending was in ${monthLabel(best.month)}: ${dollars(best.net)}.`);
     out.push(`You spent the most in ${monthLabel(most.month)}: ${dollars(most.expenses)}.`);
   }
   const { largestExpense: biggest } = calculatePeriodMetrics(transactions, ctx);

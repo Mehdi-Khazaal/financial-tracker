@@ -60,7 +60,7 @@ describe('buildYearReport', () => {
     const visits = Array.from({ length: 5 }, (_, i) => tx(`2026-04-${11 + i}`, -4, 10, 'CORNER CAFE'));
     const s = sources({ transactions: [...year2026(), ...visits, tx('2026-12-10', -9000, 10, 'CAR DEALER')] });
     expect(buildYearReport(2026, s, TODAY).highlights).toEqual([
-      'You kept the most in March 2026: $1,919.89.',
+      'Most left after spending was in March 2026: $1,919.89.',
       'You spent the most in April 2026: $190.16.',
       'Largest purchase: Car Dealer, $9,000.00 on Dec 10.',
       'Where you paid most often: Corner Cafe, 5 times, $20.00 in all.',
@@ -101,13 +101,27 @@ describe('retirementInYear', () => {
       investment(5, 'roth_ira', [move(1, '2027-01-10', 500, 2026), move(2, '2027-02-10', 300, 2027), move(3, '2026-12-31', 200, 2026), move(4, '2027-03-01', -50, null)]),
       investment(6, 'brokerage', [move(5, '2027-01-10', 999, null)]),
     ];
-    expect(retirementInYear(accounts, 2027)).toEqual({ added: 800, takenOut: 50, forYearBefore: 500 });
-    expect(retirementInYear(accounts, 2026)).toEqual({ added: 200, takenOut: 0, forYearBefore: 0 });
+    expect(retirementInYear(accounts, 2027)).toEqual({ added: 800, employerMatch: 0, takenOut: 50, forYearBefore: 500 });
+    expect(retirementInYear(accounts, 2026)).toEqual({ added: 200, employerMatch: 0, takenOut: 0, forYearBefore: 0 });
   });
 
   it('does not count a move between two retirement accounts', () => {
     const accounts = [investment(5, 'roth_ira', [move(1, '2026-05-01', 700, 2026, 6)]), investment(6, 'traditional_ira', [move(1, '2026-05-01', -700, null, 5)])];
-    expect(retirementInYear(accounts, 2026)).toEqual({ added: 0, takenOut: 0, forYearBefore: 0 });
+    expect(retirementInYear(accounts, 2026)).toEqual({ added: 0, employerMatch: 0, takenOut: 0, forYearBefore: 0 });
     expect(movementsOf(accounts, ['roth_ira'])).toHaveLength(1);
+  });
+
+  it('counts dated 401(k) payroll money and identifies the employer match', () => {
+    const accounts = [investment(5, '401k', [move(1, '2026-05-01', 200, null)], {
+      payroll: [
+        { id: 1, date: '2026-06-15', amount: 300, kind: 'own' },
+        { id: 2, date: '2026-06-15', amount: 150, kind: 'employer' },
+        { id: 3, date: '2025-12-31', amount: 999, kind: 'own' },
+      ],
+    })];
+
+    expect(retirementInYear(accounts, 2026)).toEqual({
+      added: 650, employerMatch: 150, takenOut: 0, forYearBefore: 0,
+    });
   });
 });

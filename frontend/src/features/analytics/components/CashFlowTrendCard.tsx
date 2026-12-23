@@ -7,6 +7,10 @@ interface Props {
   trend: TrendMonth[];
   /** The period drawn at full strength; leave out when every month is part of it. */
   periodLabel?: string;
+  incomeLabel?: string;
+  incomeDescription?: string;
+  averageIncomeLabel?: string;
+  emptyBody?: string;
 }
 
 const INCOME = 'color-mix(in oklab, var(--fg) 22%, var(--bg))';
@@ -40,7 +44,10 @@ const hatch = (color: string): React.CSSProperties => ({
  * need nothing more, and the text stays crisp at any width. Screen readers get
  * the same figures as a table.
  */
-const CashFlowTrendCard: React.FC<Props> = ({ trend, periodLabel }) => {
+const CashFlowTrendCard: React.FC<Props> = ({
+  trend, periodLabel, incomeLabel = 'Income', incomeDescription = 'Income', averageIncomeLabel = 'Average income',
+  emptyBody = 'The trend appears once there are two months of income or spending to compare.',
+}) => {
   const hasData = trend.some(m => m.income > 0 || m.expenses > 0);
   const complete = trend.filter(m => !m.partial && (m.income > 0 || m.expenses > 0));
 
@@ -63,10 +70,10 @@ const CashFlowTrendCard: React.FC<Props> = ({ trend, periodLabel }) => {
         id="analytics-trend-heading"
         eyebrow="Cash flow"
         title="Cash flow"
-        description={`Income and spending each month, with what was kept underneath.${periodLabel ? ` ${periodLabel} is drawn at full strength.` : ''}`}
+        description={`${incomeDescription} and spending each month, with what was kept underneath.${periodLabel ? ` ${periodLabel} is drawn at full strength.` : ''}`}
         right={hasData ? (
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]" style={{ color: 'var(--muted)' }} aria-hidden="true">
-            <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5" style={{ background: INCOME }} />Income</span>
+            <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5" style={{ background: INCOME }} />{incomeLabel}</span>
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5" style={{ background: SPENDING }} />Spending</span>
           </div>
         ) : undefined}
@@ -75,7 +82,7 @@ const CashFlowTrendCard: React.FC<Props> = ({ trend, periodLabel }) => {
       {!hasData || trend.length < 2 ? (
         <PanelEmpty
           title="Not enough months yet"
-          body="The trend appears once there are two months of income or spending to compare."
+          body={emptyBody}
         />
       ) : (
         <div>
@@ -99,7 +106,7 @@ const CashFlowTrendCard: React.FC<Props> = ({ trend, periodLabel }) => {
                     key={m.month}
                     className="flex-1 h-full flex items-end justify-center gap-[3px]"
                     style={{ opacity: m.inPeriod ? 1 : 0.38 }}
-                    title={`${monthLabel(m.month)}${m.partial ? ' so far' : ''}: income ${dollars(m.income)}, spending ${dollars(m.expenses)}`}
+                    title={`${monthLabel(m.month)}${m.partial ? ' so far' : ''}: ${incomeLabel.toLowerCase()} ${dollars(m.income)}, spending ${dollars(m.expenses)}`}
                   >
                     <span
                       className="w-[34%] max-w-[16px] rounded-t-[1px]"
@@ -148,9 +155,9 @@ const CashFlowTrendCard: React.FC<Props> = ({ trend, periodLabel }) => {
               would widen the page on a phone. */}
           <div className="sr-only">
           <table>
-            <caption>Income, spending and money kept by month</caption>
+            <caption>{incomeLabel}, spending and money kept by month</caption>
             <thead>
-              <tr><th scope="col">Month</th><th scope="col">Income</th><th scope="col">Spending</th><th scope="col">Kept</th></tr>
+              <tr><th scope="col">Month</th><th scope="col">{incomeLabel}</th><th scope="col">Spending</th><th scope="col">Kept</th></tr>
             </thead>
             <tbody>
               {trend.map(m => (
@@ -168,7 +175,7 @@ const CashFlowTrendCard: React.FC<Props> = ({ trend, periodLabel }) => {
           {complete.length > 0 && (
             <dl className="metric-strip metric-strip--dense grid grid-cols-2 lg:grid-cols-4 mt-6">
               <div className="metric-tile">
-                <dt className="metric-label">Average income</dt>
+                <dt className="metric-label">{averageIncomeLabel}</dt>
                 <dd className="metric-value">{dollars(avg(m => m.income), 0)}</dd>
                 <dd className="metric-note">a month, {plural(complete.length, 'full month')}</dd>
               </div>

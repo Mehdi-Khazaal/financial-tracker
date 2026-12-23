@@ -20,17 +20,20 @@ const sinceLabel = (year: number, month: string): string =>
 /** The six figures, in one place so the page and the printout read the same. */
 function figures(r: YearReport): { label: string; value: string; note?: string }[] {
   const { metrics: m, retirement, netWorth } = r;
+  const retirementNotes = retirement ? [
+    retirement.employerMatch > 0 ? `${dollars(retirement.employerMatch, 0)} employer match` : null,
+    retirement.takenOut > 0 ? `${dollars(retirement.takenOut, 0)} taken out` : null,
+    retirement.forYearBefore > 0 ? `${dollars(retirement.forYearBefore, 0)} counts for ${r.year - 1}` : null,
+  ].filter((note): note is string => note != null).join('; ') : undefined;
   return [
-    { label: 'Earned', value: dollars(m.income) },
+    { label: 'Came in', value: dollars(m.income), note: 'take-home pay and other money received' },
     { label: 'Spent', value: dollars(m.expenses), note: m.refunds > 0 ? `after ${dollars(m.refunds, 0)} of refunds` : undefined },
-    { label: m.net < 0 ? 'Spent past income' : 'Kept', value: dollars(m.net), note: m.investments > 0 ? `${dollars(m.investments, 0)} went into assets` : undefined },
-    { label: 'Savings rate', value: m.savingsRate != null ? percent(m.savingsRate) : '—', note: m.savingsRate == null ? 'no income recorded' : undefined },
+    { label: m.net < 0 ? 'Spent past what came in' : 'Kept', value: dollars(m.net), note: m.investments > 0 ? `${dollars(m.investments, 0)} went into assets` : undefined },
+    { label: 'Savings rate', value: m.savingsRate != null ? percent(m.savingsRate) : '—', note: m.savingsRate == null ? 'no money received' : undefined },
     {
       label: 'Into retirement',
       value: retirement ? dollars(retirement.added) : '—',
-      note: !retirement ? 'could not be loaded'
-        : retirement.takenOut > 0 ? `${dollars(retirement.takenOut, 0)} taken out`
-          : retirement.forYearBefore > 0 ? `${dollars(retirement.forYearBefore, 0)} counts for ${r.year - 1}` : undefined,
+      note: !retirement ? 'could not be loaded' : retirementNotes || undefined,
     },
     {
       label: 'Net worth change',
@@ -47,7 +50,7 @@ const netWorthLine = (r: YearReport): string | null => (r.netWorth
 const print = (r: YearReport) => {
   const rows: (string | number)[][] = [
     ...figures(r).map(f => [f.label, `${f.value}${f.note ? ` (${f.note})` : ''}`]),
-    ['', ''], ['Month', 'Earned / spent / kept'],
+    ['', ''], ['Month', 'Came in / spent / kept'],
     ...r.trend.map(m => [`${monthLabel(m.month)}${m.partial ? ' so far' : ''}`, `${dollars(m.income)} / ${dollars(m.expenses)} / ${autoDollars(m.net)}`]),
     ['', ''], ['Category', 'Spent'],
     ...r.categories.map(c => [c.name, dollars(c.current)]),
@@ -109,7 +112,13 @@ const YearView: React.FC<YearViewProps> = ({ year, data, today }) => {
         ))}
       </dl>
 
-      <CashFlowTrendCard trend={report.trend} />
+      <CashFlowTrendCard
+        trend={report.trend}
+        incomeLabel="Came in"
+        incomeDescription="Money received"
+        averageIncomeLabel="Average received"
+        emptyBody="The trend appears once there are two months with money received or spending to compare."
+      />
 
       {lines.length > 0 && (
         <section className="report-section" aria-labelledby="year-facts">

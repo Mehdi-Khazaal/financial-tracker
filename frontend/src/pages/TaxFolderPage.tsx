@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import YearFrame, { type YearViewProps } from '../features/year/components/YearFrame';
 import {
@@ -22,6 +22,13 @@ interface Actions {
   choices: TaxChoices;
   save: (changes: TaxChanges) => void;
   open: (tx: Transaction) => void;
+}
+
+interface ChoiceSave {
+  confirmed: boolean | null;
+  desired: boolean | null;
+  version: number;
+  saving: boolean;
 }
 
 const Check: React.FC<{ checked: boolean; mixed?: boolean; label: string; onChange: (on: boolean) => void; children?: React.ReactNode }> = ({ checked, mixed, label, onChange, children }) => (
@@ -144,6 +151,7 @@ const FolderView: React.FC<YearViewProps> = ({ year, data, today, reload }) => {
   const [choices, setChoices] = useState<TaxChoices | null>(null);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<Transaction | null>(null);
+  const saveQueues = useRef(new Map<string, ChoiceSave>());
   const todayKey = localDateStr(today);
 
   const loadChoices = useCallback(async () => {
@@ -157,13 +165,40 @@ const FolderView: React.FC<YearViewProps> = ({ year, data, today, reload }) => {
   if (failed) return <LoadErrorBanner message="The choices you saved for this folder could not be loaded." onRetry={() => void loadChoices()} />;
   if (!choices) return <p role="status" className="text-sm" style={{ color: 'var(--muted)' }}>Loading your folder</p>;
 
-  const save = (changes: TaxChanges) => {
-    const before: TaxChanges = Object.fromEntries(Object.keys(changes).map(key => [key, choices[key] ?? null]));
-    setChoices(now => applyChanges(now ?? {}, changes));
-    saveTaxFolder(year, changes).catch(() => {
-      // Only what this change touched: a later tick may have been saved since.
-      setChoices(now => applyChanges(now ?? {}, before));
+  const sendNext = (key: string, queued: ChoiceSave) => {
+    const sent = queued.desired;
+    const sentVersion = queued.version;
+    queued.saving = true;
+    saveTaxFolder(year, { [key]: sent }).then(() => {
+      queued.confirmed = sent;
+      queued.saving = false;
+      if (queued.version !== sentVersion && queued.desired !== queued.confirmed) sendNext(key, queued);
+      else saveQueues.current.delete(key);
+    }).catch(() => {
+      queued.saving = false;
       toast.error('That change was not saved. Try again.');
+      if (queued.version !== sentVersion) {
+        sendNext(key, queued);
+      } else {
+        setChoices(now => applyChanges(now ?? {}, { [key]: queued.confirmed }));
+        saveQueues.current.delete(key);
+      }
+    });
+  };
+
+  const save = (changes: TaxChanges) => {
+    setChoices(now => applyChanges(now ?? {}, changes));
+    Object.entries(changes).forEach(([key, desired]) => {
+      const queued = saveQueues.current.get(key);
+      if (queued) {
+        queued.desired = desired;
+        queued.version += 1;
+        if (!queued.saving) sendNext(key, queued);
+        return;
+      }
+      const next = { confirmed: choices[key] ?? null, desired, version: 1, saving: false };
+      saveQueues.current.set(key, next);
+      sendNext(key, next);
     });
   };
   const actions: Actions = {
