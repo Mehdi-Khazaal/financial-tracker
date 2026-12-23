@@ -171,7 +171,7 @@ describe('the Savings tab', () => {
   const goals = [goal(), goal({ id: 2, name: 'Car', priority: 2, allocations: [], current_amount: 0, spend_count: 1 })];
   const show = (over: Partial<React.ComponentProps<typeof SavingsTab>> = {}) => {
     const props = {
-      accounts, goals, transactions: [], categories, paycheckPlan: null, today, historyUnavailable: false, focusGoalId: null, adding: false,
+      accounts, goals, transactions: [], categories, paycheckPlan: null, today, historyUnavailable: false, focusGoalId: null, onFocusShown: vi.fn(), adding: false,
       onAdd: vi.fn(), onAddClosed: vi.fn(), onGoals: vi.fn(), onPlanChange: vi.fn(), reload: vi.fn(), ...over,
     };
     render(<MemoryRouter><SavingsTab {...props} /></MemoryRouter>);
@@ -202,7 +202,10 @@ describe('the Savings tab', () => {
 
   it('opens the goal a link points at, and archives one that has paid', async () => {
     (archiveGoal as Mock).mockResolvedValue({ data: goals[1] });
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
     show({ focusGoalId: 2 });
+    expect(scrolled).toHaveBeenCalledTimes(1);
     fireEvent.click(await screen.findByRole('button', { name: 'Archive goal Car' }));
     await waitFor(() => expect(archiveGoal).toHaveBeenCalledWith(2));
     expect(deleteSavingsGoal).not.toHaveBeenCalled();

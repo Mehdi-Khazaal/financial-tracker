@@ -38,6 +38,8 @@ interface Props {
   /** The history could not be loaded, so nothing is said about pace. */
   historyUnavailable: boolean;
   focusGoalId: number | null;
+  /** The goal a link pointed at has been scrolled to and marked long enough. */
+  onFocusShown: () => void;
   /** The page's "+ Goal" button. */
   adding: boolean;
   onAdd: () => void;
@@ -48,7 +50,7 @@ interface Props {
 }
 
 const SavingsTab: React.FC<Props> = ({
-  accounts, goals, transactions, categories, paycheckPlan, today, historyUnavailable, focusGoalId,
+  accounts, goals, transactions, categories, paycheckPlan, today, historyUnavailable, focusGoalId, onFocusShown,
   adding, onAdd, onAddClosed, onGoals, onPlanChange, reload,
 }) => {
   const toast = useToast();
@@ -66,8 +68,13 @@ const SavingsTab: React.FC<Props> = ({
   const byId = (id: number | null) => goals.find(g => g.id === id) ?? null;
 
   useEffect(() => {
-    if (focusGoalId != null) setOpenGoals(prev => (prev.includes(focusGoalId) ? prev : [...prev, focusGoalId]));
-  }, [focusGoalId]);
+    if (focusGoalId == null) return undefined;
+    setOpenGoals(prev => (prev.includes(focusGoalId) ? prev : [...prev, focusGoalId]));
+    // Here rather than on the page, which cannot tell when this tab has loaded.
+    document.getElementById(`goal-${focusGoalId}`)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    const timer = window.setTimeout(onFocusShown, 2400);
+    return () => window.clearTimeout(timer);
+  }, [focusGoalId, onFocusShown]);
 
   const data = useMemo(
     () => buildGoalPlan({ goals, accounts, categories, transactions, paycheckPlan, today }),

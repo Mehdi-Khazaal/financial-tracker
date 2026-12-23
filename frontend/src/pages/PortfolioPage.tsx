@@ -100,6 +100,7 @@ const PortfolioPage: React.FC = () => {
   const toast = useToast();
   const [tab, setTab] = useRouteTab('/portfolio');
   const [focusGoalId, setFocusGoalId] = useState<number | null>(null);
+  const clearFocusGoal = useCallback(() => setFocusGoalId(null), []);
   const live = useSources(PAGE);
   const extras = useSources(EXTRAS);
   const failedSources = live.missing;
@@ -162,13 +163,6 @@ const PortfolioPage: React.FC = () => {
     }
     setFocusGoalId(parseIdParam(params.get(DEEP_LINK_KEYS.focusGoal)));
   }, goals.length > 0);
-
-  useEffect(() => {
-    if (focusGoalId == null) return;
-    document.getElementById(`goal-${focusGoalId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    const timer = window.setTimeout(() => setFocusGoalId(null), 2400);
-    return () => window.clearTimeout(timer);
-  }, [focusGoalId, tab]);
 
   const handleDeleteInv = async (id: number, name: string) => {
     const ok = await toast.confirm(`Delete "${name}"?`, { danger: true });
@@ -680,6 +674,7 @@ const PortfolioPage: React.FC = () => {
                 today={savingsToday}
                 historyUnavailable={historyUnavailable}
                 focusGoalId={focusGoalId}
+                onFocusShown={clearFocusGoal}
                 adding={showAddGoal}
                 onAdd={() => setShowAddGoal(true)}
                 onAddClosed={() => setShowAddGoal(false)}
