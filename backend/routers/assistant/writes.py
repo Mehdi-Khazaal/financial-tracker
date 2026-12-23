@@ -2,7 +2,7 @@
 
 A change happens in two steps:
 
-* **propose** runs inside the model loop and only reads. It turns names into
+* **propose** runs inside the model loop and leaves nothing behind. It turns names into
   the user's own rows, refuses what cannot work (the error goes back to the
   model, no card is shown) and writes the preview: what, which rows, from what
   to what. What it returns as `input` is stored with the token and is all that
@@ -17,14 +17,14 @@ A change happens in two steps:
   Several rows change together or not at all. A second tap finds the token
   used (`pending`).
 
-**Adding a write** (paying a purchase from a goal is next: `services/goal_spending`):
-write its two functions, add one line to `WRITES`, its schema to `schemas`, and
+**Adding a write**: write its two functions, add one line to `WRITES`, its schema to `schemas`, and
 a label to `ACTION_LABELS` in `frontend/src/pages/Assistant.tsx`. Tests fail
 until all of them are there. Money moves only through `LedgerService` or the
 service that owns it, never here.
 """
 
 import hashlib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -44,7 +44,6 @@ from models.database import (
     Loan,
     RecurringTransaction,
     SavingsGoal,
-    SavingsGoalAllocation,
     Transaction,
 )
 from routers.assistant import _user_today
@@ -57,6 +56,7 @@ from routers.assistant.tools import (
     _save_memory,
     _unknown_category,
 )
+from services import goal_spending
 from services.classification import classify, load_lookups
 from services.ledger import LedgerResourceNotFound, LedgerService
 from services.recurring_bills import is_linked
@@ -296,9 +296,14 @@ def _propose_mark_one_off(db: Session, user: User, inp: dict) -> Proposal:
         raise _bad(f"Already marked as {'a one-off' if mark else 'usual spending'}.")
     everything = db.query(Transaction).filter(Transaction.user_id == user.id).all()
     left_out = one_offs(everything, lookups)
+    # What a goal paid for in full is left out whatever its mark says.
+    parts = goal_spending.usual_month_parts(db, user.id)
+    by_goal = {t.id for t in rows if parts.get(t.id, 0) >= abs(t.amount)}
     after = "left out of a usual month" if mark else "part of a usual month"
 
     def label(tx: Transaction) -> str:
+        if tx.id in by_goal:
+            return f"{_row_label(tx)} · stays left out of a usual month, because a goal paid for it"
         before = "left out of a usual month" if tx.id in left_out else "part of a usual month"
         return f"{_row_label(tx)} · {'stays ' if before == after else f'{before} → '}{after}"
 
@@ -373,62 +378,77 @@ def _execute_transfer(db: Session, user: User, inp: dict) -> str:
 
 
 # ─── Money for a goal ────────────────────────────────────────────────────────
-def _free_in(db: Session, user: User, account: Account) -> Decimal:
-    """What the account holds beyond everything set aside in it: the Savings page's rule."""
-    promised = (
-        db.query(func.coalesce(func.sum(SavingsGoalAllocation.amount), 0))
-        .filter(SavingsGoalAllocation.user_id == user.id, SavingsGoalAllocation.account_id == account.id)
-        .scalar()
-    )
-    return Decimal(str(account.balance or 0)) - Decimal(str(promised))
+@contextmanager
+def _goal_rules(db: Session):
+    """What `goal_spending` refuses, as an answer. Nothing it did stays."""
+    try:
+        yield
+    except goal_spending.GoalSpendError as error:
+        db.rollback()
+        raise _bad(str(error), error.status) from error
+
+
+def _active_goal(db: Session, user: User, name) -> SavingsGoal:
+    goals = db.query(SavingsGoal).filter(SavingsGoal.user_id == user.id).order_by(SavingsGoal.id).all()
+    active = [g for g in goals if g.archived_at is None]
+    try:
+        return _one_named(active, name, "goal", lambda g: g.name)
+    except HTTPException:
+        wanted = str(name or "").strip().lower()
+        for goal in goals:
+            if goal.archived_at is not None and goal.name.strip().lower() == wanted:
+                raise _bad(f"{goal.name} is archived. It can be restored on the Savings page.", 409)
+        raise
+
+
+def _allocated(goal: SavingsGoal) -> dict[int, Decimal]:
+    return {a.account_id: Decimal(str(a.amount)) for a in goal.allocations}
 
 
 def _check_free(db: Session, user: User, account: Account, amount: Decimal) -> Decimal:
-    free = _free_in(db, user, account)
+    free = goal_spending.free_capacity(db, user.id, account.id)
     if amount > free:
-        raise _bad(f"Only {_usd(max(Decimal('0'), free))} in {account.name} is not set aside yet, so {_usd(amount)} does not fit.")
+        held = goal_spending.held_by_account(db, user.id).get(account.id)
+        kept = f" ({_usd(held)} is kept for card payments)" if held else ""
+        raise _bad(
+            f"Only {_usd(max(Decimal('0'), free))} in {account.name} is not set aside yet{kept}, so {_usd(amount)} does not fit."
+        )
     return free
 
 
 def _propose_set_aside(db: Session, user: User, inp: dict) -> Proposal:
-    goals = db.query(SavingsGoal).filter(SavingsGoal.user_id == user.id).order_by(SavingsGoal.id).all()
-    goal = _one_named(goals, inp.get("goal"), "goal", lambda g: g.name)
+    goal = _active_goal(db, user, inp.get("goal"))
     account = _account_named(db, user, inp.get("account"))
     if account.type not in LIQUID_ACCOUNT_TYPES:
         raise _bad("Goal money is kept in a checking, savings or cash account")
     amount = _amount(inp.get("amount"))
     free = _check_free(db, user, account, amount)
-    saved = sum((Decimal(str(a.amount)) for a in goal.allocations), Decimal("0"))
+    figures = goal_spending.figures(db, user.id, [goal])[goal.id]
+    used = f", {_usd(figures.used)} already used" if figures.used else ""
     return Proposal(
         input={"goal_id": goal.id, "goal": goal.name, "account_id": account.id, "amount": str(amount)},
         summary=f"Set aside {_usd(amount)} for {goal.name} in {account.name}",
         details=[
-            f"{goal.name}: {_usd(saved)} → {_usd(saved + amount)} of {_usd(goal.target_amount)}",
-            f"Not set aside in {account.name}: {_usd(free)} → {_usd(free - amount)}",
+            f"{goal.name}: {_usd(figures.set_aside)} → {_usd(figures.set_aside + amount)} of {_usd(goal.target_amount)}{used}",
+            f"Free in {account.name}: {_usd(free)} → {_usd(free - amount)}",
             "No money moves; it stays in the account.",
         ],
     )
 
 
 def _execute_set_aside(db: Session, user: User, inp: dict) -> str:
-    account = _owned_account(db, user, inp["account_id"], lock=True)
+    goal_spending.lock(db, user.id)
+    account = _owned_account(db, user, inp["account_id"])
     goal = db.query(SavingsGoal).filter(SavingsGoal.id == inp["goal_id"], SavingsGoal.user_id == user.id).first()
     if goal is None:
         raise _bad("Goal not found", 404)
     amount = _amount(inp["amount"])
     _check_free(db, user, account, amount)
-    allocation = (
-        db.query(SavingsGoalAllocation)
-        .filter(
-            SavingsGoalAllocation.user_id == user.id, SavingsGoalAllocation.goal_id == goal.id,
-            SavingsGoalAllocation.account_id == account.id,
-        )
-        .first()
-    )
-    if allocation is None:
-        db.add(SavingsGoalAllocation(user_id=user.id, goal_id=goal.id, account_id=account.id, amount=amount))
-    else:
-        allocation.amount = Decimal(str(allocation.amount)) + amount
+    # The goal's other accounts keep what they hold for it.
+    wanted = _allocated(goal)
+    wanted[account.id] = wanted.get(account.id, Decimal("0")) + amount
+    with _goal_rules(db):
+        goal_spending.set_allocations(db, user.id, goal.id, list(wanted.items()))
     db.commit()
     return f"{_usd(amount)} set aside for {goal.name}."
 
@@ -701,7 +721,9 @@ def _propose_goal(db: Session, user: User, inp: dict) -> Proposal:
 
 
 def _execute_goal(db: Session, user: User, inp: dict) -> str:
-    db.add(SavingsGoal(user_id=user.id, **_goal_values(inp)))
+    # A new goal joins the end of the plan, as one added on the Savings page does.
+    goal_spending.lock(db, user.id)
+    db.add(SavingsGoal(user_id=user.id, priority=goal_spending.next_priority(db, user.id), **_goal_values(inp)))
     db.commit()
     return "Savings goal created."
 

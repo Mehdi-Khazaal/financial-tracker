@@ -19,6 +19,7 @@ from models.database import (
 from routers import assistant
 from routers.assistant import writes
 from utils import auth as auth_utils
+from tests.goal_world import World
 from utils.dates import user_today
 
 
@@ -284,7 +285,7 @@ def test_money_set_aside_must_be_free_then_and_now(db_session, user, book, run):
     assert "Only $1,500.00 in Reserve is not set aside" in refused(db_session, user, "set_aside_for_goal", goal="Trip", account="Reserve", amount=1600)
     prepared = run("set_aside_for_goal", {"goal": "trip", "account": "Reserve", "amount": 700})
     late = run("set_aside_for_goal", {"goal": "Trip", "account": "Reserve", "amount": 1000})
-    assert prepared.card.details[:2] == ["Trip: $500.00 → $1,200.00 of $3,000.00", "Not set aside in Reserve: $1,500.00 → $800.00"]
+    assert prepared.card.details[:2] == ["Trip: $500.00 → $1,200.00 of $3,000.00", "Free in Reserve: $1,500.00 → $800.00"]
 
     assert prepared.confirm().status_code == 200
     allocation = db_session.query(SavingsGoalAllocation).filter(SavingsGoalAllocation.goal_id == trip.id).one()
@@ -294,6 +295,42 @@ def test_money_set_aside_must_be_free_then_and_now(db_session, user, book, run):
     assert response.status_code == 400 and "Only $800.00" in response.json()["detail"]
     assert db_session.query(SavingsGoalAllocation).filter(SavingsGoalAllocation.goal_id == other.id).count() == 0
     assert "checking, savings or cash" in refused(db_session, user, "set_aside_for_goal", goal="Trip", account="Roth", amount=1)
+
+
+@pytest.fixture
+def trip(client, db_session, user, auth_headers):
+    """A trip goal with $1,500 in savings and $500 in checking, and an $1,800 flight on the card."""
+    world = World(client, auth_headers, db_session, user)
+    world.checking = world.account("Everyday", "checking", 900)
+    world.trip = world.goal("Trip", 5000, {world.savings: 1500, world.checking: 500})
+    world.flight = world.buy(1800)
+    return world
+
+
+def test_setting_more_aside_keeps_the_other_accounts_and_respects_card_holds(db_session, user, trip, run):
+    trip.pay(trip.trip, trip.flight, 1000)
+    # Savings: 2,000 less 500 still aside less 1,000 kept for the card.
+    assert "$1,000.00 is kept for card payments" in refused(
+        db_session, user, "set_aside_for_goal", goal="Trip", account="Savings", amount=501)
+    prepared = run("set_aside_for_goal", {"goal": "Trip", "account": "Savings", "amount": 500})
+    assert prepared.card.details[:2] == ["Trip: $1,000.00 → $1,500.00 of $5,000.00, $1,000.00 already used", "Free in Savings: $500.00 → $0.00"]
+
+    assert prepared.confirm().status_code == 200
+    goal = trip.goals()[0]
+    assert {a["account_name"]: Decimal(a["amount"]) for a in goal["allocations"]} == {"Savings": 1000, "Everyday": 500}
+    assert trip.state(trip.trip) == (1000, 1500, 2500)
+
+
+def test_a_goal_added_by_fin_joins_the_end_of_the_plan(trip, run):
+    assert run("add_savings_goal", {"name": "Laptop", "target_amount": 900}).confirm().status_code == 200
+    assert [(g["name"], g["priority"]) for g in trip.goals()] == [("Trip", 1), ("Laptop", 2)]
+
+
+def test_a_one_off_card_knows_a_goal_already_took_the_purchase_out(db_session, user, trip):
+    trip.pay(trip.trip, trip.flight)
+    for mark in (True, False):
+        card = writes.propose(db_session, user, "mark_one_off", {"transaction_ids": [trip.flight], "one_off": mark})
+        assert card.details[0].endswith("stays left out of a usual month, because a goal paid for it")
 
 
 # ─── Recurring bills ──────────────────────────────────────────────────────────
