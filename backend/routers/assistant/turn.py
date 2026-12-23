@@ -6,6 +6,7 @@ between two pieces of a stream, and a long answer is never silent. The thread
 touches nothing but the API client; every database read stays on this one.
 """
 
+import socket
 import threading
 import time
 from decimal import Decimal
@@ -26,6 +27,9 @@ from routers.assistant.writes import WRITE_TOOLS, propose
 from utils.logging import get_logger, kv
 
 logger = get_logger(__name__)
+
+# How long to wait for a request that was hung up on to stop.
+HANG_UP_SECONDS = 2.0
 
 FINISH_NOTE = (
     "[Fintrack] Time for this answer is almost up. No more tools can run. Answer now from what you "
@@ -58,11 +62,13 @@ class _ModelCall:
                 self._stream = stream
                 if hasattr(stream, "__iter__"):
                     for _ in stream:
-                        # Leaving the `with` closes the connection, which is
-                        # what makes the provider stop writing (and billing).
+                        # `abandon` came before there was a connection to cut.
                         if self._abandoned:
                             return
-                self.message = stream.get_final_message()
+                message = stream.get_final_message()
+                # A connection we cut can end like a finished one.
+                if not self._abandoned or getattr(message, "stop_reason", None):
+                    self.message = message
         except BaseException as exc:  # handed to the waiting thread
             self.error = exc
         finally:
@@ -83,9 +89,21 @@ class _ModelCall:
             return None
 
     def abandon(self):
-        partial = self.so_far()
+        """Hang up, wait for the reader to stop, and return what had arrived.
+
+        The connection is shut down from here. A flag alone is only read when
+        the next piece comes, and a model that is thinking or searching may
+        send none for a long time while the provider goes on billing.
+        """
         self._abandoned = True
-        return partial
+        try:
+            self._stream.response.extensions["network_stream"].get_extra_info("socket").shutdown(socket.SHUT_RDWR)
+        except (AttributeError, KeyError, OSError):
+            pass  # Not connected yet, or closed already.
+        if not self._done.wait(HANG_UP_SECONDS):
+            logger.warning("assistant_request_still_open")
+        # It may have finished in the meantime.
+        return self.message or self.so_far()
 
 
 class Turn:
@@ -133,10 +151,12 @@ class Turn:
             if not self._wait(call, answer_from):
                 if not _text_of(call.so_far()):
                     # Still thinking or searching. Start the answer instead.
-                    self._count_partial(call.abandon())
-                    return self._finish(client, request)
+                    partial = call.abandon()
+                    if call.message is None:
+                        self._count_partial(partial)
+                        return self._finish(client, request)
                 # The answer is already being written: let it use the reserve.
-                if not self._wait(call, self.deadline):
+                elif not self._wait(call, self.deadline):
                     return self._cut(call)
             response = self._take(call.message)
 
@@ -156,10 +176,18 @@ class Turn:
             if response.stop_reason != "tool_use":
                 return
 
+            # The reserve is for writing, not for reading more of the ledger.
+            if time.monotonic() >= answer_from:
+                written = _text_of(response)
+                if not written:
+                    return self._finish(client, request)
+                self.out_of_time, self._cut_text = True, written
+                return
+
             # Skips thinking, text, and the server_tool_use /
             # web_search_tool_result pairs, which are already resolved.
             results = [
-                {"type": "tool_result", "tool_use_id": block.id, "content": self._run_tool(block.name, dict(block.input or {}))}
+                {"type": "tool_result", "tool_use_id": block.id, "content": self._tool_in_time(block, answer_from)}
                 for block in response.content if block.type == "tool_use"
             ]
             # An empty content array is rejected by the API, so only continue
@@ -228,6 +256,11 @@ class Turn:
         )), self.model)
 
     # ── Tools ─────────────────────────────────────────────────────────────────
+    def _tool_in_time(self, block, until: float) -> str:
+        if time.monotonic() >= until:
+            return _dump({"error": "Not run: time for this answer is almost up."})
+        return self._run_tool(block.name, dict(block.input or {}))
+
     def _run_tool(self, name: str, tool_input: dict) -> str:
         if name not in READ_TOOLS and name not in WRITE_TOOLS:
             return _dump({"error": f"Unknown tool {name}"})

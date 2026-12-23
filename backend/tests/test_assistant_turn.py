@@ -316,3 +316,108 @@ def test_an_answer_whose_cards_cannot_be_saved_leaves_nothing_but_its_cost(clien
     once()
     assert len(ask(client, auth_headers).json()["pending_actions"]) == 1
     assert db_session.query(AssistantMessage).count() == 2
+
+
+# ─── Hanging up ───────────────────────────────────────────────────────────────
+@pytest.fixture
+def silent_provider():
+    """A real server: it starts an answer, then only thinks. Records who is connected."""
+    import json
+    import socketserver
+    import threading
+    from http.server import BaseHTTPRequestHandler
+
+    state = SimpleNamespace(requests=[], hung_up=threading.Event(), open_at_request=[], open=0)
+    lock = threading.Lock()
+
+    def event(name, data):
+        return f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n".encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            with lock:
+                state.requests.append(body)
+                state.open_at_request.append(state.open)
+                state.open += 1
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            start = {"id": "m", "type": "message", "role": "assistant", "model": "m", "content": [], "stop_reason": None,
+                     "stop_sequence": None, "usage": {"input_tokens": 1000, "output_tokens": 1}}
+            self.wfile.write(event("message_start", {"message": start}))
+            self.wfile.flush()
+            if len(state.requests) == 1:
+                self.connection.settimeout(20)
+                try:
+                    self.connection.recv(1)  # Returns when the other side hangs up.
+                except OSError:
+                    pass
+                state.hung_up.set()
+            else:
+                self.wfile.write(event("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}))
+                self.wfile.write(event("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": "Yes."}}))
+                self.wfile.write(event("content_block_stop", {"index": 0}))
+                self.wfile.write(event("message_delta", {"delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 5}}))
+                self.wfile.write(event("message_stop", {}))
+            with lock:
+                state.open -= 1
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state.url = f"http://127.0.0.1:{server.server_address[1]}"
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_silent_request_is_cut_before_the_next_one_starts(client, auth_headers, monkeypatch, silent_provider):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", silent_provider.url)
+    hurry(monkeypatch, total=14, reserve=10)  # Making the real client can take a second or two.
+
+    started = time.monotonic()
+    body = ask(client, auth_headers).json()
+
+    assert body["reply"] == "Yes." and time.monotonic() - started < 8
+    assert silent_provider.hung_up.is_set()
+    # Never two at once, and what the first had read is on the bill.
+    assert silent_provider.open_at_request[-1] == 0 and len(silent_provider.requests) == 2
+    assert body["usage"]["input_tokens"] == 2000
+
+
+def test_no_tool_runs_in_the_time_kept_for_writing(client, auth_headers, monkeypatch):
+    hurry(monkeypatch, total=1.0, reserve=0.8)
+    ran = []
+    monkeypatch.setitem(assistant.READ_TOOLS, "list_accounts", lambda *_a, **_k: ran.append(1) or [])
+
+    class Late(Slow):
+        def get_final_message(self):
+            return answer(text("Let me look."), tool_use("list_accounts", {}), stop="tool_use")
+
+    script(monkeypatch, Late("Let ", "me ", "look.", gap=0.12, silent_for=0))
+    assert ask(client, auth_headers).json()["reply"].startswith("Let me look.\n\nI ran out of time")
+    assert not ran
+
+
+def test_the_second_tool_of_a_slow_pair_is_not_started(client, auth_headers, monkeypatch):
+    hurry(monkeypatch, total=1.0, reserve=0.8)
+    ran = []
+
+    def slow_tool(*_args, **_kwargs):
+        ran.append(1)
+        time.sleep(0.3)
+        return []
+
+    monkeypatch.setitem(assistant.READ_TOOLS, "list_accounts", slow_tool)
+    sent = script(
+        monkeypatch, answer(tool_use("list_accounts", {}, "a"), tool_use("list_accounts", {}, "b"), stop="tool_use"), answer(text("Done.")),
+    )
+    assert ask(client, auth_headers).json()["reply"] == "Done."
+    assert len(ran) == 1
+    results = sent[-1]["messages"][-2]["content"]
+    assert "Not run" in results[1]["content"] and results[1]["tool_use_id"] == "b"
