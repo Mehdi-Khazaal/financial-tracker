@@ -1406,6 +1406,7 @@ const Transactions: React.FC = () => {
         onClose={() => setCategorizeTx(null)}
         onDelete={tx => { setCategorizeTx(null); handleDelete(tx.id); }}
         onEdit={tx => { setCategorizeTx(null); setEditTx(tx); }}
+        onGoalChanged={load}
       />
 
       <AddTransactionModal isOpen={showTx} onClose={() => setShowTx(false)} onSuccess={load} defaultType={txType} />

@@ -82,6 +82,11 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
   const showKind = kind != null && NEEDS_LABEL.includes(kind);
   const categoryLabel = tx.splits && tx.splits.length > 0 ? `Split · ${tx.splits.length}` : categoryName;
 
+  const goalLabels = [
+    ...(tx.paid_from ?? []).map(p => (p.needs_review ? `Paid from ${p.goal_name}, check it` : `Paid from ${p.goal_name}`)),
+    ...(tx.refund_of ?? []).map(f => `Refund for ${f.goal_name}`),
+  ];
+
   const draggable = !noDrag && !selectable;
   const cursor = draggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer active:opacity-70';
   const remove = !noDrag && (
@@ -185,7 +190,7 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
         <span className={`block ${mobileCard ? 'text-xs' : 'text-[11px]'} mt-0.5 truncate`} style={{ color: 'var(--dim)' }}>
           {[accountName, categoryLabel, shortDate].filter(Boolean).join(' · ')}
         </span>
-        {(showKind || collections.length > 0) && (
+        {(showKind || collections.length > 0 || goalLabels.length > 0) && (
           <span className="flex flex-wrap items-center gap-1 mt-1">
             {showKind && (
               <span
@@ -195,6 +200,16 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
                 {KIND_LABELS[kind]}
               </span>
             )}
+            {goalLabels.map(label => (
+              <span
+                key={label}
+                className="inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded-full leading-none max-w-[180px] truncate"
+                style={{ color: 'var(--fg)', backgroundColor: 'var(--elev-sub)' }}
+                title={label}
+              >
+                {label}
+              </span>
+            ))}
             {collections.slice(0, MAX_CHIPS).map(c => (
               <span
                 key={c.id}

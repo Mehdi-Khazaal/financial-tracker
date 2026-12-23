@@ -3,6 +3,7 @@ import type { Category, Transaction } from '../../types';
 import BottomSheet from '../BottomSheet';
 import { selectableCategories } from '../modals/categoryOptions';
 import { cleanDescription } from '../../utils/api';
+import GoalSuggestion from '../../features/goals/components/GoalSuggestion';
 
 /**
  * The categorize-one-at-a-time sheet.
@@ -47,6 +48,8 @@ interface Props {
   onClose: () => void;
   onDelete: (tx: Transaction) => void;
   onEdit: (tx: Transaction) => void;
+  /** A purchase was paid from a goal, or that was undone. */
+  onGoalChanged?: () => void;
 }
 
 const fmt = (n: number) =>
@@ -58,7 +61,7 @@ interface FiledEntry {
 }
 
 const CategorizeSheet: React.FC<Props> = ({
-  initialTransaction, queue, categories, suggestFor, onAssign, onClose, onDelete, onEdit,
+  initialTransaction, queue, categories, suggestFor, onAssign, onClose, onDelete, onEdit, onGoalChanged,
 }) => {
   const [session, setSession] = useState<Transaction[]>([]);
   const [cursor, setCursor] = useState(0);
@@ -197,6 +200,8 @@ const CategorizeSheet: React.FC<Props> = ({
             </p>
           )}
         </div>
+
+        {(current.collection_ids ?? []).length > 0 && <GoalSuggestion transaction={current} onChanged={() => onGoalChanged?.()} />}
 
         {/* What just happened, and how to take it back. */}
         {lastFiled && (

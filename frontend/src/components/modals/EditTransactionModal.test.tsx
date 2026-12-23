@@ -14,6 +14,7 @@ vi.mock('../../utils/api', () => ({
   getAccounts: vi.fn(),
   getCategories: vi.fn(),
   getCollections: vi.fn(),
+  getSavingsGoals: vi.fn(() => Promise.resolve({ data: [] })),
   createCollection: vi.fn(),
   setTransactionCollections: vi.fn(),
   clearTransactionSplits: vi.fn(),

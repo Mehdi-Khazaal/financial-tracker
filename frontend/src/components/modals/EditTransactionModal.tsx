@@ -5,9 +5,9 @@ import AmountInput from '../AmountInput';
 import { linkToNewRule } from '../../lib/deepLinks';
 import {
   updateTransaction, deleteTransaction, getTransaction, getAccounts, getCategories, cleanDescription,
-  getCollections, createCollection, setTransactionCollections,
+  getCollections, createCollection, setTransactionCollections, getSavingsGoals,
 } from '../../utils/api';
-import { Transaction, Account, Category, Collection } from '../../types';
+import { Transaction, Account, Category, Collection, SavingsGoal } from '../../types';
 import { buildClassificationContext, classifyTransaction } from '../../features/analytics/calculations/transactions';
 import CollectionPicker from '../../features/collections/components/CollectionPicker';
 import { pickableCollections } from '../../features/collections/calculations/collections';
@@ -16,12 +16,15 @@ import { useToast } from '../../context/ToastContext';
 import { selectableCategories } from './categoryOptions';
 import { accountOptionLabel } from './accountOptions';
 import SplitEditor from '../../features/transactions/components/SplitEditor';
+import PayFromGoalForm from '../../features/goals/components/PayFromGoalForm';
+import TransactionGoals from '../../features/goals/components/TransactionGoals';
 import OneOffToggle from '../../features/transactions/components/OneOffToggle';
 import { CategoryChips, DirectionToggle } from '../../features/transactions/components/TransactionFormFields';
 import { dollars } from '../../features/analytics/format';
 
 /**
- * One transaction: its details, and the two ways to change it (edit, split).
+ * One transaction: its details, the two ways to change it (edit, split), and
+ * paying for it from a savings goal.
  *
  * A side panel on desktop, so the list it came from stays in view; a bottom
  * sheet on a phone. The three steps live in one sheet and slide the way you
@@ -43,7 +46,7 @@ interface Props {
   history?: Transaction[];
 }
 
-type Step = 'view' | 'edit' | 'split';
+type Step = 'view' | 'edit' | 'split' | 'goal';
 type Field = 'category' | 'account' | 'date';
 
 interface Draft {
@@ -131,6 +134,8 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
   const [categories, setCategories] = useState<Category[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [memberOf, setMemberOf] = useState<number[]>([]);
+  const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [payGoalId, setPayGoalId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [savingCollections, setSavingCollections] = useState(false);
@@ -151,6 +156,9 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
     getCollections()
       .then(res => setCollections(Array.isArray(res.data) ? res.data : []))
       .catch(() => setCollections([]));
+    getSavingsGoals()
+      .then(res => setGoals(Array.isArray(res.data) ? res.data : []))
+      .catch(() => setGoals([]));
     Promise.all([getAccounts(), getCategories()])
       .then(([aRes, cRes]) => { setAccounts(aRes.data); setCategories(cRes.data); })
       .catch(() => toast.error('Could not load your accounts and categories'));
@@ -269,6 +277,15 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
     go('view', 'back');
   };
 
+  // Paying from a goal, undoing it and matching a refund all change the goals too.
+  const goalChanged = (next: Transaction | null) => {
+    if (next) setCurrent(next);
+    onSuccess();
+    getSavingsGoals()
+      .then(res => setGoals(Array.isArray(res.data) ? res.data : []))
+      .catch(() => { /* the ones already loaded still name the right goals */ });
+  };
+
   // Membership saves straight away: it changes no money, so there is nothing to confirm.
   const saveCollections = async (next: number[]) => {
     if (!tx) return false;
@@ -303,7 +320,7 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
     }
   };
 
-  const title = step === 'edit' ? 'Edit transaction' : step === 'split' ? 'Split transaction' : 'Transaction';
+  const title = step === 'edit' ? 'Edit transaction' : step === 'split' ? 'Split transaction' : step === 'goal' ? 'Pay from a goal' : 'Transaction';
   const stepClass = direction === 'back' ? 'sheet-step-back' : 'sheet-step-forward';
   const splits = tx?.splits ?? [];
   const hasSplit = splits.length > 0;
@@ -422,6 +439,16 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
         )}
 
         {ctx && (
+          <TransactionGoals
+            transaction={{ ...tx, collection_ids: memberOf }}
+            goals={goals}
+            isPurchase={classifyTransaction(tx, ctx) === 'expense'}
+            onPay={goalId => { setPayGoalId(goalId); go('goal', 'forward'); }}
+            onChanged={goalChanged}
+          />
+        )}
+
+        {ctx && (
           <OneOffToggle transaction={tx} history={history} ctx={ctx} onSaved={onSuccess} />
         )}
 
@@ -498,6 +525,17 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
         transaction={tx}
         categories={categories}
         onDone={() => { void splitDone(); }}
+        onCancel={() => go('view', 'back')}
+      />
+    );
+  } else if (tx && step === 'goal') {
+    body = (
+      <PayFromGoalForm
+        transaction={{ ...tx, collection_ids: memberOf }}
+        goals={goals}
+        accounts={accounts}
+        goalId={payGoalId}
+        onPaid={result => { goalChanged(result.transaction); go('view', 'back'); }}
         onCancel={() => go('view', 'back')}
       />
     );
