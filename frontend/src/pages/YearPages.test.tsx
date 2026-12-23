@@ -75,7 +75,7 @@ describe('the year page', () => {
     expect(figure('Savings rate')).toHaveTextContent('70');
     expect(figure('Into retirement')).toHaveTextContent('$950.00');
     expect(figure('Into retirement')).toHaveTextContent('$150 employer match');
-    expect(screen.getByText(/Take-home pay and other money received, alongside spending each month/)).toBeInTheDocument();
+    expect(screen.getByText(/Money received and spending each month/)).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Came in' })).toBeInTheDocument();
     expect(screen.getByText(/Net worth went from .* at the end of March 2026 to .* now\./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Tax folder for 2026 →' })).toHaveAttribute('href', '/year/2026/taxes');
