@@ -29,6 +29,7 @@ import LoanCard from '../features/accounts/components/LoanCard';
 import DataStatus, { UpdatedNote } from '../components/DataStatus';
 import { SOURCES } from '../utils/sources';
 import { useSources } from '../hooks/useSources';
+import { shortDay } from '../utils/date';
 import { AccountsPageSkeleton } from '../components/Skeleton';
 
 // Loaded on request: it asks every bank for its whole history.
@@ -436,7 +437,7 @@ const AccountsPage: React.FC = () => {
                                       </p>
                                       <p className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>
                                         {/* "Nov 3", as on the timeline, not the raw "2026-11-03". */}
-                                        {new Date(`${tx.transaction_date.slice(0, 10)}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                                        {shortDay(tx.transaction_date)}
                                       </p>
                                     </div>
                                     <p

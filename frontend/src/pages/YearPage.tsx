@@ -107,7 +107,7 @@ const YearView: React.FC<YearViewProps> = ({ year, data, today }) => {
           <div key={f.label} className="metric-tile min-w-0">
             <dt className="metric-label truncate">{f.label}</dt>
             <dd className="metric-value mt-1">{f.value}</dd>
-            {f.note && <dd className="metric-note" title={f.note}>{f.note}</dd>}
+            {f.note && <dd className="metric-note" style={{ whiteSpace: 'normal' }}>{f.note}</dd>}
           </div>
         ))}
       </dl>

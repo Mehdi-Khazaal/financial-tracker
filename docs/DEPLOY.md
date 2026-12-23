@@ -70,7 +70,7 @@ All are `POST https://<api>/cron/<name>` with header `X-Cron-Secret: $CRON_SECRE
 
 | Job | Schedule | What it does |
 |---|---|---|
-| `run-jobs` | every minute | drains the Postgres-backed job queue (per-user snapshot work) |
+| `run-jobs` | not needed | drains the Postgres-backed job queue, which nothing fills today; an every-minute call only keeps the database awake |
 | `process-recurring` | nightly | posts due manual bills, reconciles bank-linked bills, sends bill reminders (respects the user's switch) |
 | `refresh-balance-snapshots` | nightly | month-end balance snapshots for the history charts |
 | `refresh-merchant-categories` | nightly | merchant category statistics |

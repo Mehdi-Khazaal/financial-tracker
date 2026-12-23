@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { Link, useNavigate } from 'react-router-dom';
 import { useRouteTab } from '../context/TabContext';
 import { localDateStr } from '../utils/date';
+import { useToday } from '../hooks/useToday';
 import { Transaction, Account, Category } from '../types';
 import {
   deleteTransaction, cleanDescription, updateTransaction, addToCollection,
@@ -364,7 +365,8 @@ const Transactions: React.FC = () => {
   const reviewAll = selectedMonth === ALL_MONTHS;
   // The board and the month totals always show one month: the one picked, or
   // this one while the queue covers every month. Local month, not UTC.
-  const currentMonth = localDateStr().slice(0, 7);
+  const today = useToday();
+  const currentMonth = localDateStr(today).slice(0, 7);
   const boardMonth = !reviewAll
     ? selectedMonth
     : availableMonths.includes(currentMonth) ? currentMonth : availableMonths[0] ?? currentMonth;
@@ -450,8 +452,8 @@ const Transactions: React.FC = () => {
   );
 
   const timelineDays = useMemo(
-    () => groupByDay(filteredList, classification, new Date()),
-    [filteredList, classification],
+    () => groupByDay(filteredList, classification, today),
+    [filteredList, classification, today],
   );
 
   // Draw the timeline in chunks. Rendering every row at once (thousands after
@@ -1419,7 +1421,7 @@ const Transactions: React.FC = () => {
         collections={collections}
         transactionIds={Array.from(selectedIds)}
         span={selectedSpan}
-        todayKey={localDateStr()}
+        todayKey={localDateStr(today)}
         onAdded={() => { exitSelectMode(); void load(); }}
       />
       <CategoryDetailModal

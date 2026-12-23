@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { SavingsGoal } from '../../../types';
+import { shortDay } from '../../../utils/date';
 import BottomSheet from '../../../components/BottomSheet';
 import { goalDeadline } from '../../overview/calculations/goals';
 import { dollars } from '../../analytics/format';
@@ -108,7 +109,7 @@ const WhatWouldItTake: React.FC<Props> = ({ isOpen, onClose, data, goals, goalId
           <div className="flex items-end justify-between gap-3">
             <label className="form-label" htmlFor="take-extra">Extra each {each}</label>
             {perPaycheck && (
-              <div className="segmented" role="group" aria-label="Extra each">
+              <div className="segmented w-48 mb-1.5" role="group" aria-label="Extra each">
                 {(['paycheck', 'month'] as const).map(value => (
                   <button key={value} type="button" aria-pressed={per === value} onClick={() => setPer(value)}>{value === 'paycheck' ? 'Paycheck' : 'Month'}</button>
                 ))}
@@ -144,7 +145,7 @@ const WhatWouldItTake: React.FC<Props> = ({ isOpen, onClose, data, goals, goalId
               <input id="take-date" className="input-dark" type="date" value={deadline} onChange={e => setDeadline(e.target.value)} />
               {reachable && (
                 <button type="button" className="text-sm font-medium text-left" style={{ color: 'var(--accent)', minHeight: 44 }} onClick={() => setDeadline(reachable)}>
-                  Move it to {planned?.finishLabel}
+                  Move it to {shortDay(reachable)}
                 </button>
               )}
             </div>
