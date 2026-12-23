@@ -627,6 +627,9 @@ class CardHoldOut(BaseModel):
     card_account_id: int
     card_name: str
     amount: Decimal
+    # The part of it sitting in checking or cash, which available to spend
+    # already leaves out.
+    spendable_amount: Decimal = Decimal("0")
 
 
 class RefundSuggestionOut(BaseModel):

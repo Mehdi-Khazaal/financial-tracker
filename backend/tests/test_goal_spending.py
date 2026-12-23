@@ -369,7 +369,7 @@ def test_cash_for_the_card_is_not_free(world):
     assert (position.available_to_spend, position.set_aside) == (D("0"), D("1500"))
     assert position.emergency_cash == D("2000"), "the $2,000 in savings only"
     assert world.held(checking) == D("500")
-    assert world.goals()[0]["card_holds"] == [{"card_account_id": world.card, "card_name": "Visa", "amount": "500.00"}]
+    assert world.goals()[0]["card_holds"] == [{"card_account_id": world.card, "card_name": "Visa", "amount": "500.00", "spendable_amount": "500.00"}]
     # Neither another goal nor this one can have it.
     other = world.goal("Gifts", 1000)
     assert "card payments" in world.set_aside(other, {checking: 1}, expect=400)["detail"]

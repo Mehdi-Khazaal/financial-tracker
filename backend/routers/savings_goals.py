@@ -36,6 +36,7 @@ from models.schemas import (
 )
 from services import collections as collection_service
 from services import goal_spending
+from services.cash_position import SPENDABLE_TYPES
 from services.goal_spending import milestone_reached
 from services.ledger import LedgerResourceNotFound
 from utils.auth import get_current_user
@@ -69,13 +70,19 @@ def _refund_out(option: goal_spending.RefundOption) -> RefundSuggestionOut:
 def _serialize(db: Session, user: User, goals: Sequence[SavingsGoal]) -> list[SavingsGoalResponse]:
     figures = goal_spending.figures(db, user.id, goals)
     # The rest only exists once a goal has paid for something or is linked.
-    holds: dict[int, dict[int, Decimal]] = {}
+    holds: dict[int, dict[int, list[Decimal]]] = {}
     refunds: dict[int, list[RefundSuggestionOut]] = {}
     card_names: dict[int, str] = {}
     if any(state.spend_count for state in figures.values()):
+        spendable = {
+            row.id for row in db.query(Account.id).filter(Account.user_id == user.id, Account.type.in_(SPENDABLE_TYPES))
+        }
         for hold in goal_spending.card_holds(db, user.id):
             cards = holds.setdefault(hold.goal_id, {})
-            cards[hold.card_account_id] = cards.get(hold.card_account_id, Decimal("0")) + hold.amount
+            total = cards.setdefault(hold.card_account_id, [Decimal("0"), Decimal("0")])
+            total[0] += hold.amount
+            if hold.account_id in spendable:
+                total[1] += hold.amount
         if holds:
             card_names = dict(db.query(Account.id, Account.name).filter(Account.user_id == user.id).all())
         for option in goal_spending.suggested_refunds(db, user.id, user_today(user)):
@@ -125,8 +132,11 @@ def _serialize(db: Session, user: User, goals: Sequence[SavingsGoal]) -> list[Sa
             collection_emoji=collection.emoji if collection else None,
             collection_total=totals.get(collection.id, collection_service.Totals()).net if collection else None,
             card_holds=[
-                CardHoldOut(card_account_id=card_id, card_name=card_names.get(card_id, "your card"), amount=amount)
-                for card_id, amount in sorted(holds.get(goal.id, {}).items())
+                CardHoldOut(
+                    card_account_id=card_id, card_name=card_names.get(card_id, "your card"),
+                    amount=amount, spendable_amount=spendable_amount,
+                )
+                for card_id, (amount, spendable_amount) in sorted(holds.get(goal.id, {}).items())
             ],
             refund_suggestions=refunds.get(goal.id, []),
         ))

@@ -11,6 +11,11 @@
  *   • Typical monthly saving beyond the lines goes to the highest-priority
  *     unfinished goal, and whatever it does not need flows to the next.
  *   • A line keeps paying after its goal is funded; that money flows on too.
+ *   • Paycheck lines into a retirement account come out of what is kept first:
+ *     that money cannot fund a goal.
+ *   • What is kept can change from a month on (`SavingChange`), like a new job.
+ *
+ * Both copies run the cases in `backend/tests/data/goal_plan_cases.json`.
  *
  * The result is one finish month per goal, which is what can honestly be
  * compared with its date. The goal cards read their projection from here, so
@@ -20,7 +25,7 @@
 import type { SavingsGoal } from '../../../types';
 import { monthsUntil } from './goals';
 import { dateKey } from '../../analytics/period';
-import { goalDeadline } from '../../overview/calculations/goals';
+import { goalDeadline, goalMoney } from '../../overview/calculations/goals';
 
 export const PLAN_HORIZON_MONTHS = 120;
 
@@ -53,8 +58,17 @@ export interface GoalPlan {
   monthlySaving: number | null;
   /** Monthly total of the paycheck-plan lines. */
   fromPaychecks: number;
+  /** What they send to retirement accounts, which no goal can use. */
+  toRetirement: number;
   /** False when there is neither saving nor a paycheck plan to fund anything. */
   hasCapacity: boolean;
+}
+
+export interface SavingChange {
+  /** Months from now, counted like `monthsToFinish`: 1 is next month. */
+  fromMonth: number;
+  /** What is kept each month from then on, in place of `monthlySaving`. */
+  monthlySaving: number;
 }
 
 export interface GoalPlanInput {
@@ -63,7 +77,10 @@ export interface GoalPlanInput {
   monthlySaving: number | null;
   /** Monthly amount per goal id from the paycheck plan. */
   fromPaychecks?: ReadonlyMap<number, number>;
+  /** Monthly amount the paycheck plan sends to retirement accounts. */
+  toRetirement?: number;
   today: Date;
+  change?: SavingChange | null;
 }
 
 const monthLabel = (today: Date, months: number) =>
@@ -79,17 +96,19 @@ export function byPriority(goals: SavingsGoal[]): SavingsGoal[] {
   });
 }
 
-export function planGoals({ goals, monthlySaving, fromPaychecks = new Map(), today }: GoalPlanInput): GoalPlan {
+export function planGoals({ goals, monthlySaving, fromPaychecks = new Map(), toRetirement = 0, today, change = null }: GoalPlanInput): GoalPlan {
   const todayKey = dateKey(today);
   const remaining = new Map<number, number>();
   const lines = new Map<number, number>();
   goals.forEach(g => {
-    remaining.set(g.id, Math.max(0, (Number(g.target_amount) || 0) - (Number(g.current_amount) || 0)));
+    remaining.set(g.id, goalMoney(g).remaining);
     lines.set(g.id, Math.max(0, fromPaychecks.get(g.id) ?? 0));
   });
   const linesTotal = Array.from(lines.values()).reduce((s, v) => s + v, 0);
-  const flow = Math.max(0, (monthlySaving ?? 0) - linesTotal);
-  const hasCapacity = flow > 0 || linesTotal > 0;
+  const spokenFor = linesTotal + Math.max(0, toRetirement);
+  const flow = Math.max(0, (monthlySaving ?? 0) - spokenFor);
+  const laterFlow = change ? Math.max(0, change.monthlySaving - spokenFor) : flow;
+  const hasCapacity = flow > 0 || laterFlow > 0 || linesTotal > 0;
 
   const left = new Map(remaining);
   const finish = new Map<number, number | null>();
@@ -97,7 +116,7 @@ export function planGoals({ goals, monthlySaving, fromPaychecks = new Map(), tod
 
   if (hasCapacity) {
     for (let month = 1; month <= PLAN_HORIZON_MONTHS; month++) {
-      let pool = flow;
+      let pool = change && month >= change.fromMonth ? laterFlow : flow;
       goals.forEach(g => {
         const line = lines.get(g.id) ?? 0;
         if (line <= 0) return;
@@ -155,6 +174,7 @@ export function planGoals({ goals, monthlySaving, fromPaychecks = new Map(), tod
     neededMonthly: planned.reduce((s, p) => s + (p.neededMonthly ?? 0), 0),
     monthlySaving,
     fromPaychecks: linesTotal,
+    toRetirement: Math.max(0, toRetirement),
     hasCapacity,
   };
 }

@@ -6,16 +6,19 @@ spent once: paycheck-plan lines first, then the surplus down the priority list.
 """
 
 import importlib
+import json
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+import pytest
 
 from models.auth import User
 from models.database import SavingsGoal
 from routers.assistant import tools
-from services.goal_plan import GoalIn, months_until, plan
+from services.goal_plan import GoalIn, SavingChange, months_until, plan
 from utils import auth as auth_utils
 from utils.dates import user_today
 
@@ -171,3 +174,24 @@ def test_fin_reports_the_same_plan(db_session, user, account):
     assert [g["priority"] for g in result] == [1, 2]
     # No history: no surplus and no paycheck plan to judge by.
     assert result[0]["plan_status"] == "unknown"
+
+
+SHARED = json.loads((Path(__file__).parent / "data" / "goal_plan_cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", SHARED["cases"], ids=lambda case: case["name"])
+def test_the_cases_the_screens_run_too(case):
+    """`goalPlan.shared.test.ts` runs the same file, so the two cannot drift apart."""
+    def money(value):
+        return None if value is None else D(str(value))
+
+    change = case.get("change")
+    result = plan(
+        [GoalIn(g["id"], money(g["remaining"]), g["deadline"] and date.fromisoformat(g["deadline"])) for g in case["goals"]],
+        monthly_saving=money(case["monthly_saving"]),
+        committed={int(goal): money(amount) for goal, amount in case["lines"].items()},
+        today=date.fromisoformat(SHARED["today"]),
+        to_retirement=money(case.get("to_retirement", 0)),
+        change=change and SavingChange(change["from_month"], money(change["monthly_saving"])),
+    )
+    assert {str(p.goal_id): {"months": p.months_to_finish, "status": p.status} for p in result} == case["expect"]

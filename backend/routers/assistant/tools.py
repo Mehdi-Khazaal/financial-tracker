@@ -671,13 +671,17 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
     )
 
     committed: dict[int, Decimal] = {}
+    to_retirement = Decimal("0")
     plan_row = db.query(PaycheckPlan).filter(PaycheckPlan.user_id == user.id).first()
     if plan_row is not None and plan_row.lines:
         days = paycheck_plan.paydays(db, user.id, [s.merchant_key for s in plan_row.sources], today)
         per_month = paycheck_plan.paydays_per_month(paycheck_plan.usual_gap_days(days))
-        committed = {
-            line.goal_id: Decimal(str(line.amount)) * per_month for line in plan_row.lines if line.goal_id is not None
-        }
+        for line in plan_row.lines:
+            monthly = Decimal(str(line.amount)) * per_month
+            if line.goal_id is None:
+                to_retirement += monthly
+            else:
+                committed[line.goal_id] = monthly
 
     figures = goal_spending.figures(db, user.id, goals)
     # An emergency fund is never due: it is measured by the months it covers,
@@ -692,6 +696,7 @@ def _t_project_savings_goals(db: Session, user: User, **_) -> list:
         ],
         monthly_saving=surplus,
         committed=committed,
+        to_retirement=to_retirement,
         today=today,
     )
     by_id = {p.goal_id: p for p in planned}

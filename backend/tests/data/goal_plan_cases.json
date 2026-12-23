@@ -1,0 +1,388 @@
+{
+  "today": "2026-12-10",
+  "cases": [
+    {
+      "name": "no change: money goes down the list",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 1000,
+          "deadline": null
+        },
+        {
+          "id": 2,
+          "remaining": 1000,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 500,
+      "lines": {},
+      "expect": {
+        "1": {
+          "months": 2,
+          "status": "no-deadline"
+        },
+        "2": {
+          "months": 4,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "a paycheck line is kept for its goal",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 1000,
+          "deadline": null
+        },
+        {
+          "id": 2,
+          "remaining": 600,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 500,
+      "lines": {
+        "2": 200
+      },
+      "expect": {
+        "1": {
+          "months": 4,
+          "status": "no-deadline"
+        },
+        "2": {
+          "months": 3,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "saving more from the third month",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 3000,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 500,
+      "lines": {},
+      "change": {
+        "from_month": 3,
+        "monthly_saving": 1000
+      },
+      "expect": {
+        "1": {
+          "months": 4,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "a change that starts next month applies to every month",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 3000,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 500,
+      "lines": {},
+      "change": {
+        "from_month": 1,
+        "monthly_saving": 1000
+      },
+      "expect": {
+        "1": {
+          "months": 3,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "saving less later makes a goal late",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 3000,
+          "deadline": "2027-04-30"
+        }
+      ],
+      "monthly_saving": 1000,
+      "lines": {},
+      "change": {
+        "from_month": 3,
+        "monthly_saving": 100
+      },
+      "expect": {
+        "1": {
+          "months": 12,
+          "status": "late"
+        }
+      }
+    },
+    {
+      "name": "saving more later brings it back in time",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 3000,
+          "deadline": "2027-05-31"
+        }
+      ],
+      "monthly_saving": 100,
+      "lines": {},
+      "change": {
+        "from_month": 3,
+        "monthly_saving": 1000
+      },
+      "expect": {
+        "1": {
+          "months": 5,
+          "status": "on-time"
+        }
+      }
+    },
+    {
+      "name": "nothing kept now, but a change to come",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 900,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 0,
+      "lines": {},
+      "change": {
+        "from_month": 5,
+        "monthly_saving": 300
+      },
+      "expect": {
+        "1": {
+          "months": 7,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "no history yet, but a change to come",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 900,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": null,
+      "lines": {},
+      "change": {
+        "from_month": 5,
+        "monthly_saving": 300
+      },
+      "expect": {
+        "1": {
+          "months": 7,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "a change to nothing leaves the paycheck line paying",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 1000,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 600,
+      "lines": {
+        "1": 100
+      },
+      "change": {
+        "from_month": 2,
+        "monthly_saving": 0
+      },
+      "expect": {
+        "1": {
+          "months": 5,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "a change past the horizon does nothing",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 500000,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 100,
+      "lines": {},
+      "change": {
+        "from_month": 121,
+        "monthly_saving": 100000
+      },
+      "expect": {
+        "1": {
+          "months": null,
+          "status": "never"
+        }
+      }
+    },
+    {
+      "name": "a finished goal stays finished, whatever changes",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 0,
+          "deadline": null
+        },
+        {
+          "id": 2,
+          "remaining": 400,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 100,
+      "lines": {},
+      "change": {
+        "from_month": 2,
+        "monthly_saving": 150
+      },
+      "expect": {
+        "1": {
+          "months": 0,
+          "status": "complete"
+        },
+        "2": {
+          "months": 3,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "cents do not add a month",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 999.99,
+          "deadline": null
+        },
+        {
+          "id": 2,
+          "remaining": 0.01,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 333.33,
+      "lines": {},
+      "expect": {
+        "1": {
+          "months": 3,
+          "status": "no-deadline"
+        },
+        "2": {
+          "months": 4,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "money for retirement cannot fund a goal",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 1200,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 500,
+      "lines": {},
+      "to_retirement": 200,
+      "expect": {
+        "1": {
+          "months": 4,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "retirement and a goal line together leave the rest",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 1000,
+          "deadline": null
+        },
+        {
+          "id": 2,
+          "remaining": 600,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 700,
+      "lines": {
+        "2": 200
+      },
+      "to_retirement": 300,
+      "expect": {
+        "1": {
+          "months": 4,
+          "status": "no-deadline"
+        },
+        "2": {
+          "months": 3,
+          "status": "no-deadline"
+        }
+      }
+    },
+    {
+      "name": "retirement takes everything kept",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 1000,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 300,
+      "lines": {},
+      "to_retirement": 300,
+      "expect": {
+        "1": {
+          "months": null,
+          "status": "unknown"
+        }
+      }
+    },
+    {
+      "name": "retirement still comes first after a change",
+      "goals": [
+        {
+          "id": 1,
+          "remaining": 1000,
+          "deadline": null
+        }
+      ],
+      "monthly_saving": 300,
+      "lines": {},
+      "to_retirement": 300,
+      "change": {
+        "from_month": 3,
+        "monthly_saving": 800
+      },
+      "expect": {
+        "1": {
+          "months": 4,
+          "status": "no-deadline"
+        }
+      }
+    }
+  ]
+}

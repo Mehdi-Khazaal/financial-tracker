@@ -12,6 +12,13 @@ is spent once:
 * The rest of what is kept each month goes to the highest-priority unfinished
   goal, and what it does not need flows to the next.
 * A finished goal's line flows down the list too.
+* Paycheck lines into a retirement account come out of what is kept first:
+  that money cannot fund a goal.
+
+* What is kept can change from a month on (`SavingChange`), such as a new job.
+
+The two copies are held to the same answers by `backend/tests/data/goal_plan_cases.json`,
+which both test suites run.
 
 The result is one finish month per goal, which is what can honestly be
 compared with its date.
@@ -33,6 +40,14 @@ class GoalIn:
     goal_id: int
     remaining: Decimal
     deadline: Optional[date]
+
+
+@dataclass(frozen=True)
+class SavingChange:
+    # Months from now, counted like `months_to_finish`: 1 is next month.
+    from_month: int
+    # What is kept each month from then on, in place of `monthly_saving`.
+    monthly_saving: Decimal
 
 
 @dataclass(frozen=True)
@@ -67,21 +82,24 @@ def plan(
     monthly_saving: Optional[Decimal],
     committed: dict[int, Decimal],
     today: date,
+    to_retirement: Decimal = ZERO,
+    change: Optional[SavingChange] = None,
 ) -> list[PlannedGoal]:
     """Plan `goals`, given in priority order (first funded first)."""
     remaining = {g.goal_id: max(ZERO, g.remaining) for g in goals}
     lines = {g.goal_id: max(ZERO, committed.get(g.goal_id, ZERO)) for g in goals}
     # The lines are the plan; typical saving beyond them flows down the list.
     # A line keeps paying after its goal is funded, and that money flows too.
-    base = max(ZERO, monthly_saving or ZERO)
     lines_total = sum(lines.values(), ZERO)
-    flow = max(ZERO, base - lines_total)
-    has_capacity = flow > 0 or lines_total > 0
+    spoken_for = lines_total + max(ZERO, to_retirement)
+    flow = max(ZERO, (monthly_saving or ZERO) - spoken_for)
+    later_flow = max(ZERO, change.monthly_saving - spoken_for) if change else flow
+    has_capacity = flow > 0 or later_flow > 0 or lines_total > 0
 
     finish: dict[int, Optional[int]] = {g.goal_id: (0 if remaining[g.goal_id] == 0 else None) for g in goals}
     if has_capacity:
         for month in range(1, HORIZON_MONTHS + 1):
-            pool = flow
+            pool = later_flow if change and month >= change.from_month else flow
             for g in goals:
                 line = lines[g.goal_id]
                 if line <= 0:
