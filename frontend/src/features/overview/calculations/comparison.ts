@@ -34,10 +34,12 @@ export interface SpendingComparisonOptions {
   ctx: ClassificationContext;
   /** Current-month expenses, already computed by the shared classifier. */
   currentExpenses: number;
+  /** The part of it goals paid. The comparison stays complete; this explains it. */
+  fromGoals?: number;
 }
 
 export function buildSpendingComparison(options: SpendingComparisonOptions): SpendingComparison {
-  const { transactions, month, today, ctx, currentExpenses } = options;
+  const { transactions, month, today, ctx, currentExpenses, fromGoals = 0 } = options;
 
   const previousMonth = addMonths(month, -1);
   const previousName = monthNameOf(previousMonth);
@@ -123,6 +125,7 @@ export function buildSpendingComparison(options: SpendingComparisonOptions): Spe
     // Less spending reads as positive, but neither direction is a verdict on a
     // part-month — a big bill simply hasn't landed yet.
     tone: isPartialMonth ? 'neutral' : lower ? 'positive' : 'negative',
+    note: difference > 0 && fromGoals >= difference / 2 ? `${dollars(fromGoals, 0)} of ${monthNameOf(month)} was paid from goals` : null,
     hint: hintFor(month, previousName, isPartialMonth, dayOfMonth, previousCutoffDay),
   };
 }

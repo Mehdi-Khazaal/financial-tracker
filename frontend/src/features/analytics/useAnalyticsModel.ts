@@ -43,7 +43,8 @@ import {
 } from './calculations/metrics';
 import { calculateCategoryComparisons, spendingBreakdown } from './calculations/categories';
 import { calculateSavingsMetrics } from './calculations/savings';
-import { monthTrend } from './calculations/oneOffs';
+import { everydaySpending, type LeftOut } from './calculations/oneOffs';
+import { monthTrend } from './calculations/usualMonth';
 import { calculateNetWorthChange } from './calculations/netWorth';
 import { buildCashFlow } from './calculations/cashflow';
 import { buildRecurringOutlook } from './calculations/recurring';
@@ -94,6 +95,8 @@ export interface AnalyticsModel {
   trend: TrendMonth[];
   /** A typical period of the same length, or null without three completed months. */
   typical: TypicalPeriod | null;
+  /** What a typical period does not have: this one's big one-offs and what goals paid for. */
+  leftOut: LeftOut;
   baseline: string[];
   baselineLabel: string;
   /** Net worth as of now — sum of non-investment account balances. */
@@ -149,6 +152,8 @@ export function useAnalyticsModel(
     const baseline = baselineMonths(period, ascendingMonths, today);
 
     const periodTransactions = transactionsInRange(transactions, period);
+    const everyday = everydaySpending(transactions, ctx);
+    const leftOut = everyday.leftOut(periodTransactions);
     const metrics = calculatePeriodMetrics(periodTransactions, ctx);
     const previousMetrics = period.previous
       ? calculatePeriodMetrics(transactionsInRange(transactions, period.previous), ctx)
@@ -160,6 +165,7 @@ export function useAnalyticsModel(
       period,
       baseline,
       ctx,
+      everyday,
     });
 
     const savings = calculateSavingsMetrics({
@@ -193,7 +199,20 @@ export function useAnalyticsModel(
       suggestions: recurringOverview?.suggestions ?? [],
     });
 
-    const baselineMetrics = baseline.length >= 3 ? monthlyMetrics(transactions, baseline, ctx) : [];
+    const baselineMetrics = baseline.length >= 3 ? monthlyMetrics(everyday.transactions, baseline, ctx) : [];
+    const scale = Math.max(1, period.months.length);
+    const typical: TypicalPeriod | null = baselineMetrics.length > 0
+      ? (() => {
+        const avg = (pick: (m: PeriodMetrics) => number) =>
+          (baselineMetrics.reduce((s, b) => s + pick(b.metrics), 0) / baselineMetrics.length) * scale;
+        return { income: avg(m => m.income), expenses: avg(m => m.expenses), net: avg(m => m.net), months: baselineMetrics.length };
+      })()
+      : null;
+
+    const everydayByCollection = new Map(
+      periodCollectionSpending(transactionsInRange(everyday.transactions, period), collections, ctx)
+        .map(entry => [entry.collection.id, entry.spent]),
+    );
     const insights = generateDeterministicInsights({
       period,
       metrics,
@@ -203,10 +222,11 @@ export function useAnalyticsModel(
       recurring: recurringOutlook,
       netWorth,
       collections: periodCollectionSpending(periodTransactions, collections, ctx)
-        .map(entry => ({ id: entry.collection.id, name: entry.collection.name, spent: entry.spent })),
-      typicalExpenses: baselineMetrics.length > 0
-        ? (baselineMetrics.reduce((sum, m) => sum + m.metrics.expenses, 0) / baselineMetrics.length) * period.months.length
-        : null,
+        .map(entry => ({
+          id: entry.collection.id, name: entry.collection.name, spent: entry.spent, everyday: everydayByCollection.get(entry.collection.id) ?? 0,
+        })),
+      typical,
+      leftOut,
     });
 
     // Free today: spendable money not set aside for goals, less the bills
@@ -228,6 +248,7 @@ export function useAnalyticsModel(
       netWorth,
       recurring: recurringOutlook,
       spareCash,
+      fromGoals: leftOut.goals,
     });
 
     // Completed months only — the month in progress would distort both the
@@ -259,6 +280,7 @@ export function useAnalyticsModel(
       monthly,
       ctx,
       today,
+      everyday,
     });
 
     // The trend covers the last twelve months, whatever period is selected, so
@@ -270,15 +292,6 @@ export function useAnalyticsModel(
       ? period.months
       : monthRange(addMonths(currentMonth, -11), currentMonth);
     const trend = monthTrend(transactions, ctx, trendMonths.filter(m => m >= firstActive), currentMonth, period.months);
-
-    const scale = Math.max(1, period.months.length);
-    const typical: TypicalPeriod | null = baselineMetrics.length > 0
-      ? (() => {
-        const avg = (pick: (m: PeriodMetrics) => number) =>
-          (baselineMetrics.reduce((s, b) => s + pick(b.metrics), 0) / baselineMetrics.length) * scale;
-        return { income: avg(m => m.income), expenses: avg(m => m.expenses), net: avg(m => m.net), months: baselineMetrics.length };
-      })()
-      : null;
 
     return {
       period,
@@ -298,6 +311,7 @@ export function useAnalyticsModel(
       forecast,
       trend,
       typical,
+      leftOut,
       baseline,
       baselineLabel: baselineDescription(baseline.length),
       currentNetWorth: worth.total,

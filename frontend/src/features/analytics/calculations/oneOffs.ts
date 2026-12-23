@@ -20,9 +20,9 @@
  */
 
 import type { Transaction } from '../../../types';
-import type { ClassificationContext, TrendMonth } from '../types';
+import type { ClassificationContext } from '../types';
+import { dollars } from '../format';
 import { classifyTransaction, merchantKeyOf } from './transactions';
-import { monthlyMetrics } from './metrics';
 
 export const ONE_OFF_MIN = 1000;
 const SIMILAR_SHARE = 0.25;
@@ -96,34 +96,17 @@ export function automaticOneOff(
   return ruleSaysOneOff(tx, Math.abs(Number(tx.amount)), byMerchant);
 }
 
-/**
- * Money in, money out and what was kept for each of `months`, the figures the
- * month-by-month chart draws. `inPeriod` marks the months the page is about.
- */
-export function monthTrend(
-  transactions: Transaction[],
-  ctx: ClassificationContext,
-  months: string[],
-  currentMonth: string,
-  inPeriod: string[],
-): TrendMonth[] {
-  const oneOffs = new Map<string, number>();
-  findOneOffs(transactions, ctx).forEach(o => oneOffs.set(o.month, (oneOffs.get(o.month) ?? 0) + o.amount));
-  return monthlyMetrics(transactions, months, ctx).map(({ month, metrics: m }) => ({
-    month,
-    income: m.income,
-    expenses: m.expenses,
-    net: m.net,
-    oneOffs: oneOffs.get(month) ?? 0,
-    partial: month === currentMonth,
-    inPeriod: inPeriod.includes(month),
-  }));
-}
-
 /** What goals paid of a purchase, less what this row gave back to one. */
 const goalPart = (tx: Transaction): number =>
   (tx.paid_from ?? []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
   - (tx.refund_of ?? []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+
+interface Outside {
+  month: string;
+  amount: number;
+  /** The part of `amount` goals paid. */
+  goals: number;
+}
 
 /**
  * What a usual month leaves out of spending, by transaction id. A one-off goes
@@ -133,9 +116,11 @@ const goalPart = (tx: Transaction): number =>
 export function outsideUsualMonth(
   transactions: Transaction[],
   ctx: ClassificationContext,
-): Map<number, { month: string; amount: number }> {
-  const out = new Map<number, { month: string; amount: number }>();
-  findOneOffs(transactions, ctx).forEach((o, id) => out.set(id, { month: o.month, amount: o.amount }));
+): Map<number, Outside> {
+  const out = new Map<number, Outside>();
+  findOneOffs(transactions, ctx).forEach((o, id) => out.set(id, {
+    month: o.month, amount: o.amount, goals: Math.max(0, Math.min(goalPart(o.transaction), o.amount)),
+  }));
   transactions.forEach(tx => {
     const part = goalPart(tx);
     if (Math.abs(part) < 0.005 || out.has(tx.id)) return;
@@ -143,50 +128,59 @@ export function outsideUsualMonth(
     const size = Math.abs(Number(tx.amount));
     const amount = part > 0 && kind === 'expense' ? Math.min(part, size)
       : part < 0 && kind === 'refund' ? Math.max(part, -size) : 0;
-    if (amount !== 0) out.set(tx.id, { month: tx.transaction_date.slice(0, 7), amount });
+    if (amount !== 0) out.set(tx.id, { month: tx.transaction_date.slice(0, 7), amount, goals: amount });
   });
   return out;
 }
 
-export interface UsualMonth {
-  /** Mean monthly kept over `months` with big one-offs added back. */
-  usualMonthlySaved: number | null;
-  /** One-offs in `months`, largest first. */
-  oneOffs: OneOff[];
-  /** Their total spread over `months`. */
-  oneOffMonthly: number;
-  /** Everyday-sized spending paid from goals, spread over `months`. */
-  fromGoalsMonthly: number;
-  /** Mean monthly spending over `months` without them: what a month costs to live. */
-  usualMonthlySpending: number | null;
+/** What is left out of a comparison with a usual month, for saying so. */
+export interface LeftOut {
+  /** All of it: subtract this from complete spending to get the everyday part. */
+  total: number;
+  /** The part goals paid. The rest is big one-offs. */
+  goals: number;
+}
+
+export interface Everyday {
+  /** The same rows with only their everyday part; rows with none are gone. */
+  transactions: Transaction[];
+  /** What was taken out of these rows, which may be any subset of the history. */
+  leftOut: (rows: Transaction[]) => LeftOut;
 }
 
 /**
- * What a usual month keeps: the plain average of `months` with the one-offs
- * and goal-paid spending in those months added back. Kept apart from `calculateSavingsMetrics` so
- * the Dashboard, which needs only the plain figure, does not load this.
+ * The history as a usual month sees it. Every comparison with a usual or
+ * typical month uses this on both sides; anything else reads a trip its goal
+ * paid for as overspending. Totals, budgets and month-against-month figures
+ * stay complete.
  */
-export function usualMonth(
-  transactions: Transaction[],
-  ctx: ClassificationContext,
-  months: string[],
-  averageMonthlySaved: number | null,
-): UsualMonth {
-  const inWindow = new Set(months);
-  const oneOffs = Array.from(findOneOffs(transactions, ctx).values())
-    .filter(o => inWindow.has(o.month))
-    .sort((a, b) => b.amount - a.amount);
-  const oneOffTotal = oneOffs.reduce((s, o) => s + o.amount, 0);
-  const total = Array.from(outsideUsualMonth(transactions, ctx).values())
-    .filter(o => inWindow.has(o.month))
-    .reduce((s, o) => s + o.amount, 0);
-  const count = months.length;
-  const spending = monthlyMetrics(transactions, months, ctx).reduce((s, m) => s + m.metrics.expenses, 0);
+export function everydaySpending(transactions: Transaction[], ctx: ClassificationContext): Everyday {
+  const outside = outsideUsualMonth(transactions, ctx);
+  const rows = outside.size === 0 ? transactions : transactions.flatMap(tx => {
+    const part = outside.get(tx.id);
+    if (!part) return [tx];
+    const share = 1 - Math.abs(part.amount) / Math.abs(Number(tx.amount));
+    if (share < 0.00001) return [];
+    return [{
+      ...tx,
+      amount: Number(tx.amount) * share,
+      splits: tx.splits?.map(split => ({ ...split, amount: String(Number(split.amount) * share) })),
+    }];
+  });
   return {
-    usualMonthlySaved: averageMonthlySaved != null && count > 0 ? averageMonthlySaved + total / count : null,
-    oneOffs,
-    oneOffMonthly: count > 0 ? oneOffTotal / count : 0,
-    fromGoalsMonthly: count > 0 ? (total - oneOffTotal) / count : 0,
-    usualMonthlySpending: count > 0 ? Math.max(0, (spending - total) / count) : null,
+    transactions: rows,
+    leftOut: subset => subset.reduce<LeftOut>((sum, tx) => {
+      const part = outside.get(tx.id);
+      return part ? { total: sum.total + part.amount, goals: sum.goals + part.goals } : sum;
+    }, { total: 0, goals: 0 }),
   };
+}
+
+/** "not counting $1,060 paid from goals", or null when nothing was left out. */
+export function leftOutText({ total, goals }: LeftOut): string | null {
+  const parts = [
+    goals >= 1 ? `${dollars(goals, 0)} paid from goals` : null,
+    total - goals >= 1 ? `${dollars(total - goals, 0)} in big one-offs` : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? `not counting ${parts.join(' and ')}` : null;
 }

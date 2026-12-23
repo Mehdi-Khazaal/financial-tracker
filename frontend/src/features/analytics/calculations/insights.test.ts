@@ -24,7 +24,7 @@ const metrics = (over: Partial<PeriodMetrics> = {}): PeriodMetrics => ({
 });
 
 const category = (over: Partial<CategoryComparison> = {}): CategoryComparison => ({
-  id: 10, name: 'Groceries', color: '#fff', current: 100, previous: 100, average: 100, baselineMonths: 4,
+  id: 10, name: 'Groceries', color: '#fff', current: 100, previous: 100, average: 100, outside: 0, fromGoals: 0, baselineMonths: 4,
   confidence: 'medium', deltaVsPrevious: 0, deltaVsAverage: 0, pctVsPrevious: 0, pctVsAverage: 0, share: 0.2,
   transactionCount: 5, largestTransaction: null, drivenByOneTransaction: false, ...over,
 });
@@ -83,15 +83,21 @@ describe('generateDeterministicInsights', () => {
     expect(ids(base({ categories: [category({ deltaVsAverage: 200, pctVsAverage: 2, baselineMonths: 2 })] }))).toEqual([]);
   });
 
+  it('does not call a month short when goals paid for the difference', () => {
+    const short = base({ period: finished, savings: savings({ saved: 300 }), typical: { expenses: 2000, net: 1000 }, leftOut: { total: 700, goals: 700 } });
+    expect(ids(short)).toEqual([]);
+  });
+
   it('notices savings well above or below the recent pace', () => {
-    expect(ids(base({ period: finished, savings: savings({ saved: 1500 }) }))).toEqual(['savings-above']);
-    expect(ids(base({ period: finished, savings: savings({ saved: 300 }) }))).toEqual(['savings-below']);
-    expect(ids(base({ period: finished, savings: savings({ saved: 300, averageMonths: 2 }) }))).toEqual([]);
+    const typical = { expenses: 2000, net: 1000 };
+    expect(ids(base({ period: finished, savings: savings({ saved: 1500 }), typical }))).toEqual(['savings-above']);
+    expect(ids(base({ period: finished, savings: savings({ saved: 300 }), typical }))).toEqual(['savings-below']);
+    expect(ids(base({ period: finished, savings: savings({ saved: 300 }), typical: null }))).toEqual([]);
     // Part of a month is always below a whole one: not news.
-    expect(ids(base({ savings: savings({ saved: 300 }) }))).toEqual([]);
+    expect(ids(base({ savings: savings({ saved: 300 }), typical }))).toEqual([]);
     // A year is not measured against a monthly average.
     const lastYear: ResolvedPeriod = { ...finished, id: 'last-year', isSingleMonth: false };
-    expect(ids(base({ period: lastYear, savings: savings({ saved: 9000 }), categories: [category({ deltaVsAverage: -600, pctVsAverage: -0.5 })] }))).toEqual([]);
+    expect(ids(base({ period: lastYear, savings: savings({ saved: 9000 }), typical, categories: [category({ deltaVsAverage: -600, pctVsAverage: -0.5 })] }))).toEqual([]);
   });
 
   it('points out one category dominating spending only when spending is material', () => {
@@ -159,18 +165,18 @@ describe('collection insights', () => {
   const find = (ctx: InsightContext, prefix: string) => generateDeterministicInsights(ctx).find(i => i.id.startsWith(prefix));
 
   it('explains a high period by the trip in it', () => {
-    const insight = find(base({ metrics: metrics({ expenses: 3000 }), collections: [trip], typicalExpenses: 2000 }), 'collection-explains');
+    const insight = find(base({ metrics: metrics({ expenses: 3000 }), collections: [trip], typical: { expenses: 2000, net: 0 } }), 'collection-explains');
     expect(insight?.title).toBe('Spending was 50% above your average');
     expect(insight?.body).toBe('$900.00 of it was Ohio trip. Without it you spent $2,100.00, in line with your usual $2,000.00.');
     expect(insight?.action).toEqual({ label: 'View Ohio trip', to: '/collections/4' });
-    const still = find(base({ metrics: metrics({ expenses: 3000 }), collections: [{ ...trip, spent: 400 }], typicalExpenses: 2000 }), 'collection-explains');
+    const still = find(base({ metrics: metrics({ expenses: 3000 }), collections: [{ ...trip, spent: 400 }], typical: { expenses: 2000, net: 0 } }), 'collection-explains');
     expect(still?.body).toContain('still above your usual');
   });
 
   it('gives the share when spending was not unusual, or without history', () => {
-    expect(find(base({ metrics: metrics({ expenses: 3000 }), collections: [trip], typicalExpenses: 3000 }), 'collection-share')?.title)
+    expect(find(base({ metrics: metrics({ expenses: 3000 }), collections: [trip], typical: { expenses: 3000, net: 0 } }), 'collection-share')?.title)
       .toBe('Ohio trip was 30% of your spending');
-    expect(find(base({ metrics: metrics({ expenses: 3000 }), collections: [trip], typicalExpenses: null }), 'collection-share')).toBeDefined();
+    expect(find(base({ metrics: metrics({ expenses: 3000 }), collections: [trip], typical: null }), 'collection-share')).toBeDefined();
   });
 
   it('stays quiet about small or missing collections', () => {

@@ -72,6 +72,8 @@ export interface SpendingComparison {
   tone: 'positive' | 'negative' | 'neutral';
   /** Tooltip explaining exactly what was compared. */
   hint: string;
+  /** Said under the figure when goals paid for most of a rise. */
+  note?: string | null;
 }
 
 // ── Account presentation ──────────────────────────────────────────────────────

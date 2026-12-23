@@ -118,7 +118,7 @@ const ForecastCard: React.FC<Props> = ({ forecast, onOpenCategory }) => {
         <div className="mt-6">
           <p className="text-[13px] font-semibold" style={{ color: 'var(--fg)' }}>Heading above their usual</p>
           <p className="text-xs mt-0.5 mb-2" style={{ color: 'var(--muted)' }}>
-            Spent so far, plus bills still due, plus a typical rest of the month.
+            Spent so far, plus bills still due, plus a typical rest of the month.{forecast.categoryRisks.some(risk => risk.outside >= 1) ? ' Big one-offs and what goals paid for are not counted.' : ''}
           </p>
           <ul className="row-list" style={{ borderBottom: '1px solid var(--line)' }}>
             {forecast.categoryRisks.map(risk => (

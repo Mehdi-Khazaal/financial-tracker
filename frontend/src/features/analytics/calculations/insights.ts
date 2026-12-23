@@ -22,9 +22,11 @@ import type {
   RecurringOutlook,
   ResolvedPeriod,
   SavingsMetrics,
+  TypicalPeriod,
 } from '../types';
 import { dollars, percent, plural, signedPercent, verbFor } from '../format';
 import { isEarly } from '../period';
+import { leftOutText, type LeftOut } from './oneOffs';
 import { merchantDisplayName } from './transactions';
 
 export interface InsightContext {
@@ -36,10 +38,17 @@ export interface InsightContext {
   recurring: RecurringOutlook;
   netWorth: NetWorthAnalysis;
   /** Spending per collection (trip, holiday, move) in the period, biggest first. */
-  collections?: { id: number; name: string; spent: number }[];
-  /** A typical period's spending from completed months, or null without enough history. */
-  typicalExpenses?: number | null;
+  collections?: { id: number; name: string; spent: number; everyday?: number }[];
+  /** A typical period from completed months, or null without enough history. */
+  typical?: Pick<TypicalPeriod, 'expenses' | 'net'> | null;
+  /** Big one-offs and what goals paid for in the period: a typical one has neither. */
+  leftOut?: LeftOut;
 }
+
+const outsideNote = (c: CategoryComparison) => {
+  const text = leftOutText({ total: c.outside, goals: c.fromGoals });
+  return text ? `, ${text},` : '';
+};
 
 /** Money movements below this are noise, whatever the percentage says. */
 const MATERIAL_DOLLARS = 25;
@@ -49,20 +58,26 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
   const { metrics, categories, savings, recurring, netWorth, period } = ctx;
   const periodWord = period.isSingleMonth ? 'this month' : 'in this period';
 
+  const leftOut = ctx.leftOut ?? { total: 0, goals: 0 };
+  const everydayExpenses = metrics.expenses - leftOut.total;
+  const notCounting = leftOutText(leftOut);
+
   // ── A trip or event behind the period's spending ────────────────────────────
   // Include, but explain: the totals stay true, and the insight says how much
   // of a high period was the trip rather than everyday spending.
   const topCollection = ctx.collections?.[0];
   if (topCollection && topCollection.spent >= MATERIAL_DOLLARS && metrics.expenses > 0
     && topCollection.spent / metrics.expenses >= 0.1) {
-    const typical = ctx.typicalExpenses ?? null;
+    const typical = ctx.typical?.expenses ?? null;
+    const ordinary = topCollection.everyday ?? topCollection.spent;
     const action = { label: `View ${topCollection.name}`, to: `/collections/${topCollection.id}` };
-    if (typical != null && typical > 0 && metrics.expenses > typical * 1.1 && metrics.expenses - typical >= MATERIAL_DOLLARS) {
-      const without = metrics.expenses - topCollection.spent;
+    if (typical != null && typical > 0 && ordinary >= MATERIAL_DOLLARS
+      && everydayExpenses > typical * 1.1 && everydayExpenses - typical >= MATERIAL_DOLLARS) {
+      const without = everydayExpenses - ordinary;
       candidates.push({
         id: `collection-explains-${topCollection.id}`,
-        title: `Spending was ${percent((metrics.expenses - typical) / typical, 0)} above your average`,
-        body: `${dollars(topCollection.spent)} of it was ${topCollection.name}. Without it you spent ${dollars(without)}, ${without <= typical * 1.1 ? 'in line with' : 'still above'} your usual ${dollars(typical)}.`,
+        title: `Spending was ${percent((everydayExpenses - typical) / typical, 0)} above your average`,
+        body: `${dollars(ordinary)} of it was ${topCollection.name}. Without it you spent ${dollars(without)}${notCounting ? `, ${notCounting}` : ''}, ${without <= typical * 1.1 ? 'in line with' : 'still above'} your usual ${dollars(typical)}.`,
         tone: 'info',
         score: 79,
         action,
@@ -115,7 +130,7 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
       candidates.push({
         id: `above-average-${aboveAverage.id}`,
         title: `${aboveAverage.name} is ${pct} above your usual`,
-        body: `You spent ${dollars(aboveAverage.current)} against an average of ${dollars(aboveAverage.average)} across ${plural(aboveAverage.baselineMonths, 'month')}. Spread over ${plural(aboveAverage.transactionCount, 'transaction')}.`,
+        body: `You spent ${dollars(aboveAverage.current - aboveAverage.outside)}${outsideNote(aboveAverage)} against an average of ${dollars(aboveAverage.average)} across ${plural(aboveAverage.baselineMonths, 'month')}. Spread over ${plural(aboveAverage.transactionCount, 'transaction')}.`,
         tone: 'warning',
         score: 75 + Math.min(15, aboveAverage.deltaVsAverage / 50),
         action: { label: `View ${aboveAverage.name}`, categoryId: aboveAverage.id },
@@ -127,22 +142,23 @@ export function generateDeterministicInsights(ctx: InsightContext): Insight[] {
   // Only for one finished month: part of a month against a whole one is not
   // news, and neither is a year against a monthly average.
   const wholeMonth = period.isSingleMonth && !period.isIncomplete;
-  if (wholeMonth && savings.savingsRate != null && savings.averageMonthlySaved != null && savings.averageMonths >= 3) {
-    const avgRateProxy = savings.averageMonthlySaved;
-    if (savings.saved > avgRateProxy * 1.2 && savings.saved - avgRateProxy >= MATERIAL_DOLLARS) {
+  if (wholeMonth && savings.savingsRate != null && ctx.typical) {
+    const avgRateProxy = ctx.typical.net;
+    const kept = savings.saved + leftOut.total;
+    if (kept > avgRateProxy * 1.2 && kept - avgRateProxy >= MATERIAL_DOLLARS) {
       candidates.push({
         id: 'savings-above',
         title: `You kept more than usual ${periodWord}`,
-        body: `${dollars(savings.saved)} left after expenses at a ${percent(savings.savingsRate)} savings rate, against a typical ${dollars(avgRateProxy)} a month. A good moment to move some of it into a savings goal.`,
+        body: `${dollars(kept)} left after expenses${notCounting ? `, ${notCounting},` : ` at a ${percent(savings.savingsRate)} savings rate,`} against a typical ${dollars(avgRateProxy)} a month. A good moment to move some of it into a savings goal.`,
         tone: 'positive',
         score: 70,
         action: { label: 'View savings', to: '/portfolio', tab: 'savings' },
       });
-    } else if (savings.saved < avgRateProxy * 0.5 && avgRateProxy - savings.saved >= MATERIAL_DOLLARS) {
+    } else if (kept < avgRateProxy * 0.5 && avgRateProxy - kept >= MATERIAL_DOLLARS) {
       candidates.push({
         id: 'savings-below',
         title: 'Less left over than your recent pace',
-        body: `${dollars(savings.saved)} left after expenses ${periodWord}, against a typical ${dollars(avgRateProxy)} a month. Income and spending both feed this — the cash-flow breakdown above shows which moved.`,
+        body: `${dollars(kept)} left after expenses ${periodWord}${notCounting ? `, ${notCounting}` : ''}, against a typical ${dollars(avgRateProxy)} a month. Income and spending both feed this — the cash-flow breakdown above shows which moved.`,
         tone: 'warning',
         score: 74,
       });

@@ -111,18 +111,23 @@ export interface CategoryComparison {
   color: string;
   current: number;
   previous: number;
-  /** Mean monthly spend across `baselineMonths` completed months. */
+  /** Part of `current` that is a big one-off or was paid from a goal. */
+  outside: number;
+  /** The part of `outside` goals paid. */
+  fromGoals: number;
+  /** Mean monthly everyday spend across `baselineMonths` completed months. */
   average: number;
   baselineMonths: number;
   confidence: Confidence;
   deltaVsPrevious: number;
+  /** `current - outside` against `average`: everyday spending on both sides. */
   deltaVsAverage: number;
   pctVsPrevious: number | null;
   pctVsAverage: number | null;
   /** Share of the period's total expenses, 0..1. */
   share: number;
   transactionCount: number;
-  /** Largest single transaction in the period, used to spot one-off purchases. */
+  /** Largest everyday purchase in the period, used to spot what drove a rise. */
   largestTransaction: Transaction | null;
   /** True when one transaction drives most of an increase — treat as one-off. */
   drivenByOneTransaction: boolean;
@@ -216,7 +221,7 @@ export interface TrendMonth {
   income: number;
   expenses: number;
   net: number;
-  /** Spending on big one-offs in the month (see `oneOffs.ts`), already in `expenses`. */
+  /** Big one-offs and what goals paid for (see `oneOffs.ts`), already in `expenses`. */
   oneOffs: number;
   /** The month is still running, so its figures are "so far". */
   partial: boolean;
@@ -224,7 +229,7 @@ export interface TrendMonth {
   inPeriod: boolean;
 }
 
-/** What a period this long usually looks like, from completed months. */
+/** What a period this long usually looks like: everyday spending over completed months. */
 export interface TypicalPeriod {
   income: number;
   expenses: number;
@@ -401,7 +406,7 @@ export interface Forecast {
   savingsRange: { low: number; high: number } | null;
   savingsRate: number | null;
   /** Categories tracking meaningfully above their own average. */
-  categoryRisks: { id: number; name: string; color: string; projected: number; average: number; pct: number }[];
+  categoryRisks: { id: number; name: string; color: string; projected: number; average: number; pct: number; outside: number; fromGoals: number }[];
 }
 
 // ── Assembled view model ──────────────────────────────────────────────────────

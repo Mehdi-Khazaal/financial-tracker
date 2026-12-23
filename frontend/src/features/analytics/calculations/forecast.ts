@@ -11,8 +11,9 @@
  * plus a daily rate for day-to-day spending (everything except scheduled
  * bills). That daily rate blends this period's pace with the historical
  * median, and this period's share grows with how much of it has passed: on
- * day 5 one trip should not set the month, by day 25 the month has mostly
- * spoken for itself. Bills are never run-rated — rent paid on the 1st is
+ * day 5 one large shop should not set the month, by day 25 the month has mostly
+ * spoken for itself. Big one-offs and what goals paid for count once, in what has
+ * already happened, and never in the rate or in a category's usual. Bills are never run-rated — rent paid on the 1st is
  * counted once, not multiplied by the days left. A schedule counts every time it
  * falls due before the period ends, and a bill that is overdue and has not
  * posted is still owed (as `occurrences_between` does on the server).
@@ -40,6 +41,7 @@ import { plural } from '../format';
 import { dateKey, periodName } from '../period';
 import { fixedCostKeys } from './cashflow';
 import { calculatePeriodMetrics, transactionsInRange } from './metrics';
+import { everydaySpending, type Everyday } from './oneOffs';
 import {
   categorySpendDelta,
   classifyTransaction,
@@ -147,6 +149,8 @@ export interface ForecastInputs {
   monthly: { month: string; metrics: PeriodMetrics }[];
   ctx: ClassificationContext;
   today: Date;
+  /** From `everydaySpending`, when the caller already has it. */
+  everyday?: Everyday;
 }
 
 export function calculateForecast(inputs: ForecastInputs): Forecast {
@@ -189,9 +193,11 @@ export function calculateForecast(inputs: ForecastInputs): Forecast {
   // ── Day-to-day spending, from a blended daily rate ──────────────────────────
   // History is measured the same way as this month — bills left out — or a
   // typical month's rent would be counted again on top of the real one.
-  const current = dayToDaySpend(periodTxs, ctx, keys);
+  // A trip its goal paid for, or a big one-off, is not a daily rate either.
+  const everyday = inputs.everyday ?? everydaySpending(transactions, ctx);
+  const current = dayToDaySpend(transactionsInRange(everyday.transactions, period), ctx, keys);
   const history = monthly.map(m =>
-    dayToDaySpend(transactions.filter(t => t.transaction_date.slice(0, 7) === m.month), ctx, keys));
+    dayToDaySpend(everyday.transactions.filter(t => t.transaction_date.slice(0, 7) === m.month), ctx, keys));
 
   const elapsedFraction = period.daysElapsed / period.daysTotal;
   const historicalDaily = median(history.map(h => h.total)) / DAYS_PER_MONTH;
@@ -241,16 +247,18 @@ export function calculateForecast(inputs: ForecastInputs): Forecast {
   // ── Categories tracking above their own average ─────────────────────────────
   // Spent so far + bills still due + a typical rest of the month.
   const categoryRisks = inputs.categories
-    .filter(c => c.baselineMonths >= MIN_MONTHS && c.average > 0 && c.current > 0)
+    .filter(c => c.baselineMonths >= MIN_MONTHS && c.average > 0 && c.current - c.outside > 0)
     .map(c => {
       const typicalDaily = median(history.map(h => h.byCategory.get(c.id) ?? 0)) / DAYS_PER_MONTH;
-      const projected = c.current + (scheduledByCategory.get(c.id) ?? 0) + typicalDaily * daysRemaining;
+      const projected = c.current - c.outside + (scheduledByCategory.get(c.id) ?? 0) + typicalDaily * daysRemaining;
       return {
         id: c.id,
         name: c.name,
         color: c.color,
         projected,
         average: c.average,
+        outside: c.outside,
+        fromGoals: c.fromGoals,
         pct: (projected - c.average) / c.average,
       };
     })

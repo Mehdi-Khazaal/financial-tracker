@@ -1,6 +1,7 @@
 import type { Account, Category, Transaction } from '../../../types';
 import { buildClassificationContext } from './transactions';
-import { automaticOneOff, findOneOffs, outsideUsualMonth, usualMonth } from './oneOffs';
+import { automaticOneOff, findOneOffs, outsideUsualMonth } from './oneOffs';
+import { usualMonth } from './usualMonth';
 import { calculateSavingsMetrics } from './savings';
 import { resolvePeriod } from '../period';
 
@@ -136,7 +137,7 @@ describe('what goals paid for', () => {
       refund_of: [{ refund_id: 1, spend_id: 1, goal_id: 1, goal_name: 'Trip', amount: '200' }],
     };
     const transactions = [...base(), paid(-800, 800), refund];
-    expect(outsideUsualMonth(transactions, ctx).get(refund.id)).toEqual({ month: '2026-09', amount: -200 });
+    expect(outsideUsualMonth(transactions, ctx).get(refund.id)).toEqual({ month: '2026-09', amount: -200, goals: -200 });
     expect(usualMonth(transactions, ctx, months, plain(transactions)).usualMonthlySaved).toBe(1000);
   });
 });

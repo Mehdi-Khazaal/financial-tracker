@@ -30,6 +30,7 @@ import { calculatePeriodMetrics, monthlyMetrics } from '../analytics/calculation
 import { upcomingBills } from '../analytics/calculations/recurring';
 import { monthFromOverview } from '../recurring/calculations';
 import { calculateCategoryComparisons } from '../analytics/calculations/categories';
+import { everydaySpending } from '../analytics/calculations/oneOffs';
 import { calculateForecast } from '../analytics/calculations/forecast';
 import { calculateSavingsMetrics } from '../analytics/calculations/savings';
 import { addMonths, baselineMonths, dateKey, monthKeyOf, resolvePeriod } from '../analytics/period';
@@ -199,12 +200,16 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       dataIncomplete: failedSources.includes('transactions'),
     });
 
+    const everyday = everydaySpending(transactions, ctx);
+    const leftOut = everyday.leftOut(monthTx);
+
     const comparison = buildSpendingComparison({
       transactions,
       month: monthKey,
       today,
       ctx,
       currentExpenses: metrics.expenses,
+      fromGoals: leftOut.goals,
     });
 
     const review = buildImportReview(transactions, monthKey);
@@ -297,6 +302,7 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       period,
       baseline: baselineMonths(period, availableMonths, today),
       ctx,
+      everyday,
     });
 
     // The same savings figures Analytics quotes, and the same featured goal,
@@ -318,15 +324,17 @@ export function useOverviewModel(sources: OverviewSources, today: Date): Overvie
       monthly,
       ctx,
       today,
+      everyday,
     });
 
     // The pace quotes the forecast's end-of-month figure, so rent paid on the
     // 1st is counted once rather than multiplied by the days left.
     const pace = calculateSpendingPace({
-      monthExpenses: metrics.expenses,
+      monthExpenses: metrics.expenses - leftOut.total,
       elapsedFraction: period.elapsed,
-      completedMonthExpenses: monthly.map(m => m.metrics.expenses),
-      projected: forecast.available && forecast.expenses ? forecast.expenses.projected : null,
+      completedMonthExpenses: monthlyMetrics(everyday.transactions, completedMonths, ctx).map(m => m.metrics.expenses),
+      projected: forecast.available && forecast.expenses ? forecast.expenses.projected - leftOut.total : null,
+      leftOut,
     });
 
     const brief = buildMorningBrief({

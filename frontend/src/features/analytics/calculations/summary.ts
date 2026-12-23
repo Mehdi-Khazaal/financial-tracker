@@ -37,6 +37,8 @@ export interface SummaryContext {
   savings: SavingsMetrics;
   netWorth: NetWorthAnalysis;
   recurring: RecurringOutlook;
+  /** What goals paid for in the period. */
+  fromGoals?: number;
   /**
    * Money that is free today: available to spend (goal money left out) less
    * the bills still due this month. Null when it cannot be worked out. A
@@ -45,6 +47,10 @@ export interface SummaryContext {
    */
   spareCash?: number | null;
 }
+
+/** Whether goal money explains at least half of a rise. */
+const mostlyGoals = (fromGoals: number | undefined, rise: number): boolean =>
+  rise > 0 && (fromGoals ?? 0) >= rise / 2;
 
 const comparisonName = (period: ResolvedPeriod): string | null => {
   if (!period.previous) return null;
@@ -95,7 +101,7 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
   const finished = verdict === 'stronger'
     ? `${name} was a strong ${unit}.`
     : verdict === 'weaker'
-      ? `${name} was a tighter ${unit} than usual.`
+      ? `${name} was a tighter ${unit} than ${versus}.`
       : verdict === 'steady'
         ? `${name} tracked close to ${versus}.`
         : `Here is how ${name} looked.`;
@@ -114,7 +120,7 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
     if (expenseChange != null && Math.abs(expenseChange) >= MATERIAL_PCT
       && Math.abs(metrics.expenses - previousMetrics.expenses) >= MATERIAL_DOLLARS) {
       parts.push(
-        `spending ${expenseChange < 0 ? 'fell' : 'rose'} ${percent(Math.abs(expenseChange), 1)} to ${dollars(metrics.expenses)}`,
+        `spending ${expenseChange < 0 ? 'fell' : 'rose'} ${percent(Math.abs(expenseChange), 1)} to ${dollars(metrics.expenses)}${mostlyGoals(ctx.fromGoals, metrics.expenses - previousMetrics.expenses) ? `, ${dollars(ctx.fromGoals ?? 0)} of it paid from goals,` : ''}`,
       );
     }
     if (incomeChange != null && Math.abs(incomeChange) >= MATERIAL_PCT
@@ -124,7 +130,7 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
       );
     }
     if (parts.length > 0) {
-      sentences.push(`Compared with ${versus}, ${parts.join(' and ')}.`);
+      sentences.push(`Compared with ${versus}, ${parts.join(' and ').replace(/,$/, '')}.`);
     } else {
       sentences.push(`Income and spending both held close to ${versus}.`);
     }
@@ -142,14 +148,14 @@ export function buildPeriodSummary(ctx: SummaryContext): PeriodSummaryData {
   const topRise = movers.filter(c => c.deltaVsPrevious > 0)[0];
 
   if (topDrop && Math.abs(topDrop.deltaVsPrevious) >= Math.abs(topRise?.deltaVsPrevious ?? 0)) {
-    const tail = topDrop.average > 0 && topDrop.current <= topDrop.average * 1.1
+    const tail = topDrop.average > 0 && topDrop.current - topDrop.outside <= topDrop.average * 1.1
       ? ' — back around its usual level'
       : '';
     sentences.push(
       `The biggest single change was ${topDrop.name}, down ${dollars(Math.abs(topDrop.deltaVsPrevious))}${tail}.`,
     );
   } else if (topRise) {
-    const oneOff = topRise.drivenByOneTransaction ? ', most of it a single purchase' : '';
+    const oneOff = mostlyGoals(topRise.fromGoals, topRise.deltaVsPrevious) ? ', most of it paid from goals' : topRise.drivenByOneTransaction ? ', most of it a single purchase' : '';
     sentences.push(
       `The biggest single change was ${topRise.name}, up ${dollars(topRise.deltaVsPrevious)}${oneOff}.`,
     );
@@ -212,7 +218,7 @@ function buildSuggestion(
     const top = recurring.subscriptions.increased[0];
     return `Worth reviewing ${top.name} — its charge went up by ${dollars(top.delta)}.`;
   }
-  if (topRise && !topRise.drivenByOneTransaction && topRise.baselineMonths >= 3) {
+  if (topRise && !topRise.drivenByOneTransaction && topRise.outside < topRise.deltaVsPrevious / 2 && topRise.baselineMonths >= 3) {
     return `If you want one thing to watch next period, ${topRise.name} is the category that moved most.`;
   }
   // Sized by money that is free now. The live ledger "kept" $8,199 over nine

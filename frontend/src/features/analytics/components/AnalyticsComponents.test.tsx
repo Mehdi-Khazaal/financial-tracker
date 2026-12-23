@@ -290,7 +290,7 @@ describe('CategoryDetailDrawer', () => {
 
   const detail = (over: Partial<CategoryDetail> = {}): CategoryDetail => ({
     id: 10, name: 'Motorcycle', color: '#F97316',
-    current: 1000, previous: 400, average: 300, baselineMonths: 4,
+    current: 1000, previous: 400, average: 300, outside: 0, fromGoals: 0, baselineMonths: 4,
     confidence: 'medium', deltaVsPrevious: 600, deltaVsAverage: 700,
     pctVsPrevious: 1.5, pctVsAverage: 2.33, share: 0.5, transactionCount: 3,
     largestTransaction: tx(1, -800), drivenByOneTransaction: true,
@@ -368,7 +368,7 @@ describe('CategoryDetailDrawer', () => {
 describe('StatementCard', () => {
   const row = (over: Partial<CategoryComparison>): CategoryComparison => ({
     id: 1, name: 'Groceries', color: '#e11', current: 250, previous: 100, average: 100,
-    baselineMonths: 4, confidence: 'medium', deltaVsPrevious: 150, deltaVsAverage: 150,
+    outside: 0, fromGoals: 0, baselineMonths: 4, confidence: 'medium', deltaVsPrevious: 150, deltaVsAverage: 150,
     pctVsPrevious: 1.5, pctVsAverage: 1.5, share: 0.5, transactionCount: 6,
     largestTransaction: null, drivenByOneTransaction: false, ...over,
   });
@@ -418,6 +418,15 @@ describe('StatementCard', () => {
     expect(within(kept).getByText('$2,800.00')).toBeInTheDocument();
     expect(within(kept).getByText(/\+\$100\.00/)).toBeInTheDocument();
     expect(screen.getByRole('row', { name: /^Savings rate/ })).toHaveTextContent('70.0%');
+  });
+
+  it('compares a finished month with a typical one without what goals paid for, and says so', () => {
+    render(statement({ period: { ...PERIOD, isIncomplete: false }, leftOut: { total: 1060, goals: 1060 } }));
+    // $2,800 kept, and $3,860 of it before the trip, against a typical $2,700.
+    const kept = screen.getByRole('row', { name: /^Kept/ });
+    expect(within(kept).getByText('$2,800.00')).toBeInTheDocument();
+    expect(within(kept).getByText(/\+\$1,160\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/not counting \$1,060 paid from goals/)).toBeInTheDocument();
   });
 
   it('shows where the income went, as shares of income', () => {

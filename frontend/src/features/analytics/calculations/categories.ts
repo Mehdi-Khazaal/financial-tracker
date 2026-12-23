@@ -21,6 +21,7 @@ import type {
 import { confidenceFor } from '../period';
 import { shortMonthLabel } from '../format';
 import { transactionsInRange } from './metrics';
+import { everydaySpending, type Everyday } from './oneOffs';
 import {
   categorySpendDelta,
   classifyTransaction,
@@ -62,6 +63,8 @@ export interface CategoryComparisonOptions {
   /** Completed month keys to average over — see `baselineMonths()`. */
   baseline: string[];
   ctx: ClassificationContext;
+  /** From `everydaySpending`, when the caller already has it. */
+  everyday?: Everyday;
 }
 
 export function calculateCategoryComparisons(
@@ -70,6 +73,24 @@ export function calculateCategoryComparisons(
   const { categories, period, baseline, ctx } = options;
   // Split transactions count against each of their categories.
   const transactions = expandSplits(options.transactions);
+
+  // A typical month is everyday spending, so it is compared with only that.
+  const everyday = options.everyday ?? everydaySpending(options.transactions, ctx);
+  const usual = expandSplits(everyday.transactions);
+  const currentUsual = inRangeFilter(usual, period);
+  const usualTotals = spendByCategory(currentUsual, ctx);
+  // One row at a time, so a split purchase shares out what its goal paid.
+  const fromGoals = new Map<number, number>();
+  inRangeFilter(options.transactions, period).forEach(tx => {
+    const { goals } = everyday.leftOut([tx]);
+    if (goals === 0) return;
+    const lines = tx.splits?.length ? tx.splits : [tx];
+    lines.forEach(line => {
+      if (line.category_id == null) return;
+      const share = goals * Math.abs(Number(line.amount) / Number(tx.amount));
+      fromGoals.set(line.category_id, (fromGoals.get(line.category_id) ?? 0) + share);
+    });
+  });
 
   const currentTxs = inRangeFilter(transactions, period);
   const current = spendByCategory(currentTxs, ctx);
@@ -80,7 +101,7 @@ export function calculateCategoryComparisons(
   // Baseline spend, summed across the completed months we're averaging.
   const baselineSet = new Set(baseline);
   const baselineTotals = spendByCategory(
-    transactions.filter(t => baselineSet.has(t.transaction_date.slice(0, 7))),
+    usual.filter(t => baselineSet.has(t.transaction_date.slice(0, 7))),
     ctx,
   );
 
@@ -92,7 +113,7 @@ export function calculateCategoryComparisons(
 
   // Largest single transaction per category, for the one-off purchase check.
   const largestByCategory = new Map<number, Transaction>();
-  currentTxs.forEach(tx => {
+  currentUsual.forEach(tx => {
     if (tx.category_id == null) return;
     if (classifyTransaction(tx, ctx) !== 'expense') return;
     const existing = largestByCategory.get(tx.category_id);
@@ -111,7 +132,8 @@ export function calculateCategoryComparisons(
       const average = perMonthAverage * periodMonths;
 
       const deltaVsPrevious = cur.total - prev.total;
-      const deltaVsAverage = cur.total - average;
+      const everydayTotal = usualTotals.get(category.id)?.total ?? 0;
+      const deltaVsAverage = everydayTotal - average;
       const largest = largestByCategory.get(category.id) ?? null;
 
       // A rise counts as one-off when a single purchase explains most of it.
@@ -125,13 +147,15 @@ export function calculateCategoryComparisons(
         color: category.color,
         current: cur.total,
         previous: prev.total,
+        outside: cur.total - everydayTotal,
+        fromGoals: fromGoals.get(category.id) ?? 0,
         average,
         baselineMonths: baseline.length,
         confidence: confidenceFor(baseline.length),
         deltaVsPrevious,
         deltaVsAverage,
         pctVsPrevious: pctChange(cur.total, prev.total),
-        pctVsAverage: pctChange(cur.total, average),
+        pctVsAverage: pctChange(everydayTotal, average),
         share: totalExpenses > 0 ? Math.max(0, cur.total) / totalExpenses : 0,
         transactionCount: cur.count,
         largestTransaction: largest,

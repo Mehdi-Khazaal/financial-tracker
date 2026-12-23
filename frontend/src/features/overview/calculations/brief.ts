@@ -28,6 +28,7 @@ import {
   merchantKeyOf,
   normalizeMerchantName,
 } from '../../analytics/calculations/transactions';
+import { leftOutText, type LeftOut } from '../../analytics/calculations/oneOffs';
 import { dateKey, daysBetween } from '../../analytics/period';
 import type { MonthActivity } from '../types';
 import { HIGH_UTILIZATION, cardUtilization, totalCardDebt } from './accounts';
@@ -63,6 +64,8 @@ export interface SpendingPace {
   /** Fractional difference: −0.08 is 8% below usual. */
   delta: number;
   monthsOfHistory: number;
+  /** What neither side counts: big one-offs and what goals paid for this month. */
+  leftOut?: LeftOut;
 }
 
 /** Below this the month has barely started and any rate is noise. */
@@ -81,7 +84,8 @@ export const RECENT_WINDOW_DAYS = 7;
  *
  * Both sides are whole-month figures: the current month is scaled up by how
  * much of it has elapsed, so a comparison on the 6th is not measuring six days
- * against thirty-one.
+ * against thirty-one. Both sides are everyday spending (`everydaySpending`): a
+ * trip its goal paid for is not a month running high.
  */
 export function calculateSpendingPace(options: {
   monthExpenses: number;
@@ -94,6 +98,8 @@ export function calculateSpendingPace(options: {
    * no pace either. Left out, the month is scaled up as a whole.
    */
   projected?: number | null;
+  /** What was taken out of this month's figures, to say so. */
+  leftOut?: LeftOut;
 }): SpendingPace | null {
   const { monthExpenses, elapsedFraction, completedMonthExpenses } = options;
   if (options.projected === null) return null;
@@ -114,6 +120,7 @@ export function calculateSpendingPace(options: {
     typical,
     delta: (projected - typical) / typical,
     monthsOfHistory: usable.length,
+    leftOut: options.leftOut,
   };
 }
 
@@ -293,6 +300,7 @@ export function briefCandidates(inputs: BriefInputs): BriefItem[] {
 
   if (pace && Math.abs(pace.delta) >= MATERIAL_PCT) {
     const lower = pace.delta < 0;
+    const notCounting = pace.leftOut ? leftOutText(pace.leftOut) : null;
     items.push({
       id: 'spending-pace',
       priority: 8,
@@ -300,7 +308,7 @@ export function briefCandidates(inputs: BriefInputs): BriefItem[] {
       tone: lower ? 'positive' : 'neutral',
       icon: 'trend',
       text: `Spending is tracking ${signedPercent(Math.abs(pace.delta)).replace('+', '')} ${lower ? 'below' : 'above'} usual this month`,
-      detail: `About ${dollars(pace.projected)} by the end of the month, against a typical ${dollars(pace.typical)} over ${plural(pace.monthsOfHistory, 'month')}.`,
+      detail: `About ${dollars(pace.projected)} by the end of the month, against a typical ${dollars(pace.typical)} over ${plural(pace.monthsOfHistory, 'month')}${notCounting ? `, ${notCounting}` : ''}.`,
       action: null,
     });
   }
@@ -329,13 +337,14 @@ export function briefCandidates(inputs: BriefInputs): BriefItem[] {
 
   const risk = forecast.categoryRisks[0];
   if (risk) {
+    const riskNote = leftOutText({ total: risk.outside, goals: risk.fromGoals });
     items.push({
       id: 'category-high',
       priority: 10,
       tone: 'neutral',
       icon: 'trend',
       text: `${risk.name} is running above its usual`,
-      detail: `About ${dollars(risk.projected)} this month against a typical ${dollars(risk.average)}.`,
+      detail: `About ${dollars(risk.projected)} this month against a typical ${dollars(risk.average)}${riskNote ? `, ${riskNote}` : ''}.`,
       action: null,
     });
   }

@@ -1,6 +1,6 @@
 import React from 'react';
 import { dollars, plural, shortMonthLabel } from '../../analytics/format';
-import type { UsualMonth } from '../../analytics/calculations/oneOffs';
+import type { UsualMonth } from '../../analytics/calculations/usualMonth';
 import type { GoalPlan } from '../../portfolio/calculations/goalPlan';
 
 /**

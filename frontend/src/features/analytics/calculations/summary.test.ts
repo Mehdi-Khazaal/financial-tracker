@@ -20,7 +20,7 @@ const metrics = (over: Partial<PeriodMetrics> = {}): PeriodMetrics => ({
 });
 
 const category = (over: Partial<CategoryComparison> = {}): CategoryComparison => ({
-  id: 10, name: 'Groceries', color: '#fff', current: 400, previous: 400, average: 400, baselineMonths: 4,
+  id: 10, name: 'Groceries', color: '#fff', current: 400, previous: 400, average: 400, outside: 0, fromGoals: 0, baselineMonths: 4,
   confidence: 'medium', deltaVsPrevious: 0, deltaVsAverage: 0, pctVsPrevious: 0, pctVsAverage: 0, share: 0.2,
   transactionCount: 10, largestTransaction: null, drivenByOneTransaction: false, ...over,
 });
@@ -85,7 +85,7 @@ describe('buildPeriodSummary', () => {
     expect(buildPeriodSummary(ctx({ metrics: metrics({ net: 2000, expenses: 2000 }) })).verdict).toBe('stronger');
     const weaker = buildPeriodSummary(ctx({ metrics: metrics({ net: 0, expenses: 4000 }) }));
     expect(weaker.verdict).toBe('weaker');
-    expect(weaker.headline).toBe('July 2026 was a tighter month than usual.');
+    expect(weaker.headline).toBe('July 2026 was a tighter month than June 2026.');
     expect(weaker.sentences[0]).toBe('Compared with June 2026, spending rose 33.3% to $4,000.00.');
   });
 

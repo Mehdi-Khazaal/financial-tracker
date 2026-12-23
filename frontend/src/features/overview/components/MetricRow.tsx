@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { InfoHint } from '../../analytics/components/AnalyticsPrimitives';
 import { dollars, percent } from '../../analytics/format';
 import { linkToCards, linkToSavings } from '../../../lib/deepLinks';
+import { leftOutText } from '../../analytics/calculations/oneOffs';
 import type { SpendingPace } from '../calculations/brief';
 import type { RecurringMonth } from '../../analytics/types';
 
@@ -64,6 +65,7 @@ const MetricRow: React.FC<Props> = ({
   cardDebt, cardUtilization, hasCards = true, showAssets, allocatedToGoals, goalCount,
   recurringMonth = null, recurringCount = 0, missing = [],
 }) => {
+  const notCounting = pace?.leftOut ? leftOutText(pace.leftOut) : null;
   const noLedger = missing.includes('transactions');
   const noGoals = missing.includes('savings goals');
   const showRecurring = recurringMonth != null && (recurringCount > 0 || recurringMonth.expected > 0);
@@ -86,6 +88,7 @@ const MetricRow: React.FC<Props> = ({
           ? `${percent(Math.abs(pace.delta))} ${pace.delta < 0 ? 'below' : 'above'} usual`
           : `+${dollars(income)} in`}
       </p>
+      {!noLedger && notCounting && <p className="metric-note" style={{ whiteSpace: 'normal' }}>{notCounting}</p>}
     </Tile>
 
     {showRecurring && recurringMonth && (

@@ -9,7 +9,7 @@ import type { SavingsMetrics } from '../../analytics/types';
 import { buildClassificationContext } from '../../analytics/calculations/transactions';
 import { monthlyMetrics } from '../../analytics/calculations/metrics';
 import { calculateSavingsMetrics } from '../../analytics/calculations/savings';
-import { usualMonth, type UsualMonth } from '../../analytics/calculations/oneOffs';
+import { usualMonth, type UsualMonth } from '../../analytics/calculations/usualMonth';
 import { monthKeyOf, resolvePeriod } from '../../analytics/period';
 import { MIN_PROJECTION_MONTHS } from './goals';
 import { byPriority, planGoals, type GoalPlan } from './goalPlan';

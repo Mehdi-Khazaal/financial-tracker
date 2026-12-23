@@ -2,6 +2,7 @@ import React from 'react';
 import type { Account, Transaction } from '../../../types';
 import type { CategoryDetail, ClassificationContext, ResolvedPeriod } from '../types';
 import { dayLabel, dollars, percent, plural } from '../format';
+import { leftOutText } from '../calculations/oneOffs';
 import { comparisonLabel, periodName, typicalSpan } from '../period';
 import { cleanDescription } from '../../../utils/api';
 import BottomSheet from '../../../components/BottomSheet';
@@ -54,6 +55,7 @@ const CategoryDetailDrawer: React.FC<Props> = ({
   const trendHigh = Math.max(...trendValues, 0);
   const trendLow = Math.min(...monthsWithSpend.map(m => m.value), trendHigh);
 
+  const notCounting = leftOutText({ total: detail.outside, goals: detail.fromGoals });
   const largestAmount = detail.largestTransaction
     ? Math.abs(Number(detail.largestTransaction.amount))
     : 0;
@@ -114,7 +116,7 @@ const CategoryDetailDrawer: React.FC<Props> = ({
                   <DeltaBadge value={detail.deltaVsAverage} polarity="down-good" size="md" />
                 )}
                 <p className="font-mono tabular-nums text-[11px] mt-2" style={{ color: 'var(--dim)' }}>
-                  usually {dollars(detail.average)}{period.isIncomplete ? ` in ${typicalSpan(period).replace(/^full/, 'a full')}` : ''}
+                  {!period.isIncomplete && notCounting && <>{notCounting}, </>}usually {dollars(detail.average)}{period.isIncomplete ? ` in ${typicalSpan(period).replace(/^full/, 'a full')}` : ''}
                 </p>
               </>
             ) : (

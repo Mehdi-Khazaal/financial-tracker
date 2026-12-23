@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { CashFlowData, CategoryComparison, PeriodMetrics, ResolvedPeriod, TypicalPeriod } from '../types';
 import { dollars, percent } from '../format';
+import { leftOutText, type LeftOut } from '../calculations/oneOffs';
 import { periodUnit, typicalSpan } from '../period';
 import { DeltaBadge, SectionHeader } from './AnalyticsPrimitives';
 
@@ -9,6 +10,8 @@ interface Props {
   metrics: PeriodMetrics;
   previousMetrics: PeriodMetrics | null;
   typical: TypicalPeriod | null;
+  /** Not in a typical period, so not in the difference from one either. */
+  leftOut?: LeftOut;
   categories: CategoryComparison[];
   cashFlow: CashFlowData;
   categoriesFailed: boolean;
@@ -22,6 +25,7 @@ const BILLS = 'var(--fg)';
 const DAY_TO_DAY = 'color-mix(in oklab, var(--fg) 40%, var(--bg))';
 const KEPT = 'var(--accent)';
 
+const NOTHING: LeftOut = { total: 0, goals: 0 };
 const cell = 'py-2.5 text-right tabular-nums whitespace-nowrap';
 const PREV = 'hidden sm:table-cell';
 const TYPICAL = 'hidden md:table-cell';
@@ -38,7 +42,7 @@ const rate = (net: number, income: number): number | null => (income > 0 ? net /
  * Above it, one bar shows where the income went.
  */
 const StatementCard: React.FC<Props> = ({
-  period, metrics, previousMetrics, typical, categories, cashFlow, categoriesFailed, onOpenCategory,
+  period, metrics, previousMetrics, typical, leftOut = NOTHING, categories, cashFlow, categoriesFailed, onOpenCategory,
 }) => {
   const [showAll, setShowAll] = useState(false);
 
@@ -80,7 +84,7 @@ const StatementCard: React.FC<Props> = ({
     previous: number | null,
     usual: number | null,
     polarity: 'up-good' | 'down-good',
-    options: { strong?: boolean; rule?: boolean; tone?: string } = {},
+    options: { strong?: boolean; rule?: boolean; tone?: string; everyday?: number } = {},
   ) => (
     <tr style={options.rule ? { borderTop: '1px solid var(--fg)' } : { borderTop: '1px solid var(--line)' }}>
       <th scope="row" className={`py-2.5 pr-3 text-left ${options.strong ? 'font-semibold' : 'font-normal'}`} style={{ color: 'var(--fg)' }}>
@@ -89,12 +93,15 @@ const StatementCard: React.FC<Props> = ({
       <td className={`${cell} ${options.strong ? 'font-semibold' : ''}`} style={{ color: options.tone ?? 'var(--fg)' }}>{dollars(current)}</td>
       <td className={`${cell} ${PREV}`} style={{ color: 'var(--muted)' }}>{previous != null ? dollars(previous) : '—'}</td>
       <td className={`${cell} ${TYPICAL}`} style={{ color: 'var(--muted)' }}>{usual != null ? dollars(usual) : '—'}</td>
-      <td className={`${cell} pl-3`}>{delta(current, running ? previous : usual, polarity)}</td>
+      <td className={`${cell} pl-3`}>{running ? delta(current, previous, polarity) : delta(options.everyday ?? current, usual, polarity)}</td>
     </tr>
   );
 
   const currentRate = rate(metrics.net, metrics.income);
   const previousRate = previousMetrics ? rate(previousMetrics.net, previousMetrics.income) : null;
+  // A finished period against a typical one: everyday spending on both sides.
+  const everydayNet = metrics.net + leftOut.total;
+  const notCounting = running || !typical ? null : leftOutText(leftOut);
   const typicalRate = typical ? rate(typical.net, typical.income) : null;
 
   return (
@@ -108,7 +115,7 @@ const StatementCard: React.FC<Props> = ({
           : typical
           ? `${period.label}${soFar}, against ${period.previous ? period.previous.label : 'nothing earlier'} and a typical period of the same length.`
           : `${period.label}${soFar}. A typical period appears once there are three completed months.`}
-        hint="Transfers between your own accounts and credit-card payments are left out, so nothing is counted twice. Refunds reduce the category they came from. Typical is the average of your recent completed months, scaled to the length of this period."
+        hint="Transfers between your own accounts and credit-card payments are left out, so nothing is counted twice. Refunds reduce the category they came from. Typical is the average of your recent completed months, without big one-offs or what goals paid for, scaled to the length of this period."
       />
 
       <div>
@@ -194,7 +201,9 @@ const StatementCard: React.FC<Props> = ({
                 <td className={`${cell} ${PREV}`} style={{ color: 'var(--muted)' }}>{period.previous ? dollars(c.previous) : '—'}</td>
                 <td className={`${cell} ${TYPICAL}`} style={{ color: 'var(--muted)' }}>{c.baselineMonths > 0 ? dollars(c.average) : '—'}</td>
                 <td className={`${cell} pl-3`}>
-                  {delta(c.current, running ? (period.previous ? c.previous : null) : c.baselineMonths > 0 ? c.average : null, 'down-good')}
+                  {running
+                    ? delta(c.current, period.previous ? c.previous : null, 'down-good')
+                    : delta(c.current - c.outside, c.baselineMonths > 0 ? c.average : null, 'down-good')}
                 </td>
               </tr>
             ))}
@@ -217,9 +226,9 @@ const StatementCard: React.FC<Props> = ({
               </tr>
             )}
 
-            {line('Total spending', metrics.expenses, previousMetrics?.expenses ?? null, typical?.expenses ?? null, 'down-good', { strong: true, rule: true })}
+            {line('Total spending', metrics.expenses, previousMetrics?.expenses ?? null, typical?.expenses ?? null, 'down-good', { strong: true, rule: true, everyday: metrics.expenses - leftOut.total })}
             {line('Kept', metrics.net, previousMetrics?.net ?? null, typical?.net ?? null, 'up-good', {
-              strong: true, tone: metrics.net >= 0 ? 'var(--pos)' : 'var(--neg)',
+              strong: true, everyday: everydayNet, tone: metrics.net >= 0 ? 'var(--pos)' : 'var(--neg)',
             })}
             <tr style={{ borderTop: '1px solid var(--line)' }}>
               <th scope="row" className="py-2.5 pr-3 text-left font-normal" style={{ color: 'var(--fg)' }}>Savings rate</th>
@@ -227,11 +236,18 @@ const StatementCard: React.FC<Props> = ({
               <td className={`${cell} ${PREV}`} style={{ color: 'var(--muted)' }}>{previousRate != null ? percent(previousRate) : '—'}</td>
               <td className={`${cell} ${TYPICAL}`} style={{ color: 'var(--muted)' }}>{typicalRate != null ? percent(typicalRate) : '—'}</td>
               <td className={`${cell} pl-3`}>
-                {delta(currentRate ?? 0, currentRate == null ? null : running ? previousRate : typicalRate, 'up-good', 'points')}
+                {running
+                  ? delta(currentRate ?? 0, currentRate == null ? null : previousRate, 'up-good', 'points')
+                  : delta(rate(everydayNet, metrics.income) ?? 0, currentRate == null ? null : typicalRate, 'up-good', 'points')}
               </td>
             </tr>
           </tbody>
         </table>
+        {notCounting && (
+          <p className="text-xs mt-3 tabular-nums" style={{ color: 'var(--muted)' }}>
+            The last column compares everyday spending with a typical {periodUnit(period)}, {notCounting}.
+          </p>
+        )}
       </div>
     </section>
   );

@@ -269,6 +269,7 @@ const AnalyticsTab: React.FC<Props> = ({
         metrics={model.metrics}
         previousMetrics={model.previousMetrics}
         typical={model.typical}
+        leftOut={model.leftOut}
         categories={model.categories}
         cashFlow={model.cashFlow}
         categoriesFailed={categoriesFailed}

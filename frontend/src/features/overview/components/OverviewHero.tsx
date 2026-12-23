@@ -157,6 +157,7 @@ const OverviewHero: React.FC<Props> = ({
             <p className="text-base font-medium tabular-nums" style={{ color: toneColor[comparison.tone] }}>
               {comparison.text}
             </p>
+            {comparison.note && <p className="text-xs mt-0.5 tabular-nums" style={{ color: 'var(--muted)' }}>{comparison.note}</p>}
           </div>
         )}
       </div>
