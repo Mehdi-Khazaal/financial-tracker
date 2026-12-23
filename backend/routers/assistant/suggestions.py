@@ -27,7 +27,7 @@ UNFILED_ROWS = 3
 
 def _spent(db: Session, user: User, start: date, end: date) -> dict[str, float]:
     rows = _t_spending_by_category(db, user, date_from=start.isoformat(), date_to=end.isoformat())
-    return {r["category"]: r["spent"] for r in rows}
+    return {r["category"]: r["total_spent"] for r in rows if r["category"] != "Uncategorized"}
 
 
 def _biggest_jump(db: Session, user: User, today: date) -> Optional[str]:
