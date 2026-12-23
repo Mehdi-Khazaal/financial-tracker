@@ -146,6 +146,12 @@ class LedgerService:
                 plaid_merchant_entity_id=transaction.plaid_merchant_entity_id,
             )
             changes["merchant_key"] = identity.key or None
+            if changes["description"] != transaction.description:
+                changes["description_source"] = None
+                if transaction.import_batch_id:
+                    changes["description_edited"] = True
+        if "note" in changes:
+            changes["note"] = (changes["note"] or "").strip() or None
 
         old_account_id = transaction.account_id
         new_account_id = changes.get("account_id", old_account_id)

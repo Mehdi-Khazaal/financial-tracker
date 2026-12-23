@@ -111,7 +111,7 @@ describe('transaction row', () => {
 
     // The amount is a `shrink-0` sibling of the description, so no description can push it
     // off the right edge however long it gets.
-    const amount = screen.getByText('-$9.00');
+    const amount = screen.getByText('−$9.00');
     expect(amount).toHaveClass('shrink-0');
     expect(amount.closest('.min-w-0')).toBeNull();
     expect(container.querySelector('.min-w-0')).toBeInTheDocument();

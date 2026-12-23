@@ -1,18 +1,25 @@
+from datetime import datetime, timedelta
+from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Cookie, Request
 import jwt
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from models.database import get_db, Category
-from models.auth import User, UserCreate, UserLogin, UserResponse, ForgotPasswordRequest, ResetPasswordRequest, ChangePasswordRequest
+from models.database import get_db, Category, utc_now
+from models.auth import (
+    ChangeEmailRequest, ChangePasswordRequest, ChangeUsernameRequest, ForgotPasswordRequest, ResetPasswordRequest,
+    User, UserCreate, UserLogin, UserResponse, UserSession,
+)
 from utils.auth import (
     get_password_hash, verify_password,
-    create_verify_token, create_reset_token,
+    create_email_change_token, create_verify_token, create_reset_token,
     set_auth_cookies, clear_auth_cookies,
     get_current_user,
-    SECRET_KEY, ALGORITHM,
+    SECRET_KEY, ALGORITHM, REFRESH_TOKEN_EXPIRE_DAYS,
 )
-from services import login_throttle, two_factor
-from utils.email import send_password_reset, send_verification
+from services import login_throttle, sessions, two_factor
+from utils.email import send_email_change, send_email_changed_notice, send_password_reset, send_verification
 from utils.limiter import limiter
 from utils.security import invite_code_ok, signup_policy
 
@@ -46,7 +53,7 @@ SYSTEM_CATEGORIES = [
 
 def seed_user_categories(db: Session, user_id: int):
     db.add_all(
-        Category(user_id=user_id, name=cat["name"], type=cat["type"], color=cat["color"], is_system=True)
+        Category(user_id=user_id, name=cat["name"], type=cat["type"], color=cat["color"], is_system=True, system_key=cat["name"])
         for cat in SYSTEM_CATEGORIES
     )
 
@@ -87,7 +94,7 @@ def signup(request: Request, user: UserCreate, response: Response, db: Session =
     verify_token = create_verify_token(db_user.id, db_user.session_version)
     send_verification(db_user.email, verify_token)
 
-    set_auth_cookies(response, db_user.id, db_user.session_version)
+    sessions.start(db, response, db_user, request.headers.get("user-agent"))
     return {
         "id": db_user.id,
         "email": db_user.email,
@@ -149,21 +156,77 @@ def login(request: Request, user: UserLogin, response: Response, db: Session = D
         return {"two_factor_required": True, "challenge": two_factor.issue_challenge(db_user, identifier)}
 
     login_throttle.clear(db, identifier)
-    set_auth_cookies(response, db_user.id, db_user.session_version)
+    sessions.start(db, response, db_user, request.headers.get("user-agent"))
     return {"message": "Logged in successfully"}
 
 
 # ─── Logout ───────────────────────────────────────────────────────────────────
 @router.post("/logout")
 def logout(
+    request: Request,
     response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    current_user.session_version += 1
+    """Sign out this device only."""
+    device = sessions.find(db, current_user.id, request.state.session_id or "")
+    if device is not None:
+        sessions.end(db, current_user, device)
+    else:
+        # A cookie from before devices were recorded cannot be ended by itself.
+        sessions.revoke_all(db, current_user)
     db.commit()
     clear_auth_cookies(response)
     return {"message": "Logged out successfully"}
+
+
+@router.post("/logout-everywhere")
+def logout_everywhere(response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Sign out every device, this one too."""
+    sessions.revoke_all(db, current_user)
+    db.commit()
+    clear_auth_cookies(response)
+    return {"message": "Signed out on every device"}
+
+
+# ─── Signed-in devices ────────────────────────────────────────────────────────
+class DeviceOut(BaseModel):
+    id: int
+    device: str
+    created_at: datetime
+    # Moves when the app renews its sign-in, about every 15 minutes of use.
+    last_seen_at: datetime
+    current: bool
+
+
+@router.get("/sessions", response_model=List[DeviceOut])
+def list_sessions(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = (
+        db.query(UserSession)
+        .filter(
+            UserSession.user_id == current_user.id,
+            UserSession.last_seen_at >= utc_now() - timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
+        )
+        .order_by(UserSession.last_seen_at.desc(), UserSession.id.desc())
+        .all()
+    )
+    return [
+        DeviceOut(
+            id=row.id, device=row.device, created_at=row.created_at, last_seen_at=row.last_seen_at,
+            current=row.token_id == request.state.session_id,
+        )
+        for row in rows
+    ]
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+def sign_out_device(session_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.query(UserSession).filter(UserSession.id == session_id, UserSession.user_id == current_user.id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="That device is already signed out.")
+    sessions.end(db, current_user, row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ─── Refresh access token ─────────────────────────────────────────────────────
@@ -190,7 +253,18 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db),
     # lifetime of one round-trip in the wild rather than thirty days; an old
     # copy still decodes but the `sv` check and the fresh expiry bound what it
     # can do, and logout / password change revoke every copy at once.
-    set_auth_cookies(response, user.id, user.session_version)
+    session_id = payload.get("sid")
+    if session_id is None:
+        if user.old_cookies_ended:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
+        sessions.start(db, response, user, request.headers.get("user-agent"))
+        return {"message": "Token refreshed"}
+    device = sessions.find(db, user.id, session_id)
+    if device is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
+    device.last_seen_at = utc_now()
+    db.commit()
+    set_auth_cookies(response, user.id, user.session_version, session_id)
     return {"message": "Token refreshed"}
 
 
@@ -203,6 +277,7 @@ def get_me(current_user: User = Depends(get_current_user)):
 # ─── Change password (authenticated) ─────────────────────────────────────────
 @router.post("/change-password")
 def change_password(
+    request: Request,
     body: ChangePasswordRequest,
     response: Response,
     current_user: User = Depends(get_current_user),
@@ -211,10 +286,39 @@ def change_password(
     if not verify_password(body.current_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Current password is incorrect")
     current_user.hashed_password = get_password_hash(body.new_password)
-    current_user.session_version += 1
-    db.commit()
-    set_auth_cookies(response, current_user.id, current_user.session_version)
+    sessions.revoke_all(db, current_user)
+    sessions.start(db, response, current_user, request.headers.get("user-agent"))
     return {"message": "Password changed successfully"}
+
+
+# ─── Change email and username (authenticated) ───────────────────────────────
+@router.post("/change-email")
+@limiter.limit("5/hour")
+def change_email(request: Request, body: ChangeEmailRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Send a link to the new address. The email changes when it is confirmed there, not before."""
+    if not verify_password(body.password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="That password is incorrect.")
+    new_email = str(body.new_email).strip().lower()
+    if new_email == current_user.email.lower():
+        raise HTTPException(status_code=400, detail="That is already your email.")
+    if db.query(User.id).filter(func.lower(User.email) == new_email).first():
+        raise HTTPException(status_code=400, detail="Another account uses that email.")
+    token = create_email_change_token(current_user.id, current_user.session_version, current_user.email, new_email)
+    if not send_email_change(new_email, token):
+        raise HTTPException(status_code=503, detail="The confirmation email could not be sent, so nothing changed.")
+    return {"message": "Check the new address for a link to confirm it."}
+
+
+@router.patch("/username", response_model=UserResponse)
+@limiter.limit("10/hour")
+def change_username(request: Request, body: ChangeUsernameRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    taken = db.query(User.id).filter(User.username == body.username, User.id != current_user.id).first()
+    if taken:
+        raise HTTPException(status_code=400, detail="That username is taken.")
+    current_user.username = body.username
+    db.commit()
+    db.refresh(current_user)
+    return current_user
 
 
 # ─── Forgot password ──────────────────────────────────────────────────────────
@@ -250,17 +354,16 @@ def reset_password(request: Request, body: ResetPasswordRequest, db: Session = D
         raise HTTPException(status_code=400, detail="Invalid or expired reset token")
 
     user.hashed_password = get_password_hash(body.new_password)
-    user.session_version += 1
+    sessions.revoke_all(db, user)
     db.commit()
     return {"message": "Password reset successfully. You can now log in."}
 
 
 # ─── Verify email ─────────────────────────────────────────────────────────────
-@router.get("/verify-email")
-def verify_email(token: str, db: Session = Depends(get_db)):
+def _user_from_link(db: Session, token: str, kind: str) -> tuple[User, dict]:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        if payload.get("type") != "verify":
+        if payload.get("type") != kind:
             raise ValueError("wrong token type")
         user_id = int(payload["sub"])
     except (jwt.InvalidTokenError, ValueError, KeyError):
@@ -271,7 +374,36 @@ def verify_email(token: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="User not found")
     if payload.get("sv", 0) != user.session_version:
         raise HTTPException(status_code=400, detail="Invalid or expired verification token")
+    return user, payload
 
+
+class ConfirmEmailRequest(BaseModel):
+    token: str
+
+
+# A POST, sent by a button: mail scanners open links, and opening one must not
+# change where an account's password resets go.
+@router.post("/confirm-email")
+@limiter.limit("10/minute")
+def confirm_email_change(request: Request, body: ConfirmEmailRequest, db: Session = Depends(get_db)):
+    user, payload = _user_from_link(db, body.token, "email_change")
+    old_email, new_email = user.email, str(payload.get("new") or "")
+    if old_email == new_email:
+        return {"message": "Your email has been changed"}
+    if not new_email or payload.get("old") != old_email:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token")
+    if db.query(User.id).filter(func.lower(User.email) == new_email).first():
+        raise HTTPException(status_code=400, detail="Another account uses that email.")
+    user.email = new_email
+    user.is_verified = True
+    db.commit()
+    send_email_changed_notice(old_email, new_email)
+    return {"message": "Your email has been changed"}
+
+
+@router.get("/verify-email")
+def verify_email(token: str, db: Session = Depends(get_db)):
+    user, _ = _user_from_link(db, token, "verify")
     user.is_verified = True
     db.commit()
     return {"message": "Email verified successfully"}

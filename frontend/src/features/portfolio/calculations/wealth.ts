@@ -20,7 +20,7 @@
  */
 
 import type { Account, Asset, MonthSnapshot } from '../../../types';
-import { netWorthFromAccounts } from '../../accounts/calculations/totals';
+import { netWorthFromAccounts, sumByTypes } from '../../accounts/calculations/totals';
 import { NO_VALUATIONS, valuePortfolio, type Valuations } from './investments';
 
 export interface NetWorthBreakdown {
@@ -37,6 +37,44 @@ export interface NetWorthBreakdown {
   pricedShare: number | null;
   /** How many holdings contributed. */
   holdingCount: number;
+  /** The parts to name under the figure, or null when it is all ordinary accounts. */
+  parts: NetWorthParts | null;
+}
+
+/**
+ * What net worth is made of, as printed under the hero number. Retirement
+ * accounts (a Roth IRA, a 401(k)) are named on their own because their money
+ * counts toward net worth but is not money to spend.
+ */
+export interface NetWorthParts {
+  /** Ordinary accounts: checking, savings, cash, less card debt. */
+  accounts: number;
+  holdings: number;
+  /** What was put into `capital` accounts, at cost. */
+  retirement: number;
+  /** "in retirement accounts", or "invested" when a brokerage is among them. */
+  retirementLabel: string;
+}
+
+const RETIREMENT_KINDS = new Set(['roth_ira', 'traditional_ira', '401k']);
+
+export function netWorthParts(
+  accounts: Account[],
+  accountPart: number,
+  holdings: number,
+  hasHoldings: boolean,
+): NetWorthParts | null {
+  const capital = accounts.filter(a => a.type === 'capital');
+  const retirement = sumByTypes(capital, ['capital']);
+  if (!hasHoldings && capital.length === 0) return null;
+  return {
+    accounts: accountPart - retirement,
+    holdings,
+    retirement,
+    retirementLabel: capital.every(a => RETIREMENT_KINDS.has(a.investment_kind ?? ''))
+      ? 'in retirement accounts'
+      : 'invested',
+  };
 }
 
 export function calculateNetWorth(
@@ -52,6 +90,7 @@ export function calculateNetWorth(
     total: accountPart + valuation.total,
     pricedShare: valuation.pricedShare,
     holdingCount: valuation.count,
+    parts: netWorthParts(accounts, accountPart, valuation.total, valuation.count > 0),
   };
 }
 

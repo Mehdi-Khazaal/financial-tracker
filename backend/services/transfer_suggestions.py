@@ -198,11 +198,11 @@ def transfer_category(db: Session, user_id: int) -> Category:
         .all()
     )
     for row in rows:
-        if row.name.lower() == "transfer":
+        if (row.system_key or row.name).lower() == "transfer":
             return row
     if rows:
         return rows[0]
-    row = Category(user_id=user_id, name="Transfer", type="transfer", color="#7880a0", is_system=True)
+    row = Category(user_id=user_id, name="Transfer", type="transfer", color="#7880a0", is_system=True, system_key="Transfer")
     db.add(row)
     db.flush()
     return row

@@ -50,6 +50,7 @@ from routers import (
     plaid_router,
     preferences,
     push,
+    refunds,
     recurring_transactions,
     savings_goals,
     stocks,
@@ -128,6 +129,7 @@ app.include_router(assistant.router)
 app.include_router(loans.router)
 app.include_router(transfers.router)
 app.include_router(push.router)
+app.include_router(refunds.router)
 app.include_router(health.router)
 app.include_router(account.router)
 app.include_router(budgets.router)

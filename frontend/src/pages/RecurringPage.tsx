@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
+import PageTabs from '../components/PageTabs';
 import PullToRefresh from '../components/PullToRefresh';
 import DataStatus, { UpdatedNote } from '../components/DataStatus';
 import { SOURCES } from '../utils/sources';
@@ -66,7 +67,7 @@ const RecurringPage: React.FC = () => {
 
   const { pulling, refreshing, pullDistance } = usePullToRefresh(load);
 
-  // The phone's context tab bar treats this page as the third Transactions
+  // The phone's tabs treat this page as the third Transactions
   // view. Picking another view goes back to Transactions on that tab.
   useEffect(() => {
     if (!routeTab || routeTab === 'recurring') return;
@@ -177,6 +178,7 @@ const RecurringPage: React.FC = () => {
   const header = (
     <div className="product-page-header product-page-header--bleed topbar-safe shrink-0 flex-wrap justify-start gap-2 md:gap-3 px-4 md:px-5 py-2.5 border-b" style={{ borderColor: 'var(--line)' }}>
       <h1 className="sr-only">Recurring</h1>
+      <PageTabs />
       <div className="hidden md:inline-flex rounded-md overflow-hidden shrink-0" style={{ border: '1px solid var(--line-strong)' }} role="tablist" aria-label="Transaction views">
         {TRANSACTION_TABS.map(t => (
           <button key={t.id} type="button" role="tab" aria-selected={t.id === 'recurring'}
@@ -232,7 +234,7 @@ const RecurringPage: React.FC = () => {
       <PageLayout scrollRegion="contained">
         {header}
 
-        <div className="flex-1 overflow-y-auto mobile-tabs-spacer md:pb-10">
+        <div className="flex-1 overflow-y-auto mobile-dock-spacer md:pb-10">
           <div className="page-flat px-4 md:px-5 py-4 md:py-5 space-y-4 md:space-y-5 fade-in">
             <DataStatus live={live} />
             <UpdatedNote live={live} />

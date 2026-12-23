@@ -46,7 +46,7 @@ Precise, calm, Swiss. Neutral surfaces, one cobalt accent, one typeface with eve
 
 ## Accessibility & Inclusion
 
-- Light and dark themes, following the device by default (Settings → Preferences → Appearance pins one). Verify all text ≥4.5:1 in both.
+- Light and dark themes, following the device by default (Settings → Appearance pins one). Verify all text ≥4.5:1 in both.
 - `prefers-reduced-motion` honored everywhere: movement removed, opacity transitions kept
 - Visible `:focus-visible` rings; hover effects gated behind `(hover: hover)`
 - Touch targets ≥44px on mobile

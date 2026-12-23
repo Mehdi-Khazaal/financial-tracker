@@ -54,7 +54,7 @@ const CollectionsView: React.FC<Props> = ({ openNew = false, onOpenNewHandled })
   const groups = useMemo(() => groupCollections(collections, todayKey), [collections, todayKey]);
 
   return (
-    <div className="flex-1 overflow-y-auto app-scrollbar mobile-tabs-spacer md:pb-4">
+    <div className="flex-1 overflow-y-auto app-scrollbar mobile-dock-spacer md:pb-4">
       <div className="max-w-3xl mx-auto px-3 md:px-4 py-4 space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">

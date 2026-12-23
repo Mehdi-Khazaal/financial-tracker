@@ -77,7 +77,7 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
   const pos = Number(tx.amount) >= 0;
   const accountName = accounts.find(a => a.id === tx.account_id)?.name ?? '';
   const shortDate = shortDay(tx.transaction_date);
-  const amountStr = `${pos ? '+' : '-'}$${fmt(Math.abs(Number(tx.amount)))}`;
+  const amountStr = `${pos ? '+' : '−'}$${fmt(Math.abs(Number(tx.amount)))}`;
   const description = cleanDescription(tx.description);
   const showKind = kind != null && NEEDS_LABEL.includes(kind);
   const categoryLabel = tx.splits && tx.splits.length > 0 ? `Split · ${tx.splits.length}` : categoryName;
@@ -86,6 +86,8 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
     ...(tx.paid_from ?? []).map(p => (p.needs_review ? `Paid from ${p.goal_name}, check it` : `Paid from ${p.goal_name}`)),
     ...(tx.refund_of ?? []).map(f => `Refund for ${f.goal_name}`),
   ];
+
+  const tags = tx.tags ?? [];
 
   const draggable = !noDrag && !selectable;
   const cursor = draggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer active:opacity-70';
@@ -190,7 +192,10 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
         <span className={`block ${mobileCard ? 'text-xs' : 'text-[11px]'} mt-0.5 truncate`} style={{ color: 'var(--dim)' }}>
           {[accountName, categoryLabel, shortDate].filter(Boolean).join(' · ')}
         </span>
-        {(showKind || collections.length > 0 || goalLabels.length > 0) && (
+        {tx.note && (
+          <span className="block text-[11px] mt-0.5 truncate" style={{ color: 'var(--muted)' }} title={tx.note}>{tx.note}</span>
+        )}
+        {(showKind || collections.length > 0 || goalLabels.length > 0 || tags.length > 0) && (
           <span className="flex flex-wrap items-center gap-1 mt-1">
             {showKind && (
               <span
@@ -226,6 +231,11 @@ const TransactionCard: React.FC<TransactionCardProps> = ({
             {collections.length > MAX_CHIPS && (
               <span className="text-[10px] font-medium" style={{ color: 'var(--dim)' }} title={collections.slice(MAX_CHIPS).map(c => c.name).join(', ')}>
                 +{collections.length - MAX_CHIPS}
+              </span>
+            )}
+            {tags.length > 0 && (
+              <span className="text-[11px] truncate max-w-[200px]" style={{ color: 'var(--muted)' }} title={tags.join(', ')}>
+                {tags.map(tag => `#${tag}`).join(' ')}
               </span>
             )}
           </span>

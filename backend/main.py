@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from models.database import Base, engine
 from routers import accounts, assets, auth, categories, transactions
-from routers import account, admin, assistant, budgets, collections, cron, health, history, investments, loans, paycheck_plan, plaid_router, preferences, push, recurring_transactions, rules, savings_goals, stocks, tax_folder, transaction_import, transfers, two_factor
+from routers import account, admin, assistant, budgets, collections, cron, health, history, investments, loans, paycheck_plan, plaid_router, preferences, push, recurring_transactions, refunds, rules, savings_goals, stocks, tax_folder, transaction_import, transfers, two_factor
 from utils.limiter import limiter
 from utils.logging import get_logger, kv
 from utils.migrations import OUTCOME_INITIALIZED, OUTCOME_UPGRADED, record_schema_state, run_startup_migrations
@@ -212,6 +212,7 @@ app.include_router(history.router)
 app.include_router(loans.router)
 app.include_router(preferences.router)
 app.include_router(push.router)
+app.include_router(refunds.router)
 app.include_router(admin.router)
 app.include_router(cron.router)
 app.include_router(plaid_router.router)

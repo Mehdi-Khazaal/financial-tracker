@@ -63,7 +63,7 @@ test('the payday card waits for nobody and nobody waits for it', async ({ page, 
   const today = page.locator('#morning-brief-heading');
   await expect(today).toBeVisible();
   const before = (await today.boundingBox())!.y;
-  await expect(card(page).getByText('Free to spend')).toBeVisible();
+  await expect(card(page).getByText('Left from this paycheck')).toBeVisible();
   const after = (await today.boundingBox())!.y;
   expect(Math.abs(after - before)).toBeLessThanOrEqual(8);
 
@@ -94,5 +94,5 @@ test('a payday can be put away and stays away', async ({ page, request, register
   await expect(card(page)).toHaveCount(0);
   // The plan itself is still there.
   await page.goto('/portfolio?tab=savings');
-  await expect(card(page).getByText('Free to spend')).toBeVisible();
+  await expect(card(page).getByText('Left from this paycheck')).toBeVisible();
 });

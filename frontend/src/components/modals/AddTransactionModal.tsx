@@ -53,6 +53,7 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
   const [accountId, setAccountId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [description, setDescription] = useState('');
+  const [note, setNote] = useState('');
   const [date, setDate] = useDateField();
   const [loading, setLoading] = useState(false);
   const [showNewCat, setShowNewCat] = useState(false);
@@ -68,12 +69,13 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
       setCollectionIds(defaultCollectionIds ?? []);
       return;
     }
-    const { amount: signed, account_id, category_id, description: note, transaction_date, collection_ids } = entry.payload;
+    const { amount: signed, account_id, category_id, description: name, note: savedNote, transaction_date, collection_ids } = entry.payload;
     setType(Number(signed) > 0 ? 'income' : 'expense');
     setAmount(String(Math.abs(Number(signed))));
     setAccountId(String(account_id));
     setCategoryId(category_id ? String(category_id) : '');
-    setDescription(note ?? '');
+    setDescription(name ?? '');
+    setNote(savedNote ?? '');
     setDate(transaction_date);
     setCollectionIds(collection_ids ?? []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -120,6 +122,7 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
       amount: finalAmount,
       description: description.trim() || null,
       transaction_date: date,
+      ...(note.trim() ? { note: note.trim() } : {}),
       ...(collectionIds.length > 0 ? { collection_ids: collectionIds } : {}),
     };
 
@@ -163,7 +166,7 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
     else window.setTimeout(() => { if (!settled) toast.info('Saving. The server is slow, and your entry is safe on this device.'); }, SLOW_SAVE_MS);
     setLoading(false);
     onClose();
-    setAmount(''); setDescription(''); setDate(localDateStr());
+    setAmount(''); setDescription(''); setNote(''); setDate(localDateStr());
   };
 
   const filteredCats = selectableCategories(categories ?? [], type);
@@ -253,6 +256,12 @@ const AddTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, defa
             <div>
               <label className="form-label" htmlFor="transaction-date">Date</label>
               <input id="transaction-date" type="date" value={date} onChange={e => setDate(e.target.value)} className="input-dark" required />
+            </div>
+
+            <div>
+              <label className="form-label" htmlFor="transaction-own-note">Note (optional)</label>
+              <textarea id="transaction-own-note" rows={2} maxLength={500} value={note} onChange={e => setNote(e.target.value)}
+                className="input-dark resize-none" placeholder="Anything worth remembering" />
             </div>
 
             {collections.length > 0 && (

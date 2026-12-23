@@ -29,7 +29,10 @@ const SIGNED_IN = [
   `/year/${new Date().getFullYear()}`,
   `/year/${new Date().getFullYear()}/taxes`,
   '/settings?tab=account',
-  '/settings?tab=preferences',
+  '/settings?tab=security',
+  '/settings?tab=notifications',
+  '/settings?tab=fin',
+  '/settings?tab=help',
   '/settings?tab=rules',
   '/settings?tab=categories',
   '/assistant',
@@ -171,13 +174,13 @@ test('sheets and dialogs added in Phase 4 meet WCAG 2.2 AA, and look right', asy
     await check('rule-sheet', size.name);
     await page.keyboard.press('Escape');
 
-    await page.goto('/settings?tab=account');
+    await page.goto('/settings?tab=security');
     await page.getByRole('button', { name: 'Set up two-factor' }).click();
     await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
     await check('two-factor-setup', size.name);
 
-    await page.goto('/settings?tab=preferences');
-    await expect(page.getByRole('switch', { name: 'Low balance alerts' })).toBeVisible({ timeout: 10_000 });
+    await page.goto('/settings?tab=notifications');
+    await expect(page.getByRole('switch', { name: 'Low balance' })).toBeVisible({ timeout: 10_000 });
     await check('preferences-alerts', size.name);
 
     await page.goto('/');

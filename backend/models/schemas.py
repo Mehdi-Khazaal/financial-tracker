@@ -177,6 +177,7 @@ class TransactionBase(BaseModel):
     amount: Decimal
     description: Optional[str] = None
     transaction_date: date
+    note: Optional[str] = Field(default=None, max_length=500)
 
 class TransactionCreate(TransactionBase):
     # Collections to put the new transaction in (a trip, a holiday...).
@@ -190,6 +191,8 @@ class TransactionUpdate(BaseModel):
     transaction_date: Optional[date] = None
     # True or false marks it a one-off or routine; null hands it back to the rule.
     one_off: Optional[bool] = None
+    # An empty note clears it.
+    note: Optional[str] = Field(default=None, max_length=500)
 
 class TransactionSplitOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -253,8 +256,17 @@ class TransactionResponse(TransactionBase):
     splits: List[TransactionSplitOut] = []
     # The collections (trip, holiday...) this transaction is part of.
     collection_ids: List[int] = []
+    tags: List[str] = []
+    # "rule" when one of the user's rules chose the name shown; the bank's own
+    # name is then in `original_description`.
+    description_source: Optional[str] = None
+    original_description: Optional[str] = None
     paid_from: List[PaidFromOut] = []
     refund_of: List[RefundOfOut] = []
+
+
+class TransactionTagsUpdate(BaseModel):
+    tags: List[str] = Field(default_factory=list, max_length=50)
 
 
 class TransactionCollectionsUpdate(BaseModel):
@@ -788,6 +800,15 @@ class PreferencesUpdate(BaseModel):
     budget_alerts_enabled: Optional[bool] = None
     low_balance_alerts_enabled: Optional[bool] = None
     weekly_summary_enabled: Optional[bool] = None
+    sync_alerts_enabled: Optional[bool] = None
+    connection_alerts_enabled: Optional[bool] = None
+    goal_alerts_enabled: Optional[bool] = None
+    idle_cash_alerts_enabled: Optional[bool] = None
+    # Kept on the paycheck plan; refused when there is no plan.
+    payday_alerts_enabled: Optional[bool] = None
+    quiet_hours_enabled: Optional[bool] = None
+    quiet_start_hour: Optional[int] = Field(default=None, ge=0, le=23)
+    quiet_end_hour: Optional[int] = Field(default=None, ge=0, le=23)
     # Money: a decimal, never a float. Zero means "only when overdrawn".
     low_balance_threshold: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("9999999999999.99"))
 
@@ -809,5 +830,14 @@ class PreferencesResponse(BaseModel):
     low_balance_alerts_enabled: bool
     low_balance_threshold: Decimal
     weekly_summary_enabled: bool
+    sync_alerts_enabled: bool
+    connection_alerts_enabled: bool
+    goal_alerts_enabled: bool
+    idle_cash_alerts_enabled: bool
+    # Null without a paycheck plan: there is no payday to announce.
+    payday_alerts_enabled: Optional[bool]
+    quiet_hours_enabled: bool
+    quiet_start_hour: int
+    quiet_end_hour: int
 
     model_config = ConfigDict(from_attributes=True)

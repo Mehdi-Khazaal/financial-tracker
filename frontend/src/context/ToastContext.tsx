@@ -61,7 +61,7 @@ const ToastBubble: React.FC<{ toast: ToastItem; onDismiss: () => void }> = ({ to
         <path fillRule="evenodd" d={ICONS[toast.type]} clipRule="evenodd" />
       </svg>
       <p className="text-sm flex-1 font-medium leading-snug" style={{ color: 'var(--fg)' }}>{toast.message}</p>
-      <button onClick={onDismiss} className="shrink-0 opacity-40 hover:opacity-80 transition-opacity" style={{ color: 'var(--fg)' }}>
+      <button type="button" aria-label="Dismiss" onClick={onDismiss} className="shrink-0 opacity-40 hover:opacity-80 transition-opacity" style={{ color: 'var(--fg)' }}>
         <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
           <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
         </svg>

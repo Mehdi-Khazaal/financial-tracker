@@ -2,6 +2,7 @@ import React from 'react';
 import { InfoHint } from '../../analytics/components/AnalyticsPrimitives';
 import { dollars, percent } from '../../analytics/format';
 import { UTILIZATION_LABELS, utilizationBand } from '../calculations/cards';
+import NetWorthPartsLine from '../../portfolio/components/NetWorthPartsLine';
 import type { AccountTotals } from '../calculations/totals';
 import type { NetWorthBreakdown } from '../../portfolio/calculations/wealth';
 
@@ -84,11 +85,7 @@ const AccountsSummary: React.FC<Props> = ({ totals, netWorth, holdings = 'ready'
           {holdings === 'ready' ? `${netWorth.total < 0 ? '−' : ''}${dollars(Math.abs(netWorth.total))}` : UNKNOWN[holdings]}
         </p>
         {holdings === 'missing' && <p className="text-xs mt-1" style={{ color: 'var(--muted)' }}>Your holdings could not be loaded.</p>}
-        {holdings === 'ready' && netWorth.holdingCount > 0 && (
-          <p className="font-mono tabular-nums text-xs mt-1" style={{ color: 'var(--dim)' }}>
-            {netWorth.accounts < 0 ? '−' : ''}{dollars(Math.abs(netWorth.accounts))} in accounts · {dollars(netWorth.holdings)} in holdings
-          </p>
-        )}
+        {holdings === 'ready' && <NetWorthPartsLine parts={netWorth.parts} />}
 
         <div
           className="grid grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-4 mt-5 pt-5"

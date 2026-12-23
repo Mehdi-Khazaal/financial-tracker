@@ -22,9 +22,10 @@ import '@testing-library/jest-dom';
 const mockUser = { id: 1, username: 'khaza', email: 'khaza@example.com', is_admin: false };
 let mockCurrentUser: typeof mockUser & { is_admin: boolean } = { ...mockUser };
 const mockLogout = vi.fn();
+const mockRefresh = vi.fn();
 
 vi.mock('../context/AuthContext', () => ({
-  useAuth: () => ({ user: mockCurrentUser, logout: mockLogout }),
+  useAuth: () => ({ user: mockCurrentUser, logout: mockLogout, refresh: mockRefresh }),
 }));
 
 const mockConfirm = vi.fn().mockResolvedValue(true);
@@ -105,6 +106,13 @@ const mockApi = vi.hoisted(() => ({
   deleteRule: vi.fn(),
   previewRule: vi.fn(),
   applyRule: vi.fn(),
+  getDevices: vi.fn(),
+  signOutDevice: vi.fn(),
+  logoutEverywhere: vi.fn(),
+  changeEmail: vi.fn(),
+  changeUsername: vi.fn(),
+  assistantListMemories: vi.fn(),
+  assistantDeleteMemory: vi.fn(),
 }));
 // Vitest builds the mocked namespace from the factory's *own keys*, so the
 // Jest-era Proxy (which answered any name lazily) exposed nothing. A plain
@@ -176,6 +184,9 @@ const SALARY = {
 const BANK = { id: 5, institution_name: 'Capital One', created_at: '2026-05-31T00:00:00Z' };
 const BANK_TWO = { id: 6, institution_name: 'PNC', created_at: '2026-05-31T00:00:00Z' };
 
+const PHONE = { id: 1, device: 'iPhone', created_at: '2026-12-01T00:00:00Z', last_seen_at: '2026-12-01T00:00:00Z', current: true };
+const LAPTOP = { id: 2, device: 'Chrome on Windows', created_at: '2026-12-01T00:00:00Z', last_seen_at: '2026-12-01T00:00:00Z', current: false };
+
 /** A `/plaid/sync-status` row. Local columns only — no Plaid call behind it. */
 const statusRow = (over: Record<string, unknown> = {}) => ({
   id: BANK.id,
@@ -243,6 +254,8 @@ beforeEach(() => {
     }));
   mockApi.plaidGetItems.mockResolvedValue({ data: [BANK] });
   mockApi.getRules.mockResolvedValue({ data: [] });
+  mockApi.getDevices.mockResolvedValue({ data: [PHONE, LAPTOP] });
+  mockApi.assistantListMemories.mockResolvedValue({ data: [{ id: 3, content: 'Rent goes up in March' }] });
   mockApi.getTwoFactorStatus.mockResolvedValue({ data: { enabled: false, recovery_codes_remaining: 0 } });
   mockApi.adminGetUsers.mockResolvedValue({ data: [OTHER_USER] });
   mockApi.adminGetUsage.mockResolvedValue({ data: { days: 30, turn_cap: 150, cost_cap_usd: '3.00', users: [] } });
@@ -291,7 +304,7 @@ describe('Settings shell', () => {
   it('shows section navigation on desktop', async () => {
     await openSettings();
     const nav = await screen.findByRole('navigation', { name: 'Settings sections' });
-    ['Account', 'Preferences', 'Categories', 'Connections']
+    ['Account', 'Security', 'Your data', 'Notifications', 'Appearance', 'Connections', 'Categories', 'Rules', 'Fin', 'Help']
       .forEach(label => expect(within(nav).getByRole('button', { name: label })).toBeInTheDocument());
   });
 
@@ -410,7 +423,7 @@ describe('Settings profile', () => {
 
 describe('Settings password section', () => {
   it('is collapsed until opened, and is a real disclosure', async () => {
-    await openSettings();
+    await openSettings('Security');
     const toggle = screen.getByRole('button', { expanded: false });
     expect(screen.queryByLabelText('Current password')).not.toBeInTheDocument();
 
@@ -419,15 +432,9 @@ describe('Settings password section', () => {
     expect(screen.getByLabelText('New password')).toBeInTheDocument();
   });
 
-  it('is named Password rather than Security', async () => {
-    await openSettings();
-    expect(screen.getByText('Password')).toBeInTheDocument();
-    expect(screen.queryByText('Security')).not.toBeInTheDocument();
-  });
-
   it('changes the password', async () => {
     mockApi.changePassword.mockResolvedValue({});
-    await openSettings();
+    await openSettings('Security');
     fireEvent.click(screen.getByRole('button', { expanded: false }));
 
     fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'OldPass123' } });
@@ -439,7 +446,7 @@ describe('Settings password section', () => {
   });
 
   it('refuses a mismatched confirmation without calling the API', async () => {
-    await openSettings();
+    await openSettings('Security');
     fireEvent.click(screen.getByRole('button', { expanded: false }));
 
     fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'OldPass123' } });
@@ -455,7 +462,7 @@ describe('Settings password section', () => {
 // --- Preferences (6.0 assertions preserved) ----------------------------------
 
 describe('Settings push toggle', () => {
-  const openPreferences = () => openSettings('Preferences');
+  const openPreferences = () => openSettings('Notifications');
 
   it('is OFF when permission was granted but no subscription exists', async () => {
     mockPush.hasPushSubscription.mockResolvedValue(false);
@@ -548,12 +555,12 @@ describe('Settings categories', () => {
     expect(screen.getByRole('tab', { name: /investment/ })).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('offers no actions on a default category, and says why', async () => {
-    // Read-only server-side: defaults are seeded per user with a real
-    // `user_id`, and the API rejects writes to them with 403.
+  it('lets the user change the categories Fintrack started them with', async () => {
     await openCategories();
-    expect(await screen.findByText('Default')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Groceries actions' })).not.toBeInTheDocument();
+    expect(await screen.findByText('Groceries')).toBeInTheDocument();
+    const menu = await openRowMenu('Groceries');
+    expect(within(menu).getByRole('menuitem', { name: 'Edit' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
   });
 
   it('offers Edit and Delete on a category the user owns', async () => {
@@ -2574,16 +2581,17 @@ describe('Settings connections cross-flow', () => {
 // does not know.
 
 describe('Settings automation preference', () => {
-  const openPreferences = () => openSettings('Preferences');
+  const openRules = () => openSettings('Rules');
+  const openNotifications = () => openSettings('Notifications');
   const automationSwitch = () => screen.findByRole('switch', { name: 'Automatic categorization' });
 
-  it('reads the saved setting when Preferences opens', async () => {
-    await openPreferences();
+  it('reads the saved setting when Rules opens', async () => {
+    await openRules();
     await waitFor(() => expect(mockApi.getPreferences).toHaveBeenCalled());
     expect(await automationSwitch()).toHaveAttribute('aria-checked', 'true');
   });
 
-  it('does not request preferences before Preferences is opened', async () => {
+  it('asks for the preferences once', async () => {
     // It is one cheap read, but the section owns it — the same rule the
     // connection diagnostics follow.
     await openSettings('Connections');
@@ -2595,12 +2603,12 @@ describe('Settings automation preference', () => {
     mockApi.getPreferences.mockResolvedValue({
       data: { automatic_categorization_enabled: false, automatic_categorization_effective: false },
     });
-    await openPreferences();
+    await openRules();
     expect(await automationSwitch()).toHaveAttribute('aria-checked', 'false');
   });
 
   it('saves a change and reports it', async () => {
-    await openPreferences();
+    await openRules();
     fireEvent.click(await automationSwitch());
 
     await waitFor(() => expect(mockApi.updatePreferences).toHaveBeenCalledWith({
@@ -2615,7 +2623,7 @@ describe('Settings automation preference', () => {
     mockApi.getPreferences.mockResolvedValue({
       data: { automatic_categorization_enabled: false, automatic_categorization_effective: false },
     });
-    await openPreferences();
+    await openRules();
     fireEvent.click(await automationSwitch());
 
     await waitFor(() => expect(mockApi.updatePreferences).toHaveBeenCalledWith({
@@ -2634,7 +2642,7 @@ describe('Settings automation preference', () => {
     mockApi.getPreferences.mockResolvedValue({
       data: { automatic_categorization_enabled: false, automatic_categorization_effective: false },
     });
-    await openPreferences();
+    await openRules();
     fireEvent.click(await automationSwitch());
 
     expect(await screen.findByText(/temporarily turned off by Fintrack/i)).toBeInTheDocument();
@@ -2642,7 +2650,7 @@ describe('Settings automation preference', () => {
 
   it('puts the switch back when the save fails', async () => {
     mockApi.updatePreferences.mockRejectedValue(new Error('offline'));
-    await openPreferences();
+    await openRules();
     fireEvent.click(await automationSwitch());
 
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith('Could not save that setting'));
@@ -2653,7 +2661,7 @@ describe('Settings automation preference', () => {
 
   it('does not render an unreadable setting as off', async () => {
     mockApi.getPreferences.mockRejectedValue(new Error('boom'));
-    await openPreferences();
+    await openRules();
 
     expect(await screen.findByText(/could not load this setting/i)).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Automatic categorization' })).toBeDisabled();
@@ -2662,7 +2670,7 @@ describe('Settings automation preference', () => {
 
   it('retries a failed read without touching anything else', async () => {
     mockApi.getPreferences.mockRejectedValueOnce(new Error('boom'));
-    await openPreferences();
+    await openRules();
     await screen.findByText(/could not load this setting/i);
 
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
@@ -2677,7 +2685,7 @@ describe('Settings automation preference', () => {
     mockApi.getPreferences.mockResolvedValue({
       data: { automatic_categorization_enabled: true, automatic_categorization_effective: false },
     });
-    await openPreferences();
+    await openRules();
 
     expect(await screen.findByText(/temporarily turned off by Fintrack/i)).toBeInTheDocument();
     const control = screen.getByRole('switch', { name: 'Automatic categorization' });
@@ -2690,7 +2698,7 @@ describe('Settings automation preference', () => {
     mockApi.getPreferences.mockResolvedValue({
       data: { automatic_categorization_enabled: true, automatic_categorization_effective: false },
     });
-    await openPreferences();
+    await openRules();
     await screen.findByText(/temporarily turned off by Fintrack/i);
 
     fireEvent.click(screen.getByRole('switch', { name: 'Automatic categorization' }));
@@ -2699,7 +2707,7 @@ describe('Settings automation preference', () => {
   });
 
   it('explains the consequence in words, not only through the switch', async () => {
-    await openPreferences();
+    await openRules();
     await automationSwitch();
     expect(screen.getByText(/leaves new transactions uncategorized/i)).toBeInTheDocument();
     expect(screen.getByText(/still categorize anything yourself/i)).toBeInTheDocument();
@@ -2709,10 +2717,10 @@ describe('Settings automation preference', () => {
     mockApi.getPreferences.mockResolvedValue({
       data: { automatic_categorization_enabled: true, automatic_categorization_effective: true, budget_alerts_enabled: false },
     });
-    await openPreferences();
-    expect(await screen.findByRole('switch', { name: 'Bill reminders' })).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByRole('switch', { name: 'Budget alerts' })).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByRole('switch', { name: 'Low balance alerts' })).toHaveAttribute('aria-checked', 'false');
+    await openNotifications();
+    expect(await screen.findByRole('switch', { name: 'Bills' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('switch', { name: 'Budgets' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Low balance' })).toHaveAttribute('aria-checked', 'false');
     // New on the server: absent means its default, which is on.
     expect(screen.getByRole('switch', { name: 'Weekly summary' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByLabelText('Warn me below')).not.toBeInTheDocument();
@@ -2722,7 +2730,7 @@ describe('Settings automation preference', () => {
     mockApi.updatePreferences.mockImplementation((changes: Record<string, unknown>) => Promise.resolve({
       data: { automatic_categorization_enabled: true, automatic_categorization_effective: true, ...changes },
     }));
-    await openPreferences();
+    await openNotifications();
     fireEvent.click(await screen.findByRole('switch', { name: 'Weekly summary' }));
     await waitFor(() => expect(mockApi.updatePreferences).toHaveBeenCalledWith({ weekly_summary_enabled: false }));
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Weekly summary' })).toHaveAttribute('aria-checked', 'false'));
@@ -2733,10 +2741,10 @@ describe('Settings automation preference', () => {
     mockApi.updatePreferences.mockImplementation((changes: Record<string, unknown>) => Promise.resolve({
       data: { automatic_categorization_enabled: true, automatic_categorization_effective: true, ...changes },
     }));
-    await openPreferences();
-    fireEvent.click(await screen.findByRole('switch', { name: 'Low balance alerts' }));
+    await openNotifications();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Low balance' }));
     await waitFor(() => expect(mockApi.updatePreferences).toHaveBeenCalledWith({ low_balance_alerts_enabled: true }));
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Low balance alerts' })).toHaveAttribute('aria-checked', 'true'));
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Low balance' })).toHaveAttribute('aria-checked', 'true'));
     expect(mockToastSuccess).toHaveBeenCalledWith('Low balance alerts on');
     expect(screen.getByLabelText('Warn me below')).toHaveValue('100.00');
   });
@@ -2748,7 +2756,7 @@ describe('Settings automation preference', () => {
     mockApi.updatePreferences.mockImplementation((changes: Record<string, unknown>) => Promise.resolve({
       data: { automatic_categorization_enabled: true, automatic_categorization_effective: true, low_balance_alerts_enabled: true, ...changes },
     }));
-    await openPreferences();
+    await openNotifications();
     const field = await screen.findByLabelText('Warn me below');
     fireEvent.change(field, { target: { value: '250.5' } });
     fireEvent.blur(field);
@@ -2763,7 +2771,7 @@ describe('Settings automation preference', () => {
   });
 
   it('keeps implementation vocabulary out of the UI', async () => {
-    await openPreferences();
+    await openRules();
     await automationSwitch();
 
     const body = document.body.textContent ?? '';
@@ -2773,26 +2781,39 @@ describe('Settings automation preference', () => {
   });
 
   // --- Independence from the device switch ---------------------------------
-  it('is a separate control from push notifications', async () => {
-    await openPreferences();
-    await automationSwitch();
-
-    expect(screen.getByRole('switch', { name: 'Push notifications' })).toBeInTheDocument();
-    // Two headings, so neither reads as a sub-setting of the other.
-    expect(screen.getByRole('heading', { name: 'Automation' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Notifications' })).toBeInTheDocument();
+  it('keeps this device apart from the account-wide alerts', async () => {
+    await openNotifications();
+    expect(await screen.findByRole('heading', { name: 'This device' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Alerts' })).toBeInTheDocument();
+    expect(screen.getByText('These apply to all your devices.')).toBeInTheDocument();
   });
 
   it('does not send the device subscription to the server', async () => {
-    await openPreferences();
+    await openNotifications();
     fireEvent.click(await screen.findByRole('switch', { name: 'Push notifications' }));
 
     await waitFor(() => expect(mockPush.subscribeToPush).toHaveBeenCalled());
     expect(mockApi.updatePreferences).not.toHaveBeenCalled();
   });
 
+  it('has a switch for every kind of alert, and payday only with a plan', async () => {
+    await openNotifications();
+    for (const name of ['Bills', 'Budgets', 'Low balance', 'Savings goals', 'Weekly summary', 'New transactions', 'Bank problems', 'Money not invested yet', 'Quiet hours']) {
+      expect(await screen.findByRole('switch', { name })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('switch', { name: 'Payday' })).not.toBeInTheDocument();
+  });
+
+  it('saves when quiet hours start', async () => {
+    mockApi.updatePreferences.mockImplementation((changes: Record<string, unknown>) => Promise.resolve({ data: changes }));
+    await openNotifications();
+    fireEvent.change(await screen.findByLabelText('From'), { target: { value: '23' } });
+    await waitFor(() => expect(mockApi.updatePreferences).toHaveBeenCalledWith({ quiet_start_hour: 23 }));
+    await waitFor(() => expect(screen.getByLabelText('From')).toHaveValue('23'));
+  });
+
   it('does not touch the device subscription when saving an account setting', async () => {
-    await openPreferences();
+    await openRules();
     fireEvent.click(await automationSwitch());
 
     await waitFor(() => expect(mockApi.updatePreferences).toHaveBeenCalled());
@@ -2800,19 +2821,11 @@ describe('Settings automation preference', () => {
     expect(mockPush.unsubscribeFromPush).not.toHaveBeenCalled();
   });
 
-  it('still says the push switch is per-device', async () => {
-    await openPreferences();
-    await automationSwitch();
-    expect(screen.getByText(/applies to this device only/i)).toBeInTheDocument();
-  });
-
   // --- Accessibility and layout --------------------------------------------
-  it('exposes both switches as real switches with a touch-sized target', async () => {
-    await openPreferences();
-    await automationSwitch();
-
-    for (const name of ['Automatic categorization', 'Push notifications']) {
-      const control = screen.getByRole('switch', { name });
+  it.each([['Rules', 'Automatic categorization'], ['Notifications', 'Push notifications']])('gives %s a real switch with a touch-sized target', async (section, name) => {
+    await openSettings(section);
+    {
+      const control = await screen.findByRole('switch', { name });
       expect(control.tagName).toBe('BUTTON');
       expect(control).toHaveAttribute('aria-checked');
       expect(control.className).toMatch(/h-11/);
@@ -2820,7 +2833,7 @@ describe('Settings automation preference', () => {
   });
 
   it('announces the setting state politely', async () => {
-    await openPreferences();
+    await openRules();
     await automationSwitch();
 
     const status = screen.getAllByRole('status').find(
@@ -2832,20 +2845,80 @@ describe('Settings automation preference', () => {
 
   it('marks the switch busy while it loads', async () => {
     mockApi.getPreferences.mockReturnValue(new Promise(() => {}));
-    await openPreferences();
+    await openRules();
 
     const control = await automationSwitch();
     expect(control).toHaveAttribute('aria-busy', 'true');
     expect(control).toBeDisabled();
   });
 
-  it('renders as compact rows on a phone', async () => {
+  it('is under Rules on a phone too', async () => {
     await openSettings(undefined, 'mobile');
     const nav = await screen.findByRole('navigation', { name: 'Settings sections' });
-    fireEvent.click(within(nav).getByRole('button', { name: /^Preferences/ }));
-
+    fireEvent.click(within(nav).getByRole('button', { name: /^Rules/ }));
     expect(await automationSwitch()).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Push notifications' })).toBeInTheDocument();
+  });
+});
+
+describe('Settings: account, devices, Fin and help', () => {
+  it('lists devices and signs one out after asking', async () => {
+    await openSettings('Security');
+    expect(await screen.findByText('This device')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign out iPhone' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out Chrome on Windows' }));
+    await waitFor(() => expect(mockApi.signOutDevice).toHaveBeenCalledWith(2));
+    expect(mockLogout).not.toHaveBeenCalled();
+  });
+
+  it('signs out everywhere, this device included', async () => {
+    await openSettings('Security');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out everywhere' }));
+    await waitFor(() => expect(mockLogout).toHaveBeenCalled());
+    expect(mockApi.logoutEverywhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not sign this device out when the server did not end the others', async () => {
+    mockApi.logoutEverywhere.mockRejectedValue(new Error('offline'));
+    await openSettings('Security');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out everywhere' }));
+    await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+    expect(mockLogout).not.toHaveBeenCalled();
+  });
+
+  it('sends a link to a new email and says it is not changed yet', async () => {
+    mockApi.changeEmail.mockResolvedValue({ data: {} });
+    await openSettings();
+    fireEvent.click(screen.getByRole('button', { name: 'Change email' }));
+    fireEvent.change(screen.getByLabelText('New email'), { target: { value: 'new@example.com' } });
+    fireEvent.change(screen.getByLabelText('Your password'), { target: { value: 'OldPass123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send the link' }));
+    expect(await screen.findByText(/Open it and confirm there/)).toHaveTextContent('new@example.com');
+    expect(mockApi.changeEmail).toHaveBeenCalledWith('new@example.com', 'OldPass123');
+  });
+
+  it('shows why a username was refused, beside the field', async () => {
+    mockApi.changeUsername.mockRejectedValue({ response: { data: { detail: 'That username is taken' } } });
+    await openSettings();
+    fireEvent.click(screen.getByRole('button', { name: 'Change username' }));
+    fireEvent.change(screen.getByLabelText('New username'), { target: { value: 'someone' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('That username is taken');
+    expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it('shows what Fin remembers and forgets one on request', async () => {
+    mockApi.assistantDeleteMemory.mockResolvedValue({});
+    await openSettings('Fin');
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget: Rent goes up in March' }));
+    await waitFor(() => expect(mockApi.assistantDeleteMemory).toHaveBeenCalledWith(3));
+    await waitFor(() => expect(screen.queryByText('Rent goes up in March')).not.toBeInTheDocument());
+  });
+
+  it('answers questions and links the legal pages under Help', async () => {
+    await openSettings('Help');
+    expect(await screen.findByText('Why is a purchase missing?')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy');
+    expect(screen.getByRole('link', { name: 'Terms' })).toHaveAttribute('href', '/terms');
   });
 });
 
@@ -2888,13 +2961,13 @@ describe('Settings test notification', () => {
   it.each([[1, true], [0, false], [null, false]])('reports whether %s devices took it', async (delivered, arrived) => {
     mockPush.hasPushSubscription.mockResolvedValue(true);
     mockPush.sendTestPush.mockResolvedValue(delivered);
-    await openSettings('Preferences');
+    await openSettings('Notifications');
     fireEvent.click(await screen.findByRole('button', { name: 'Send test notification' }));
     await waitFor(() => expect(arrived ? mockToastSuccess : mockToastError).toHaveBeenCalledTimes(1));
   });
 
   it('is not offered while notifications are off', async () => {
-    await openSettings('Preferences');
+    await openSettings('Notifications');
     await screen.findAllByRole('switch');
     expect(screen.queryByRole('button', { name: 'Send test notification' })).not.toBeInTheDocument();
   });

@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { verifyEmail } from '../utils/api';
-import LogoMark from '../components/LogoMark';
+import { useAuth } from '../context/AuthContext';
+import { confirmEmailChange, verifyEmail } from '../utils/api';
+import AuthPage from '../components/AuthPage';
 
 const VerifyEmail: React.FC = () => {
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') ?? '';
+  // A new address waits for the button: mail scanners open links too.
+  const change = searchParams.get('change') === '1';
+  const { user, refresh } = useAuth();
 
-  const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
+  const [status, setStatus] = useState<'ask' | 'loading' | 'success' | 'error'>(change && token ? 'ask' : 'loading');
   const [message, setMessage] = useState('');
 
   useEffect(() => {
@@ -16,68 +20,46 @@ const VerifyEmail: React.FC = () => {
       setMessage('No verification token found in the link.');
       return;
     }
+    if (change) return;
     verifyEmail(token)
-      .then(() => setStatus('success'))
+      .then(res => {
+        setMessage(typeof res.data?.message === 'string' ? res.data.message : 'Your email is verified');
+        setStatus('success');
+      })
       .catch(err => {
         setStatus('error');
         setMessage(err.response?.data?.detail ?? 'Invalid or expired verification link.');
       });
-  }, [token]);
+  }, [token, change]);
 
+  const confirm = async () => {
+    setStatus('loading');
+    try {
+      setMessage((await confirmEmailChange(token)).data.message);
+      setStatus('success');
+      if (user) void refresh();
+    } catch (err: any) {
+      setStatus('error');
+      setMessage(err.response?.data?.detail ?? 'The server could not be reached. Open the link again to retry.');
+    }
+  };
+
+  if (status === 'ask') {
+    return (
+      <AuthPage title="Use this email?" intro="Fintrack will sign you in and write to you at this address.">
+        <button type="button" className="btn-gradient pressable w-full min-h-[48px]" onClick={() => { void confirm(); }}>Use this email</button>
+      </AuthPage>
+    );
+  }
+
+  if (status === 'loading') {
+    return <AuthPage title="Checking your link"><p role="status" className="text-sm" style={{ color: 'var(--muted)' }}>One moment…</p></AuthPage>;
+  }
+  const worked = status === 'success';
   return (
-    <div className="min-h-screen flex items-center justify-center px-4" style={{ backgroundColor: 'var(--bg)' }}>
-      <div className="w-full max-w-sm fade-in">
-        <div className="flex flex-col items-center mb-8">
-          <div className="mb-4">
-            <LogoMark size={44} title="Fintrack" />
-          </div>
-          <h1 className="text-2xl font-bold text-text" style={{ fontFamily: 'var(--font-serif)', letterSpacing: '-0.02em' }}>Email Verification</h1>
-        </div>
-
-        <div className="card p-8 text-center">
-          {status === 'loading' && (
-            <div className="flex flex-col items-center gap-3">
-              <span className="w-8 h-8 rounded-full border-2 border-t-transparent spin-slow"
-                style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }} />
-              <p className="text-muted">Verifying your email…</p>
-            </div>
-          )}
-
-          {status === 'success' && (
-            <div className="space-y-3">
-              <div className="w-14 h-14 rounded-full flex items-center justify-center mx-auto"
-                style={{ backgroundColor: 'color-mix(in oklab, var(--pos) 8%, transparent)', color: 'var(--pos)' }}>
-                <svg width="28" height="28" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              </div>
-              <p className="text-text font-semibold text-lg">Email verified!</p>
-              <p className="text-muted text-sm">Your account is now fully verified.</p>
-              <Link to="/" className="btn-gradient inline-block px-6 py-2.5 mt-2 text-sm font-semibold rounded-xl">
-                Go to Dashboard
-              </Link>
-            </div>
-          )}
-
-          {status === 'error' && (
-            <div className="space-y-3">
-              <div className="w-14 h-14 rounded-full flex items-center justify-center mx-auto"
-                style={{ backgroundColor: 'color-mix(in oklab, var(--neg) 8%, transparent)', color: 'var(--neg)' }}>
-                <svg width="28" height="28" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </div>
-              <p className="text-text font-semibold">Verification failed</p>
-              <p className="text-muted text-sm">{message}</p>
-              <Link to="/" className="inline-block text-sm font-semibold" style={{ color: 'var(--accent)' }}>
-                Go home
-              </Link>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    <AuthPage title={worked ? message : 'That did not work'} intro={worked ? undefined : message}>
+      <Link to="/" className="btn-gradient pressable w-full min-h-[48px] flex items-center justify-center">Open Fintrack</Link>
+    </AuthPage>
   );
 };
 

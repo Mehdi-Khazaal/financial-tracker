@@ -5,10 +5,10 @@ import { test, loginViaUi, ensureCategory } from './fixtures';
  * Layout probe.
  *
  * A full-page screenshot paints `position: fixed` elements wherever the
- * viewport happened to be, so the mobile dock and the segmented control appear
+ * viewport happened to be, so the mobile dock appears
  * stranded in the middle of the image. That makes a full-page capture useless
  * for answering the one question that matters on a phone — does the last card
- * clear the fixed controls — so this measures instead, and captures the bottom
+ * clear the dock — so this measures instead, and captures the bottom
  * of the scroll as a viewport shot.
  */
 
@@ -85,7 +85,7 @@ test('measure dashboard spacing and verify bottom clearance', async ({ page, req
    
   console.log('TAB STYLES', JSON.stringify(tabStyles));
 
-  // ── Phone: does the final card clear the dock and the segmented control? ────
+  // ── Phone: does the final card clear the dock? ────
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(600);
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -94,16 +94,13 @@ test('measure dashboard spacing and verify bottom clearance', async ({ page, req
   const clearance = await page.evaluate(() => {
     const last = document.querySelectorAll('main section, main > div > div');
     const lastEl = last[last.length - 1];
-    const tabs = document.querySelector('.mobile-context-tabs');
     const dock = document.querySelector('.mobile-dock');
     const r = (el: Element | null) => (el ? el.getBoundingClientRect() : null);
     const lastRect = r(lastEl);
-    const tabsRect = r(tabs);
     return {
       lastCardBottom: lastRect ? Math.round(lastRect.bottom) : null,
-      tabsTop: tabsRect ? Math.round(tabsRect.top) : null,
       dockTop: r(dock) ? Math.round(r(dock)!.top) : null,
-      gapAboveTabs: lastRect && tabsRect ? Math.round(tabsRect.top - lastRect.bottom) : null,
+      gapAboveDock: lastRect && r(dock) ? Math.round(r(dock)!.top - lastRect.bottom) : null,
       viewportHeight: window.innerHeight,
     };
   });
@@ -135,5 +132,5 @@ test('measure dashboard spacing and verify bottom clearance', async ({ page, req
   expect(overflow.filter(r => r.overflows)).toEqual([]);
 
   // The last card must finish above the floating controls, not behind them.
-  expect(clearance.gapAboveTabs === null || clearance.gapAboveTabs >= 0).toBeTruthy();
+  expect(clearance.gapAboveDock).toBeGreaterThanOrEqual(0);
 });

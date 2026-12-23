@@ -23,10 +23,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Iterable, Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from models.database import Account, RecurringTransaction, Transaction, Transfer, utc_now
+from models.database import Account, ExpectedRefund, RecurringTransaction, Transaction, Transfer, utc_now
 from routers import plaid_router as facade
 from routers.plaid_router import PLAID_TO_ACCOUNT_TYPE
 from routers.plaid_router.models import PlaidItem
@@ -270,10 +270,17 @@ def _user_state(db: Session, rows: list[Transaction]) -> dict[int, tuple]:
     ).filter(RecurringTransaction.last_transaction_id.in_(ids)):
         recurring[row_id].append(recurring_id)
 
+    refunds = {
+        row_id for pair in db.query(ExpectedRefund.transaction_id, ExpectedRefund.refund_transaction_id).filter(
+            or_(ExpectedRefund.transaction_id.in_(ids), ExpectedRefund.refund_transaction_id.in_(ids)),
+        ) for row_id in pair
+    }
+
     signatures = {}
     for row in rows:
         bank_names = {_fold(row.original_description), _fold(row.plaid_merchant_name)} - {''}
-        user_description = row.description if (
+        # A name from one of the user's rules is given again by the rule.
+        user_description = row.description if row.description_source is None and (
             row.description_edited or (bank_names and _fold(row.description) not in bank_names)
         ) else None
         signatures[row.id] = (
@@ -286,6 +293,9 @@ def _user_state(db: Session, rows: list[Transaction]) -> dict[int, tuple]:
             row.one_off,
             tuple((split.category_id, str(split.amount), split.note) for split in row.splits),
             tuple(row.collection_ids),
+            row.note,
+            tuple(row.tags),
+            row.id in refunds,
             transfers.get(row.id),
             tuple(sorted(recurring.get(row.id, []))),
         )

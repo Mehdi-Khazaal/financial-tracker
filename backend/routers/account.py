@@ -23,9 +23,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from models.auth import AuthFailure, RecoveryCode, User
+from models.auth import AuthFailure, RecoveryCode, User, UserSession
 from models.database import (
     Account,
     AccountBalanceSnapshot,
@@ -63,14 +63,17 @@ from models.database import (
     RecurringTransaction,
     SavingsGoal,
     SavingsGoalAllocation,
+    ExpectedRefund,
+    Tag,
     TaxFolderChoice,
     Transaction,
     TransactionSplit,
+    TransactionTag,
     Transfer,
     UserPreferences,
     get_db,
 )
-from models.push import PushSubscription
+from models.push import HeldPush, PushSubscription
 from routers import plaid_router
 from routers.plaid_router.models import PlaidItem
 from utils.auth import clear_auth_cookies, get_current_user, verify_password
@@ -95,6 +98,9 @@ EXPORTED_MODELS = {
         Category,
         Transaction,
         TransactionSplit,
+        Tag,
+        TransactionTag,
+        ExpectedRefund,
         Transfer,
         InvestmentTrade,
         PayrollContribution,
@@ -133,6 +139,8 @@ EXCLUDED_TABLES = {
     AuthFailure.__tablename__: "login-throttle security bookkeeping, keyed by an identifier rather than a user",
     RecoveryCode.__tablename__: "hashed authentication recovery secrets",
     PushSubscription.__tablename__: "push endpoints and encryption keys are delivery credentials",
+    HeldPush.__tablename__: "alerts waiting a few hours for quiet hours to end",
+    UserSession.__tablename__: "sign-in state; its token identifiers are credentials",
     AssistantPendingAction.__tablename__: "short-lived confirmation tokens and pending session state",
     AssistantUsageDaily.__tablename__: "internal rate-limit and cost-accounting bookkeeping",
     AssistantSpendDaily.__tablename__: "the service's own spending per day, not owned by a user",
@@ -266,6 +274,9 @@ def build_export(db: Session, user: User) -> dict:
         "categories": _owned_rows(db, Category, uid, Category.id),
         "transactions": _owned_rows(db, Transaction, uid, Transaction.transaction_date, Transaction.id),
         "transaction_splits": _owned_rows(db, TransactionSplit, uid, TransactionSplit.transaction_id, TransactionSplit.id),
+        "tags": _owned_rows(db, Tag, uid, Tag.id),
+        "transaction_tags": _owned_rows(db, TransactionTag, uid, TransactionTag.transaction_id, TransactionTag.tag_id),
+        "expected_refunds": _owned_rows(db, ExpectedRefund, uid, ExpectedRefund.id),
         "transfers": _owned_rows(db, Transfer, uid, Transfer.id),
         "investment_trades": _owned_rows(db, InvestmentTrade, uid, InvestmentTrade.id),
         "payroll_contributions": _owned_rows(db, PayrollContribution, uid, PayrollContribution.id),
@@ -348,10 +359,10 @@ def export_transactions_csv(
         query = query.filter(search_clause(search))
     if uncategorized:
         query = query.filter(Transaction.category_id.is_(None))
-    rows = query.order_by(Transaction.transaction_date, Transaction.id).all()
+    rows = query.options(selectinload(Transaction.tag_links)).order_by(Transaction.transaction_date, Transaction.id).all()
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["date", "account", "category", "amount", "description", "merchant", "source"])
+    writer.writerow(["date", "account", "category", "amount", "description", "merchant", "source", "note", "tags"])
     for row in rows:
         writer.writerow([
             row.transaction_date.isoformat(),
@@ -361,6 +372,8 @@ def export_transactions_csv(
             _csv_safe(row.description or ""),
             _csv_safe(row.plaid_merchant_name or ""),
             "bank" if row.plaid_tx_id else "manual",
+            _csv_safe(row.note or ""),
+            _csv_safe(", ".join(row.tags)),
         ])
     logger.info("account_export %s", kv(user_id=current_user.id, format="csv", rows=len(rows)))
     stamp = date.today().isoformat()

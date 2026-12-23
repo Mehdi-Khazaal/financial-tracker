@@ -10,9 +10,8 @@ from sqlalchemy.orm import Session
 
 from models.auth import User
 from models.database import get_db
-from services import login_throttle
-from services import two_factor
-from utils.auth import get_current_user, set_auth_cookies, verify_password
+from services import login_throttle, sessions, two_factor
+from utils.auth import get_current_user, verify_password
 from utils.limiter import limiter
 from utils.logging import get_logger, kv
 
@@ -89,9 +88,8 @@ def two_factor_enable(request: Request, body: CodeBody, response: Response, db: 
         db.rollback()
         raise HTTPException(status_code=400, detail="That code didn't match. Check the time on your phone and try the newest code.")
     # Anyone already signed in elsewhere got in with the password alone.
-    current_user.session_version = (current_user.session_version or 0) + 1
-    db.commit()
-    set_auth_cookies(response, current_user.id, current_user.session_version)
+    sessions.revoke_all(db, current_user)
+    sessions.start(db, response, current_user, request.headers.get("user-agent"))
     logger.info("two_factor_enabled %s", kv(user_id=current_user.id))
     return CodesOut(recovery_codes=codes)
 
@@ -150,7 +148,7 @@ def login_two_factor(request: Request, body: ChallengeBody, response: Response, 
     db.commit()
     login_throttle.clear(db, key)
     login_throttle.clear(db, payload.get("ident") or "")
-    set_auth_cookies(response, user.id, user.session_version)
+    sessions.start(db, response, user, request.headers.get("user-agent"))
     logger.info("login_two_factor %s", kv(user_id=user.id, method=method))
     remaining = two_factor.remaining_recovery_codes(db, user) if method == "recovery" else None
     return {"message": "Logged in successfully", "recovery_codes_remaining": remaining}

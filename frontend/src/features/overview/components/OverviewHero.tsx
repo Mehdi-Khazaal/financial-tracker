@@ -3,11 +3,10 @@ import CountUp from '../../../components/CountUp';
 import Sparkline from '../../../components/Sparkline';
 import { InfoHint } from '../../analytics/components/AnalyticsPrimitives';
 import { dollars, signedPercent } from '../../analytics/format';
-
-/** A balance can be negative; `dollars` drops the sign. */
-const signedDollars = (value: number) => (value < 0 ? '−' : '') + dollars(Math.abs(value));
+import NetWorthPartsLine from '../../portfolio/components/NetWorthPartsLine';
+import type { NetWorthParts } from '../../portfolio/calculations/wealth';
 import type { MonthActivity, SpendingComparison } from '../types';
-import type { NetWorthParts, NetWorthTrend } from '../useOverviewModel';
+import type { NetWorthTrend } from '../useOverviewModel';
 
 /**
  * The net-worth hero.
@@ -117,15 +116,7 @@ const OverviewHero: React.FC<Props> = ({
 
           {/* What the number is made of. Suppressed when nothing is held,
               because then it is all accounts. */}
-          {worth === 'ready' && parts != null && (
-            <p className="font-mono tabular-nums text-xs mt-1" style={{ color: 'var(--dim)' }}>
-              {[
-                `${signedDollars(parts.accounts)} in accounts`,
-                parts.holdings !== 0 ? `${dollars(parts.holdings)} in holdings` : null,
-                parts.retirement !== 0 ? `${dollars(parts.retirement)} ${parts.retirementLabel}` : null,
-              ].filter(Boolean).join(' · ')}
-            </p>
-          )}
+          {worth === 'ready' && <NetWorthPartsLine parts={parts} />}
         </div>
 
         {worth === 'ready' && sparkValues.length > 1 && (

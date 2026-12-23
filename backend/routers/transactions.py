@@ -1,25 +1,31 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Query
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import func, or_
 from typing import List, Optional
 from datetime import date
 from decimal import Decimal
-from models.database import get_db, CollectionTransaction, Transaction
+from models.database import get_db, CollectionTransaction, Tag, Transaction, TransactionTag
 from models.auth import User
 from models.schemas import (
     MarkTransferRequest, MarkTransferResponse, TransactionCollectionsUpdate, TransactionCreate,
-    TransactionResponse, TransactionSplitsUpdate, TransactionUpdate, TransferSuggestionResponse,
+    TransactionResponse, TransactionSplitsUpdate, TransactionTagsUpdate, TransactionUpdate, TransferSuggestionResponse,
 )
 from services import goal_spending
 from services import collections as collection_service
 from services import splits as split_service
+from services import tags as tag_service
 from services import transfer_suggestions
 from services.ledger import LedgerResourceNotFound, LedgerService
 from utils.auth import get_current_user
 from utils.etag import body_etag, check_etag
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
+
+
+class TagOut(BaseModel):
+    name: str
+    count: int
 
 _ROWS = TypeAdapter(List[TransactionResponse])
 
@@ -34,6 +40,9 @@ def search_clause(text: str):
         Transaction.description.ilike(needle, escape="\\"),
         Transaction.plaid_merchant_name.ilike(needle, escape="\\"),
         Transaction.merchant_key.ilike(needle, escape="\\"),
+        Transaction.original_description.ilike(needle, escape="\\"),
+        Transaction.note.ilike(needle, escape="\\"),
+        Transaction.tag_links.any(TransactionTag.tag.has(Tag.name.ilike(needle, escape="\\"))),
     )
 
 
@@ -114,10 +123,10 @@ def get_transactions(
                 CollectionTransaction.user_id == current_user.id,
             )
         ))
-    # Split lines and collection links ride along in one extra query each for
+    # Split lines, collection links and tags ride along in one extra query each for
     # the whole page, so the client needs no request per row.
     rows = (
-        q.options(selectinload(Transaction.splits), selectinload(Transaction.collection_links))
+        q.options(selectinload(Transaction.splits), selectinload(Transaction.collection_links), selectinload(Transaction.tag_links))
         .order_by(Transaction.transaction_date.desc(), Transaction.created_at.desc())
         .offset(skip)
         .limit(limit)
@@ -134,6 +143,12 @@ def get_transactions(
     if check_etag(request, etag):
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/json", headers=headers)
+
+
+@router.get("/tags", response_model=List[TagOut])
+def list_tags(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Every tag in use, most used first."""
+    return [TagOut(name=name, count=count) for name, count in tag_service.listed(db, current_user.id)]
 
 
 @router.get("/transfer-suggestions", response_model=List[TransferSuggestionResponse])
@@ -258,6 +273,20 @@ def set_collections(transaction_id: int, body: TransactionCollectionsUpdate, db:
     except collection_service.CardPaymentNotAllowed as error:
         db.rollback()
         raise HTTPException(status_code=422, detail="Card payments can't go in a collection.") from error
+    db.refresh(tx)
+    return tx
+
+
+@router.put("/{transaction_id}/tags", response_model=TransactionResponse)
+def set_tags(transaction_id: int, body: TransactionTagsUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Give the transaction exactly these tags (an empty list removes them all)."""
+    tx = _own_transaction(db, current_user.id, transaction_id)
+    try:
+        tag_service.set_for_transaction(db, current_user.id, tx, body.tags)
+        db.commit()
+    except tag_service.InvalidTag as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.refresh(tx)
     return tx
 

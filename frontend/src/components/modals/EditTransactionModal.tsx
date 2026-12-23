@@ -5,7 +5,7 @@ import AmountInput from '../AmountInput';
 import { linkToNewRule } from '../../lib/deepLinks';
 import {
   updateTransaction, deleteTransaction, getTransaction, getAccounts, getCategories, cleanDescription,
-  getCollections, createCollection, setTransactionCollections, getSavingsGoals,
+  getCollections, createCollection, setTransactionCollections, setTransactionTags, getSavingsGoals,
 } from '../../utils/api';
 import { Transaction, Account, Category, Collection, SavingsGoal } from '../../types';
 import { buildClassificationContext, classifyTransaction } from '../../features/analytics/calculations/transactions';
@@ -18,9 +18,11 @@ import { accountOptionLabel } from './accountOptions';
 import SplitEditor from '../../features/transactions/components/SplitEditor';
 import PayFromGoalForm from '../../features/goals/components/PayFromGoalForm';
 import TransactionGoals from '../../features/goals/components/TransactionGoals';
+import TagEditor from '../../features/transactions/components/TagEditor';
+import ExpectRefund from '../../features/refunds/components/ExpectRefund';
 import OneOffToggle from '../../features/transactions/components/OneOffToggle';
 import { CategoryChips, DirectionToggle } from '../../features/transactions/components/TransactionFormFields';
-import { dollars } from '../../features/analytics/format';
+import { MINUS, dollars } from '../../features/analytics/format';
 
 /**
  * One transaction: its details, the two ways to change it (edit, split), and
@@ -47,7 +49,7 @@ interface Props {
 }
 
 type Step = 'view' | 'edit' | 'split' | 'goal';
-type Field = 'category' | 'account' | 'date';
+type Field = 'category' | 'account' | 'date' | 'note';
 
 interface Draft {
   type: 'income' | 'expense';
@@ -56,6 +58,7 @@ interface Draft {
   categoryId: string;
   description: string;
   date: string;
+  note: string;
 }
 
 /** The description as the user typed it: no bank prefix, and empty rather than a placeholder. */
@@ -68,6 +71,7 @@ const draftFrom = (tx: Transaction): Draft => ({
   categoryId: tx.category_id ? String(tx.category_id) : '',
   description: editableDescription(tx.description),
   date: tx.transaction_date,
+  note: tx.note ?? '',
 });
 
 const toCents = (value: number) => Math.round(value * 100);
@@ -87,6 +91,8 @@ function changesFrom(tx: Transaction, draft: Draft): Record<string, unknown> {
   const description = draft.description.trim();
   if (description !== editableDescription(tx.description)) changes.description = description || null;
   if (draft.date !== tx.transaction_date) changes.transaction_date = draft.date;
+  const note = draft.note.trim();
+  if (note !== (tx.note ?? '')) changes.note = note || null;
   return changes;
 }
 
@@ -320,6 +326,19 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
     }
   };
 
+  const saveTags = async (tags: string[]) => {
+    if (!tx) return false;
+    try {
+      const res = await setTransactionTags(tx.id, tags);
+      setCurrent({ ...tx, ...res.data });
+      onSuccess();
+      return true;
+    } catch (err) {
+      toast.error(errorText(err, 'Could not save the tags'));
+      return false;
+    }
+  };
+
   const title = step === 'edit' ? 'Edit transaction' : step === 'split' ? 'Split transaction' : step === 'goal' ? 'Pay from a goal' : 'Transaction';
   const stepClass = direction === 'back' ? 'sheet-step-back' : 'sheet-step-forward';
   const splits = tx?.splits ?? [];
@@ -371,11 +390,16 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
         <div className="pb-5">
           <p className="text-[2rem] leading-none font-semibold tracking-tight tabular-nums"
             style={{ color: income ? 'var(--pos)' : 'var(--fg)' }}>
-            {income ? '+' : amount < 0 ? '-' : ''}{dollars(Math.abs(amount))}
+            {income ? '+' : amount < 0 ? MINUS : ''}{dollars(Math.abs(amount))}
           </p>
           <p className="mt-2.5 text-base font-medium break-words" style={{ color: description ? 'var(--fg)' : 'var(--dim)' }}>
             {description || 'No description'}
           </p>
+          {tx.description_source === 'rule' && tx.original_description && (
+            <p className="mt-1 text-xs break-words" style={{ color: 'var(--muted)' }}>
+              Named by your rule. The bank says “{cleanDescription(tx.original_description)}”.
+            </p>
+          )}
         </div>
 
         <div>
@@ -402,6 +426,9 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
           <DetailRow label="Counts as">
             <span style={{ color: typeLabel === 'Income' ? 'var(--pos)' : 'var(--fg)' }}>{typeLabel}</span>
           </DetailRow>
+          <DetailRow label="Note" onClick={() => openEdit('note')} actionLabel={tx.note ? `Note: ${tx.note}. Change` : 'Add a note'}>
+            <span className="break-words min-w-0" style={{ color: tx.note ? 'var(--fg)' : 'var(--dim)' }}>{tx.note || 'Add a note'}</span>
+          </DetailRow>
         </div>
 
         {hasSplit && (
@@ -424,6 +451,10 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
             </ul>
           </section>
         )}
+
+        <div className="mt-6">
+          <TagEditor key={tx.id} tags={tx.tags ?? []} onSave={saveTags} />
+        </div>
 
         {/* Collections: a trip, a holiday… Card payments are not spending, so they can't join one. */}
         {ctx && classifyTransaction(tx, ctx) !== 'card-payment' && (
@@ -448,6 +479,8 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
           />
         )}
 
+        {ctx && classifyTransaction(tx, ctx) === 'expense' && Number(tx.amount) < 0 && <ExpectRefund transaction={tx} />}
+
         {ctx && (
           <OneOffToggle transaction={tx} history={history} ctx={ctx} onSaved={onSuccess} />
         )}
@@ -461,7 +494,7 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
             className="w-full mt-2 flex items-center justify-between gap-3 text-sm font-medium pressable text-left"
             style={{ color: 'var(--accent)', minHeight: 44 }}
           >
-            <span className="min-w-0 truncate">Always file “{description}” as…</span>
+            <span className="min-w-0 truncate">Always file or rename “{description}”…</span>
             <span aria-hidden="true">→</span>
           </button>
         )}
@@ -516,6 +549,12 @@ const EditTransactionModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, tra
         <div>
           <label className="form-label" htmlFor="tx-edit-date">Date</label>
           <input id="tx-edit-date" type="date" value={draft.date} onChange={e => patch({ date: e.target.value })} className="input-dark" required />
+        </div>
+
+        <div>
+          <label className="form-label" htmlFor="tx-edit-note">Note</label>
+          <textarea id="tx-edit-note" rows={3} maxLength={500} value={draft.note} onChange={e => patch({ note: e.target.value })}
+            className="input-dark resize-none" placeholder="Anything worth remembering" />
         </div>
       </form>
     );

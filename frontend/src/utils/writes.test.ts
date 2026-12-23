@@ -1,6 +1,6 @@
 import api, {
   addToCollection, clearReadCache, createBudget, deleteTransaction, fetchAllTransactions, getAccounts, getBudgetProgress,
-  getCategories, getLoans, getSavingsGoals, updateTransaction, SESSION_ENDED_EVENT,
+  getCategories, getLoans, getRefunds, getSavingsGoals, setTransactionTags, stopExpectingRefund, updateTransaction, SESSION_ENDED_EVENT,
 } from './api';
 import { peekRead } from './readCache';
 
@@ -59,6 +59,20 @@ it('files a row in place and keeps the balances, but not the budgets or goals', 
   expect(held('accounts')).toBe(true);
   expect(held('budget-progress')).toBe(false);
   expect(held('savings-goals')).toBe(false);
+});
+
+it('a tag stays in place; a refund being waited for touches only its own list', async () => {
+  server(row(2, { tags: ['trip'] }));
+  await loadAll();
+  await getRefunds();
+  await setTransactionTags(2, ['trip']);
+  expect(ledger()[1].tags).toEqual(['trip']);
+  expect(held('accounts')).toBe(true);
+
+  await getRefunds();
+  await stopExpectingRefund(4);
+  expect(held('refunds')).toBe(false);
+  expect(held('transactions:all')).toBe(true);
 });
 
 it('an amount changes the balances too, and a new date moves the row to its place', async () => {

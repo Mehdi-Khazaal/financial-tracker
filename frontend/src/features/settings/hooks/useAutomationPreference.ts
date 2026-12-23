@@ -27,22 +27,35 @@ export type AutomationState = 'loading' | 'on' | 'off' | 'unavailable' | 'error'
  * switch's extra states — but they share its loading and error state, since
  * one answer covers them all.
  */
-export type AlertKind = 'bill_reminders_enabled' | 'budget_alerts_enabled' | 'low_balance_alerts_enabled' | 'weekly_summary_enabled';
+const ON_BY_DEFAULT = {
+  bill_reminders_enabled: true,
+  budget_alerts_enabled: true,
+  weekly_summary_enabled: true,
+  sync_alerts_enabled: true,
+  connection_alerts_enabled: true,
+  goal_alerts_enabled: true,
+  idle_cash_alerts_enabled: true,
+  quiet_hours_enabled: true,
+  low_balance_alerts_enabled: false,
+};
 
-export interface AlertSettings {
-  bill_reminders_enabled: boolean;
-  budget_alerts_enabled: boolean;
-  low_balance_alerts_enabled: boolean;
-  weekly_summary_enabled: boolean;
+export interface AlertSettings extends Record<keyof typeof ON_BY_DEFAULT, boolean> {
+  /** Null without a paycheck plan: there is no payday to announce. */
+  payday_alerts_enabled: boolean | null;
+  quiet_start_hour: number;
+  quiet_end_hour: number;
   /** Decimal string, as the server sends it. */
   low_balance_threshold: string;
 }
 
+/** Every switch on the Notifications page. */
+export type AlertKind = keyof typeof ON_BY_DEFAULT | 'payday_alerts_enabled';
+
 export const ALERT_DEFAULTS: AlertSettings = {
-  bill_reminders_enabled: true,
-  budget_alerts_enabled: true,
-  low_balance_alerts_enabled: false,
-  weekly_summary_enabled: true,
+  ...ON_BY_DEFAULT,
+  payday_alerts_enabled: null,
+  quiet_start_hour: 22,
+  quiet_end_hour: 8,
   low_balance_threshold: '100.00',
 };
 
@@ -60,23 +73,26 @@ export interface UseAutomationPreference {
   toggleAlert: (kind: AlertKind) => Promise<void>;
   /** Saves a new low-balance threshold; resolves to an error message or null. */
   setThreshold: (value: string) => Promise<string | null>;
+  setQuietHour: (which: 'quiet_start_hour' | 'quiet_end_hour', hour: number) => Promise<void>;
 }
 
-interface PreferencesPayload {
+type PreferencesPayload = Partial<Omit<AlertSettings, 'low_balance_threshold'>> & {
   automatic_categorization_enabled?: boolean;
   automatic_categorization_effective?: boolean;
-  bill_reminders_enabled?: boolean;
-  budget_alerts_enabled?: boolean;
-  low_balance_alerts_enabled?: boolean;
-  weekly_summary_enabled?: boolean;
   low_balance_threshold?: string | number;
-}
+};
 
 const ALERT_LABELS: Record<AlertKind, string> = {
-  bill_reminders_enabled: 'Bill reminders',
+  bill_reminders_enabled: 'Bill alerts',
   budget_alerts_enabled: 'Budget alerts',
   low_balance_alerts_enabled: 'Low balance alerts',
   weekly_summary_enabled: 'Weekly summary',
+  sync_alerts_enabled: 'New transaction alerts',
+  connection_alerts_enabled: 'Bank problem alerts',
+  goal_alerts_enabled: 'Savings goal alerts',
+  idle_cash_alerts_enabled: 'Uninvested money alerts',
+  payday_alerts_enabled: 'Payday alerts',
+  quiet_hours_enabled: 'Quiet hours',
 };
 
 export function useAutomationPreference(): UseAutomationPreference {
@@ -89,13 +105,10 @@ export function useAutomationPreference(): UseAutomationPreference {
 
   const apply = useCallback((data: PreferencesPayload) => {
     // An older server without the alert fields is not claiming they are off.
-    setAlerts({
-      bill_reminders_enabled: data.bill_reminders_enabled ?? ALERT_DEFAULTS.bill_reminders_enabled,
-      budget_alerts_enabled: data.budget_alerts_enabled ?? ALERT_DEFAULTS.budget_alerts_enabled,
-      low_balance_alerts_enabled: data.low_balance_alerts_enabled ?? ALERT_DEFAULTS.low_balance_alerts_enabled,
-      weekly_summary_enabled: data.weekly_summary_enabled ?? ALERT_DEFAULTS.weekly_summary_enabled,
-      low_balance_threshold: data.low_balance_threshold != null ? String(data.low_balance_threshold) : ALERT_DEFAULTS.low_balance_threshold,
-    });
+    const given = Object.fromEntries(Object.keys(ALERT_DEFAULTS)
+      .map(key => [key, data[key as keyof AlertSettings]])
+      .filter(([, value]) => value != null));
+    setAlerts({ ...ALERT_DEFAULTS, ...given, low_balance_threshold: String(given.low_balance_threshold ?? ALERT_DEFAULTS.low_balance_threshold) });
     const stored = data.automatic_categorization_enabled === true;
     // Absent rather than false: an older server that does not send the
     // effective field is not claiming the feature is off.
@@ -174,6 +187,19 @@ export function useAutomationPreference(): UseAutomationPreference {
     }
   }, [apply, toast]);
 
+  const setQuietHour = useCallback(async (which: 'quiet_start_hour' | 'quiet_end_hour', hour: number) => {
+    setBusy(true);
+    try {
+      const response = await updatePreferences({ [which]: hour });
+      apply(response.data ?? {});
+      toast.success('Quiet hours saved');
+    } catch {
+      toast.error('Could not save that setting');
+    } finally {
+      setBusy(false);
+    }
+  }, [apply, toast]);
+
   return {
     state,
     enabled,
@@ -184,5 +210,6 @@ export function useAutomationPreference(): UseAutomationPreference {
     alerts,
     toggleAlert,
     setThreshold,
+    setQuietHour,
   };
 }

@@ -276,6 +276,14 @@ def test_the_response_carries_nothing_but_preferences(client, auth_headers):
         "low_balance_alerts_enabled",
         "low_balance_threshold",
         "weekly_summary_enabled",
+        "sync_alerts_enabled",
+        "connection_alerts_enabled",
+        "goal_alerts_enabled",
+        "idle_cash_alerts_enabled",
+        "payday_alerts_enabled",
+        "quiet_hours_enabled",
+        "quiet_start_hour",
+        "quiet_end_hour",
     }
 
 

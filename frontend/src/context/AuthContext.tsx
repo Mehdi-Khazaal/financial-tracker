@@ -3,6 +3,7 @@ import {
   login as apiLogin, signup as apiSignup, logout as apiLogout, getMe, loginTwoFactor as apiLoginTwoFactor,
   clearReadCache, SESSION_ENDED_EVENT,
 } from '../utils/api';
+import { keepAppBadge, setAppBadge } from '../utils/appBadge';
 import { OWNER_KEY, eraseDeviceCopy, keepDeviceCopy, openDeviceCopy } from '../utils/deviceCopy';
 import { retryFailedReads } from '../utils/readCache';
 import { setQueueUser } from '../utils/mutationQueue';
@@ -33,6 +34,8 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType>({} as AuthContextType);
 
 /** Seconds between tries while the server cannot be reached. A cold start takes up to a minute. */
+/** Set while a sign-out still has to reach the server. */
+const SIGN_OUT_KEY = 'ft_sign_out';
 const RETRY_SECONDS = [2, 4, 8, 15, 30];
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -58,8 +61,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const owner = localStorage.getItem(OWNER_KEY);
     if ((userRef.current && userRef.current.id !== next.id) || (owner && owner !== String(next.id))) {
       clearReadCache();
+      setAppBadge(0);
       void eraseDeviceCopy();
     }
+    localStorage.removeItem(SIGN_OUT_KEY);
     setUser(next);
     setConfirmed(next);
     setConnection('ready');
@@ -70,6 +75,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.clearTimeout(timer.current);
     setQueueUser(null);
     clearReadCache();
+    setAppBadge(0);
     setUser(null);
     setConfirmed(null);
     setConnection('ready');
@@ -80,6 +86,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const mine = ++generation.current;
     window.clearTimeout(timer.current);
     try {
+      if (localStorage.getItem(SIGN_OUT_KEY)) {
+        // Signed out here while the server could not be told. Tell it first.
+        await apiLogout().catch(err => { if (err?.response?.status !== 401) throw err; });
+        if (generation.current !== mine) return;
+        localStorage.removeItem(SIGN_OUT_KEY);
+        void end();
+        return;
+      }
       const res = await getMe();
       if (generation.current !== mine) return;
       accept(res.data);
@@ -88,7 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (generation.current !== mine) return;
       // Only a 401 means signed out. A server that is waking up, an error page
       // or no network says nothing about the session, so keep asking.
-      if (err?.response?.status === 401) { void end(); return; }
+      if (err?.response?.status === 401) { localStorage.removeItem(SIGN_OUT_KEY); void end(); return; }
       setConnection('unreachable');
       const seconds = RETRY_SECONDS[Math.min(attempt.current, RETRY_SECONDS.length - 1)];
       attempt.current += 1;
@@ -108,7 +122,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Show the last Overview at once; the session is checked at the same time,
     // and a rejected one takes it down again (`end`).
     let live = true;
-    void openDeviceCopy().then(saved => {
+    if (!localStorage.getItem(SIGN_OUT_KEY)) void openDeviceCopy().then(saved => {
       if (live && saved && !userRef.current && localStorage.getItem(OWNER_KEY) === String(saved.id)) setUser(saved);
     }).catch(() => {});
     void check();
@@ -133,7 +147,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!confirmed) return undefined;
     setQueueUser(confirmed.id, true);
-    return keepDeviceCopy(confirmed);
+    const stopCopy = keepDeviceCopy(confirmed);
+    const stopBadge = keepAppBadge();
+    return () => { stopCopy(); stopBadge(); };
   }, [confirmed]);
 
   // Entries waiting to be sent are shown before the session is confirmed, but
@@ -175,8 +191,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Off this device first: the request can take a minute on a waking server.
     clearReadCache();
     await eraseDeviceCopy();
-    await apiLogout().catch(() => {});
+    let told = true;
+    await apiLogout().catch(err => { told = err?.response?.status === 401; });
+    // The cookies are still good, and only the server can remove them. Without
+    // this a reload would sign the person back in.
+    if (!told) localStorage.setItem(SIGN_OUT_KEY, '1');
     await end();
+    if (!told) void check();
   };
 
   return (

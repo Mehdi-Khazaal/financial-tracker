@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { MonthSnapshot } from '../../../types';
 import type { NetWorthBreakdown } from '../calculations/wealth';
+import NetWorthPartsLine from './NetWorthPartsLine';
 import Sparkline from '../../../components/Sparkline';
 import { InfoHint } from '../../analytics/components/AnalyticsPrimitives';
 import { dollars, signedPercent } from '../../analytics/format';
@@ -62,11 +63,7 @@ const NetWorthTrend: React.FC<Props> = ({ snapshots, wealth }) => {
             <p className="value-display" style={{ fontSize: 'clamp(1.8rem, 4vw, 2.6rem)' }}>
               {dollars(range.current)}
             </p>
-            {wealth && wealth.holdingCount > 0 && (
-              <p className="font-mono tabular-nums text-[11px] mt-1.5" style={{ color: 'var(--dim)' }}>
-                {wealth.accounts < 0 ? '−' : ''}{dollars(Math.abs(wealth.accounts))} in accounts · {dollars(wealth.holdings)} in holdings
-              </p>
-            )}
+            <NetWorthPartsLine parts={wealth?.parts} />
           </div>
 
           {ranges.length > 1 && (

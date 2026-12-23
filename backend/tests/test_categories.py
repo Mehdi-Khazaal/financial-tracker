@@ -147,22 +147,27 @@ def test_a_system_category_is_listed(client, auth_headers, system_category):
     assert any(c["id"] == system_category.id for c in listed)
 
 
-def test_a_system_category_cannot_be_updated(client, auth_headers, system_category, db_session):
+def test_a_default_category_can_be_renamed_and_recoloured(client, auth_headers, system_category, db_session):
     response = client.put(
         f"/categories/{system_category.id}",
-        json={"name": "Renamed"},
+        json={"name": "Food shop", "color": "#112233"},
         headers=auth_headers,
     )
-    assert response.status_code == 403
+    assert response.status_code == 200
     db_session.expire_all()
-    assert db_session.query(Category).filter_by(id=system_category.id).one().name == "Groceries"
+    row = db_session.query(Category).filter_by(id=system_category.id).one()
+    assert (row.name, row.color, row.is_system) == ("Food shop", "#112233", True)
 
 
-def test_a_system_category_cannot_be_deleted(client, auth_headers, system_category, db_session):
-    response = client.delete(f"/categories/{system_category.id}", headers=auth_headers)
-    assert response.status_code == 403
+def test_a_default_category_can_be_deleted_but_the_transfer_one_cannot(client, auth_headers, system_category, db_session, user):
+    category_id = system_category.id
+    transfer = Category(user_id=user.id, name="Transfer", type="transfer", color="#7880a0", is_system=True, system_key="Transfer")
+    db_session.add(transfer)
+    db_session.commit()
+    assert client.delete(f"/categories/{transfer.id}", headers=auth_headers).status_code == 403
+    assert client.delete(f"/categories/{category_id}", headers=auth_headers).status_code == 204
     db_session.expire_all()
-    assert db_session.query(Category).filter_by(id=system_category.id).one_or_none() is not None
+    assert db_session.query(Category).filter_by(id=category_id).one_or_none() is None
 
 
 def test_a_user_category_can_be_updated(client, auth_headers, category, db_session):

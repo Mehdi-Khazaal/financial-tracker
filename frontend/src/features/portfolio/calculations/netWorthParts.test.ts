@@ -1,6 +1,6 @@
-import type { Account } from '../../types';
-import { netWorthParts } from './useOverviewModel';
-import { netWorthFromAccounts } from '../accounts/calculations/totals';
+import type { Account } from '../../../types';
+import { netWorthParts } from './wealth';
+import { netWorthFromAccounts } from '../../accounts/calculations/totals';
 
 const account = (over: Partial<Account>): Account => ({
   id: 1, user_id: 1, name: 'Spend', type: 'checking', balance: 693.28, credit_limit: null, currency: 'USD',

@@ -1411,7 +1411,8 @@ def _t_list_rules(db: Session, user: User, **_) -> dict:
             {
                 "id": r.id,
                 "when": f"{r.field} {'matches regex' if r.match_type == 'regex' else 'contains'} \"{r.pattern}\"",
-                "category": names.get(r.category_id, "Unknown"),
+                "category": names.get(r.category_id, "Unknown") if r.category_id else None,
+                "shows_as": r.rename_to,
                 "priority": r.priority,
                 "active": bool(r.is_active),
                 "times_applied": int(r.applied_count or 0),
@@ -1441,7 +1442,15 @@ def _t_get_alert_settings(db: Session, user: User, **_) -> dict:
         "low_balance_threshold": _jsonable(threshold),
         "accounts_below_threshold": low,
         "automatic_categorization": bool(values["automatic_categorization_enabled"]),
-        "note": "Alerts are changed in Settings → Preferences; the assistant cannot change them.",
+        "goal_alerts": bool(values["goal_alerts_enabled"]),
+        "bank_sync_alerts": bool(values["sync_alerts_enabled"]),
+        "bank_problem_alerts": bool(values["connection_alerts_enabled"]),
+        "weekly_summary": bool(values["weekly_summary_enabled"]),
+        "quiet_hours": (
+            f"{values['quiet_start_hour']}:00 to {values['quiet_end_hour']}:00, alerts wait until they end"
+            if values["quiet_hours_enabled"] else "off"
+        ),
+        "note": "Alerts are changed in Settings → Notifications; the assistant cannot change them.",
     }
 
 

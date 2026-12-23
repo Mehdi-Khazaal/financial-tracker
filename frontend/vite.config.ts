@@ -22,6 +22,8 @@ import { apiProxy } from './vite.proxy.ts';
  */
 export default defineConfig({
   plugins: [react()],
+  // The commit Vercel built, shown under Settings → Help.
+  define: { __APP_VERSION__: JSON.stringify((process.env.VERCEL_GIT_COMMIT_SHA ?? 'local').slice(0, 7)) },
   server: {
     port: 3000,
     strictPort: true,

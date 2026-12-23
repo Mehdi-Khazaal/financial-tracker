@@ -5,7 +5,6 @@ Every Plaid call goes through `facade._plaid_post` so a test that patches
 `routers.plaid_router._plaid_post` sees every request this module makes.
 """
 
-import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -25,10 +24,12 @@ from routers.plaid_router import (
     record_sync_health,
 )
 from routers.plaid_router.models import PlaidItem
-from services import goal_spending
+from services import goal_spending, user_preferences
 from services.transaction_enrichment import (
     enrich_transaction_input,
+    description_is_users as _description_is_users,
     resolve_transaction_merchant,
+    text_for_rules,
     suggest_transaction_category,
 )
 from utils.logging import get_logger, kv
@@ -126,22 +127,6 @@ def _apply_pending_replacement(db: Session, tx: dict, user_id: int, local_acct: 
     return True
 
 
-_LEGACY_PREFIX = re.compile(r"^\[plaid:[^\]]+\]\s*")
-
-
-def _description_is_users(row: Transaction) -> bool:
-    """Whether the user wrote this description.
-
-    Recorded on every edit since the column exists. For an older edit it is
-    read off the row: a description that is neither of the bank's own names
-    can only have been typed.
-    """
-    if row.description_edited:
-        return True
-    bank_names = {row.plaid_merchant_name, row.original_description} - {None}
-    return bool(bank_names) and _LEGACY_PREFIX.sub("", row.description or "") not in bank_names
-
-
 def _apply_bank_revision(db: Session, row: Transaction, tx: dict) -> None:
     """Bring a stored row up to date with the bank, keeping the user's edits.
 
@@ -159,7 +144,8 @@ def _apply_bank_revision(db: Session, row: Transaction, tx: dict) -> None:
         row.bank_amount = None
         goal_spending.after_change(db, row)
 
-    if not _description_is_users(row):
+    # A name from one of the user's rules stays, like one they typed.
+    if row.description_source is None and not _description_is_users(row):
         row.description = _plaid_description(tx, row.description)
 
     bank_day = date.fromisoformat(tx["date"])
@@ -202,7 +188,7 @@ def _apply_metadata(row: Transaction, metadata: dict) -> None:
     for field, value in metadata.items():
         setattr(row, field, value)
     identity = resolve_transaction_merchant(
-        row.description,
+        text_for_rules(row),
         plaid_merchant_entity_id=row.plaid_merchant_entity_id,
     )
     row.merchant_key = identity.key or None
@@ -449,7 +435,7 @@ def _sync_item(db: Session, item: PlaidItem, user_id: int, report: Optional[Sync
             # never overwritten by a later sync.
             if existing.category_id is None:
                 identity = resolve_transaction_merchant(
-                    existing.description,
+                    text_for_rules(existing),
                     plaid_merchant_entity_id=existing.plaid_merchant_entity_id,
                 )
                 category_id, source = suggest_transaction_category(
@@ -616,7 +602,7 @@ def _do_sync_and_notify(plaid_item_db_id: int, user_id: int, source: str = SYNC_
             # A paycheck landing is the one sync worth its own message: what
             # arrived, what is spoken for, what is free. It replaces the
             # generic "sync complete" push rather than adding a second one.
-            if not _notify_payday(db, user_id):
+            if not _notify_payday(db, user_id) and user_preferences.alerts_enabled(db, user_id, "sync"):
                 send_push_to_user(
                     db, user_id,
                     "Bank sync complete",

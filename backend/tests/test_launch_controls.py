@@ -165,7 +165,7 @@ def test_export_csv_is_spreadsheet_safe(client, db_session, user, account, auth_
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/csv")
     rows = list(csv.reader(io.StringIO(response.text.lstrip("﻿"))))
-    assert rows[0] == ["date", "account", "category", "amount", "description", "merchant", "source"]
+    assert rows[0] == ["date", "account", "category", "amount", "description", "merchant", "source", "note", "tags"]
     assert rows[1][3] == "-5.00" and rows[1][4] == "'=HYPERLINK(evil)" and rows[1][6] == "manual"
 
 

@@ -5,8 +5,8 @@ import type { Transaction } from '../../../types';
  *
  * The page holds the whole ledger, so filtering here is instant and the
  * server's own `search`/`uncategorized` parameters are for API consumers
- * and the assistant. Both sides match the same fields — the description,
- * Plaid's merchant name, and the normalised merchant key — so "netflix"
+ * and the assistant. Both sides match the same fields: the description, the
+ * name the bank sent, the merchant, the note and the tags, so "netflix"
  * finds the same rows whichever path asks.
  */
 export interface TransactionFilters {
@@ -29,7 +29,7 @@ export const EMPTY_FILTERS: TransactionFilters = {
 };
 
 const haystack = (t: Transaction): string =>
-  [t.description, t.plaid_merchant_name, t.merchant_key]
+  [t.description, t.original_description, t.plaid_merchant_name, t.merchant_key, t.note, ...(t.tags ?? [])]
     .filter((part): part is string => typeof part === 'string' && part.length > 0)
     .join('\n')
     .toLowerCase();

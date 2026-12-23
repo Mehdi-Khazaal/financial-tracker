@@ -35,7 +35,7 @@ from models.schemas import (
     TransactionResponse,
 )
 from services import collections as collection_service
-from services import goal_spending
+from services import goal_spending, user_preferences
 from services.cash_position import SPENDABLE_TYPES
 from services.goal_spending import milestone_reached
 from services.ledger import LedgerResourceNotFound
@@ -213,6 +213,8 @@ def _announce(db: Session, background: BackgroundTasks, user_id: int, result: Sa
 def _announce_milestone(
     db: Session, user_id: int, goal_id: int, title: str, body: str, reached: int, previous: int,
 ) -> None:
+    if not user_preferences.alerts_enabled(db, user_id, "goal"):
+        return
     if send_push_to_user(db, user_id, title, body, url="/savings", tag=f"goal-{goal_id}") != 0:
         return
     # There are devices and none got it: not announced, so the next save may.

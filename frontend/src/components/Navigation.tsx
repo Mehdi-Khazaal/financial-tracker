@@ -1,17 +1,9 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import TopBar from './TopBar';
-import { TabContext } from '../context/TabContext';
 import { useUI } from '../context/UIContext';
-import { CONTEXT_TABS } from './layout/routeLayout';
+import { haptic } from '../utils/haptic';
 import LogoMark from './LogoMark';
-
-/* Subtle tap feedback on devices that support it */
-const haptic = () => {
-  if ('vibrate' in navigator) {
-    try { navigator.vibrate(8); } catch { /* Haptics are optional. */ }
-  }
-};
 
 const isTextEntry = (element: Element | null): boolean => {
   if (!element) return false;
@@ -27,7 +19,6 @@ const navItems = [
   {
     path: '/',
     label: 'Dashboard',
-    mobileLabel: 'Home',
     icon: 'M3 4a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H4a1 1 0 01-1-1V4zM3 13a1 1 0 011-1h4a1 1 0 011 1v3a1 1 0 01-1 1H4a1 1 0 01-1-1v-3zM11 4a1 1 0 011-1h4a1 1 0 011 1v3a1 1 0 01-1 1h-4a1 1 0 01-1-1V4zM11 11a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1h-4a1 1 0 01-1-1v-5z',
     matchPaths: ['/', '/analytics'],
     // A year's page is reached from Analytics.
@@ -36,7 +27,6 @@ const navItems = [
   {
     path: '/transactions',
     label: 'Transactions',
-    mobileLabel: 'Txns',
     icon: 'M8 5a1 1 0 100 2h5.586l-1.293 1.293a1 1 0 001.414 1.414l3-3a1 1 0 000-1.414l-3-3a1 1 0 10-1.414 1.414L13.586 5H8zM12 15a1 1 0 100-2H6.414l1.293-1.293a1 1 0 10-1.414-1.414l-3 3a1 1 0 000 1.414l3 3a1 1 0 001.414-1.414L6.414 15H12z',
     matchPaths: ['/transactions', '/recurring'],
     // A collection's page belongs to Transactions.
@@ -45,14 +35,12 @@ const navItems = [
   {
     path: '/accounts',
     label: 'Accounts',
-    mobileLabel: 'Money',
     icon: 'M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4zM18 9H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM4 13a1 1 0 011-1h1a1 1 0 110 2H5a1 1 0 01-1-1zm5-1a1 1 0 100 2h1a1 1 0 100-2H9z',
     matchPaths: ['/accounts', '/wallet', '/cards', '/loans'],
   },
   {
     path: '/portfolio',
     label: 'Portfolio',
-    mobileLabel: 'Wealth',
     icon: 'M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 4a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z',
     matchPaths: ['/portfolio', '/investments', '/assets', '/savings'],
     // An investment account's page (a Roth IRA) belongs to Portfolio.
@@ -60,8 +48,7 @@ const navItems = [
   },
   {
     path: '/assistant',
-    label: 'Assistant',
-    mobileLabel: 'Ask',
+    label: 'Fin',
     icon: 'M10 2.5l.9 3.1a4.4 4.4 0 002.9 2.9l3.2.9-3.2.9a4.4 4.4 0 00-2.9 2.9l-.9 3.3-.9-3.3a4.4 4.4 0 00-2.9-2.9L3 9.4l3.2-.9a4.4 4.4 0 002.9-2.9L10 2.5zM15.5 13l.4 1.2a1.9 1.9 0 001.2 1.2l1.2.4-1.2.4a1.9 1.9 0 00-1.2 1.2l-.4 1.2-.4-1.2a1.9 1.9 0 00-1.2-1.2l-1.2-.4 1.2-.4a1.9 1.9 0 001.2-1.2l.4-1.2z',
     matchPaths: ['/assistant'],
   },
@@ -71,7 +58,6 @@ const COLLAPSE_KEY = 'nav_collapsed';
 
 const Navigation: React.FC = () => {
   const location = useLocation();
-  const { tabs, setRouteTab } = useContext(TabContext);
   const { setPaletteOpen } = useUI();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === '1');
 
@@ -79,11 +65,7 @@ const Navigation: React.FC = () => {
     item.matchPaths.includes(location.pathname)
     || (item.matchPrefixes ?? []).some(prefix => location.pathname.startsWith(prefix));
 
-  const routeTabs = CONTEXT_TABS[location.pathname] ?? [];
-  const activeTab = tabs[location.pathname] ?? '';
-  const activeTabIndex = Math.max(0, routeTabs.findIndex(t => t.value === activeTab));
-  const mobileDockItems = navItems;
-  const activeDockIndex = mobileDockItems.findIndex(item => isActive(item));
+  const activeDockIndex = navItems.findIndex(item => isActive(item));
 
   useEffect(() => {
     document.body.classList.toggle('nav-collapsed', collapsed);
@@ -94,11 +76,6 @@ const Navigation: React.FC = () => {
       document.body.classList.add('nav-collapsed');
     }
   }, []);
-
-  useEffect(() => {
-    document.body.classList.toggle('has-mobile-context-tabs', routeTabs.length > 0);
-    return () => document.body.classList.remove('has-mobile-context-tabs');
-  }, [routeTabs.length]);
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -149,24 +126,6 @@ const Navigation: React.FC = () => {
     const next = !collapsed;
     setCollapsed(next);
     localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0');
-  };
-
-  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-
-    const nextIndex = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? routeTabs.length - 1
-        : event.key === 'ArrowRight'
-          ? (index + 1) % routeTabs.length
-          : (index - 1 + routeTabs.length) % routeTabs.length;
-    const nextTab = routeTabs[nextIndex];
-    setRouteTab(location.pathname, nextTab.value);
-    event.currentTarget.parentElement
-      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]
-      ?.focus();
   };
 
   return (
@@ -267,43 +226,12 @@ const Navigation: React.FC = () => {
         )}
       </aside>
 
-      {/* ── Mobile context tab bar (above bottom nav) ────────────────── */}
-      {routeTabs.length > 0 && (
-        <div
-          className="mobile-context-tabs md:hidden fixed inset-x-0">
-          <div
-            key={location.pathname}
-            className="mobile-context-tabs-inner flex gap-1 mx-auto"
-            role="tablist"
-            aria-label="Page views"
-            data-count={routeTabs.length}
-            data-active-index={activeTabIndex}
-          >
-            {routeTabs.map((t, index) => (
-              <button
-                key={t.value}
-                onClick={() => { haptic(); setRouteTab(location.pathname, t.value); }}
-                role="tab"
-                aria-selected={activeTab === t.value}
-                tabIndex={activeTab === t.value ? 0 : -1}
-                onKeyDown={event => handleTabKeyDown(event, index)}
-                className={`mobile-context-tab flex-1 rounded-lg text-xs font-semibold active:scale-95 ${activeTab === t.value ? 'is-active' : ''}`}
-                style={activeTab === t.value
-                  ? { color: 'var(--fg)', fontFamily: 'var(--font-mono)' }
-                  : { color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* ── Mobile bottom nav ────────────────────────────────────────── */}
       <nav className="mobile-dock md:hidden fixed inset-x-0" aria-label="Primary navigation">
         <div
           className="mobile-dock-shell mx-auto flex items-center justify-between"
           data-dock-active-index={activeDockIndex}>
-          {mobileDockItems.map(item => {
+          {navItems.map(item => {
             const active = isActive(item);
             return (
               <Link key={item.path} to={item.path}
@@ -315,7 +243,7 @@ const Navigation: React.FC = () => {
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={active ? 2 : 1.5} className="w-5 h-5 relative">
                   <path d={item.icon} />
                 </svg>
-                <span className="font-mono text-xs font-medium leading-none relative">{item.mobileLabel}</span>
+                <span className="text-[11px] font-medium leading-none relative whitespace-nowrap">{item.label}</span>
               </Link>
             );
           })}

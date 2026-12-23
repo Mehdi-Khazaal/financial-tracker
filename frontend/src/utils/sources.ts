@@ -4,13 +4,13 @@
  * so it shows as "could not load" and never as an empty list.
  */
 import type {
-  Account, Asset, BudgetProgressSummary, Category, Collection, HoldingsValuation, InvestmentSummary, Loan,
+  Account, Asset, BudgetProgressSummary, Category, Collection, ExpectedRefund, HoldingsValuation, InvestmentSummary, Loan,
   MonthSnapshot, PaycheckPlan, RecurringOverview, RecurringTransaction, SavingsGoal, Transaction,
 } from '../types';
 import {
   fetchAllTransactions, getAccountHistories, getAccounts, getAssets, getBudgetProgress, getCategories, getCollections,
   getHoldingValuations, getInvestmentAccounts, getLoans, getNetWorthHistory, getPaycheckPlan, getRecurring,
-  getRecurringOverview, getSavingsGoals,
+  getRecurringOverview, getRefunds, getSavingsGoals,
 } from './api';
 
 export interface Source<T> {
@@ -53,6 +53,7 @@ export const SOURCES = {
   recurringOverview: body<RecurringOverview>('recurring overview', 'recurring-overview', () => getRecurringOverview()),
   budgets: body<BudgetProgressSummary>('budgets', 'budget-progress', () => getBudgetProgress()),
   collections: rows<Collection>('collections', 'collections', () => getCollections()),
+  refunds: rows<ExpectedRefund>('refunds', 'refunds', () => getRefunds()),
   investmentAccounts: rows<InvestmentSummary>('retirement accounts', 'investments', () => getInvestmentAccounts()),
   loans: rows<Loan>('loans', 'loans', () => getLoans()),
   accountHistories: body<Record<number, MonthSnapshot[]>>('history', 'account-histories', () => getAccountHistories(6)),

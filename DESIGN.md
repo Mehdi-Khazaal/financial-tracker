@@ -1,6 +1,6 @@
 # Design — Swiss / utility system
 
-Calm and fast to scan. Neutral greys, one strong colour, big clear numbers, thin rules instead of boxes. Light by default, dark when the device is dark (or when the user picks it in Settings → Preferences → Appearance). All tokens live in `frontend/src/index.css` (`:root`, plus the dark block) and are mirrored in `tailwind.config.js`.
+Calm and fast to scan. Neutral greys, one strong colour, big clear numbers, thin rules instead of boxes. Light by default, dark when the device is dark (or when the user picks it in Settings → Appearance). All tokens live in `frontend/src/index.css` (`:root`, plus the dark block) and are mirrored in `tailwind.config.js`.
 
 ## Colour
 

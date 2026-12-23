@@ -1,5 +1,5 @@
 import React from 'react';
-import { SECTION_DEFINITIONS, type SettingsSection } from '../types';
+import { SETTINGS_GROUPS, SECTION_DEFINITIONS, type SettingsSection } from '../types';
 
 /**
  * Section navigation, in the two shapes Settings needs.
@@ -22,59 +22,74 @@ interface Props {
   summaries?: Partial<Record<SettingsSection, string>>;
 }
 
+/** The sections under their headings; a heading with nothing under it is left out. */
+const grouped = (sections: Props['sections']) =>
+  SETTINGS_GROUPS
+    .map(group => ({ group, items: sections.filter(section => section.group === group) }))
+    .filter(entry => entry.items.length > 0);
+
 export const SettingsRail: React.FC<Props> = ({ sections, active, onSelect }) => (
-  <nav aria-label="Settings sections" className="settings-rail">
-    <ul className="flex flex-col gap-0.5">
-      {sections.map(section => {
-        const isActive = section.id === active;
-        return (
-          <li key={section.id}>
-            <button
-              type="button"
-              onClick={() => onSelect(section.id)}
-              aria-current={isActive ? 'page' : undefined}
-              className="w-full text-left min-h-[44px] px-3 py-2.5 rounded-lg text-sm font-semibold transition-colors"
-              style={isActive
-                ? { backgroundColor: 'var(--elev-2)', color: 'var(--fg)' }
-                : { color: 'var(--muted)' }}
-            >
-              {section.label}
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+  <nav aria-label="Settings sections" className="settings-rail space-y-5">
+    {grouped(sections).map(({ group, items }) => (
+      <div key={group}>
+        <p className="label px-3 mb-1" id={`settings-group-${group}`}>{group}</p>
+        <ul className="flex flex-col gap-0.5" aria-labelledby={`settings-group-${group}`}>
+          {items.map(section => {
+            const isActive = section.id === active;
+            return (
+              <li key={section.id}>
+                <button
+                  type="button"
+                  onClick={() => onSelect(section.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className="w-full text-left min-h-[40px] px-3 py-2 rounded-md text-sm font-medium transition-colors"
+                  style={isActive
+                    ? { backgroundColor: 'var(--elev-2)', color: 'var(--fg)' }
+                    : { color: 'var(--muted)' }}
+                >
+                  {section.label}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    ))}
   </nav>
 );
 
 export const SettingsSectionList: React.FC<Props> = ({ sections, onSelect, summaries }) => (
-  <nav aria-label="Settings sections">
-    <ul className="card overflow-hidden">
-      {sections.map((section, index) => (
-        <li key={section.id}>
-          <button
-            type="button"
-            onClick={() => onSelect(section.id)}
-            className="w-full text-left px-4 py-3.5 min-h-[44px] flex items-center gap-3 transition-colors"
-            style={{ borderBottom: index < sections.length - 1 ? '1px solid var(--line)' : 'none' }}
-          >
-            <span className="flex-1 min-w-0">
-              <span className="block text-sm font-semibold text-text">{section.label}</span>
-              <span className="block text-xs mt-0.5" style={{ color: 'var(--dim)' }}>
-                {summaries?.[section.id] ?? section.description}
-              </span>
-            </span>
-            {/* Decorative: the button's own text is the accessible name. */}
-            <svg
-              viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              className="w-4 h-4 shrink-0" style={{ color: 'var(--dim)' }} aria-hidden="true"
-            >
-              <polyline points="9 18 15 12 9 6" />
-            </svg>
-          </button>
-        </li>
-      ))}
-    </ul>
+  <nav aria-label="Settings sections" className="space-y-6">
+    {grouped(sections).map(({ group, items }) => (
+      <div key={group}>
+        <p className="label mb-1.5" id={`settings-group-${group}`}>{group}</p>
+        <ul className="row-list" aria-labelledby={`settings-group-${group}`}>
+          {items.map(section => (
+            <li key={section.id}>
+              <button
+                type="button"
+                onClick={() => onSelect(section.id)}
+                className="row-link w-full text-left py-3 min-h-[44px] flex items-center gap-3"
+              >
+                <span className="flex-1 min-w-0">
+                  <span className="block text-sm font-semibold text-text">{section.label}</span>
+                  <span className="block text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
+                    {summaries?.[section.id] ?? section.description}
+                  </span>
+                </span>
+                {/* Decorative: the button's own text is the accessible name. */}
+                <svg
+                  viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                  className="w-4 h-4 shrink-0" style={{ color: 'var(--dim)' }} aria-hidden="true"
+                >
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
   </nav>
 );
 

@@ -23,7 +23,7 @@ import { Avatar } from './SettingsPrimitives';
 
 const STATUS_COLOR: Record<ConnectionStatus, string> = {
   healthy: 'var(--pos)',
-  'needs-attention': 'var(--accent)',
+  'needs-attention': 'var(--warn)',
   'sync-issue': 'var(--neg)',
   unavailable: 'var(--muted)',
   'not-synced-yet': 'var(--muted)',

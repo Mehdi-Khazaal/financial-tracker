@@ -37,6 +37,25 @@ DEFAULTS: dict[str, Any] = {
     "low_balance_threshold": Decimal("100.00"),
     # New, and on: it only reaches people who already turned on notifications.
     "weekly_summary_enabled": True,
+    "sync_alerts_enabled": True,
+    "connection_alerts_enabled": True,
+    "goal_alerts_enabled": True,
+    "idle_cash_alerts_enabled": True,
+    # The one default that changes what already happened: alerts from the
+    # night jobs now wait for the morning. The owner asked for it.
+    "quiet_hours_enabled": True,
+    "quiet_start_hour": 22,
+    "quiet_end_hour": 8,
+}
+
+ALERT_FIELDS = {
+    "bill": "bill_reminders_enabled",
+    "budget": "budget_alerts_enabled",
+    "low_balance": "low_balance_alerts_enabled",
+    "sync": "sync_alerts_enabled",
+    "connection": "connection_alerts_enabled",
+    "goal": "goal_alerts_enabled",
+    "idle_cash": "idle_cash_alerts_enabled",
 }
 
 CENTS = Decimal("0.01")
@@ -72,7 +91,17 @@ def stored_values(session: Session, user_id: int) -> dict[str, Any]:
             Decimal(str(row.low_balance_threshold)).quantize(CENTS)
             if row.low_balance_threshold is not None else DEFAULTS["low_balance_threshold"]
         ),
-        "weekly_summary_enabled": _flag(row.weekly_summary_enabled, DEFAULTS["weekly_summary_enabled"]),
+        **{
+            name: _flag(getattr(row, name), DEFAULTS[name])
+            for name in (
+                "weekly_summary_enabled", "sync_alerts_enabled", "connection_alerts_enabled",
+                "goal_alerts_enabled", "idle_cash_alerts_enabled", "quiet_hours_enabled",
+            )
+        },
+        **{
+            name: DEFAULTS[name] if getattr(row, name) is None else int(getattr(row, name))
+            for name in ("quiet_start_hour", "quiet_end_hour")
+        },
     }
 
 
@@ -82,9 +111,8 @@ def _flag(value, default: bool) -> bool:
 
 
 def alerts_enabled(session: Session, user_id: int, kind: str) -> bool:
-    """Whether one kind of alert may be sent: 'bill', 'budget' or 'low_balance'."""
-    values = stored_values(session, user_id)
-    return bool(values[{"bill": "bill_reminders_enabled", "budget": "budget_alerts_enabled", "low_balance": "low_balance_alerts_enabled"}[kind]])
+    """Whether one kind of alert (a key of `ALERT_FIELDS`) may be sent."""
+    return bool(stored_values(session, user_id)[ALERT_FIELDS[kind]])
 
 
 def automatic_categorization_enabled(session: Session, user_id: int) -> bool:

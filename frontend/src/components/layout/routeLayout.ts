@@ -33,7 +33,3 @@ export const CONTEXT_TABS: Record<string, ReadonlyArray<ContextTabDefinition>> =
     { label: 'Savings', value: 'savings' },
   ],
 };
-
-export const hasContextTabs = (pathname: string): boolean =>
-  (CONTEXT_TABS[pathname]?.length ?? 0) > 0;
-

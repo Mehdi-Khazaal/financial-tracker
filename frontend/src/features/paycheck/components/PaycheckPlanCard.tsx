@@ -289,7 +289,7 @@ const PaycheckPlanCard: React.FC<Props> = ({ plan, goals, accounts, today, onPla
           ))}
 
           <li className="py-2.5 flex items-center justify-between gap-3">
-            <span className="text-sm font-semibold" style={{ color: 'var(--fg)' }}>Free to spend</span>
+            <span className="text-sm font-semibold" style={{ color: 'var(--fg)' }}>Left from this paycheck</span>
             <span className="font-mono tabular-nums text-sm font-semibold" style={{ color: free < 0 ? 'var(--neg)' : 'var(--fg)' }}>
               {free < 0 ? '−' : ''}{dollars(Math.abs(free))}
             </span>

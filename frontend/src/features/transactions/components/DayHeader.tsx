@@ -10,8 +10,8 @@ import type { DayGroup } from '../calculations/timeline';
  * the headline figure because "what did this day cost me" is the question a day
  * boundary raises; income and spending sit behind it as the working.
  *
- * Not sticky. Transactions already has a fixed header above and, on mobile, a
- * segmented control and dock below; a third pinned element would leave very
+ * Not sticky. Transactions already has a fixed header above and, on mobile, the
+ * dock below; a third pinned element would leave very
  * little actually-scrolling viewport on a small phone.
  */
 
@@ -36,7 +36,7 @@ const DayHeader: React.FC<{ day: DayGroup }> = ({ day }) => (
         </span>
       )}
       {day.expenses > 0 && (
-        <span className="font-mono tabular-nums text-[11px]" style={{ color: 'var(--neg)' }}>
+        <span className="font-mono tabular-nums text-[11px]" style={{ color: 'var(--fg)' }}>
           {MINUS}{dollars(day.expenses)}
         </span>
       )}
@@ -44,7 +44,7 @@ const DayHeader: React.FC<{ day: DayGroup }> = ({ day }) => (
       {day.income > 0 && day.expenses > 0 && (
         <span
           className="font-mono tabular-nums text-[11px] font-semibold"
-          style={{ color: day.net >= 0 ? 'var(--pos)' : 'var(--neg)' }}
+          style={{ color: day.net >= 0 ? 'var(--pos)' : 'var(--fg)' }}
         >
           {day.net >= 0 ? '+' : MINUS}{dollars(day.net)}
         </span>

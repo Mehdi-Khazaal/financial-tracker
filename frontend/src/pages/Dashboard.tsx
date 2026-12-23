@@ -7,6 +7,7 @@ import DataStatus, { UpdatedNote } from '../components/DataStatus';
 import { indexValuations } from '../features/portfolio/calculations/investments';
 import { useAuth } from '../context/AuthContext';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
+import PageTabs from '../components/PageTabs';
 import PullToRefresh from '../components/PullToRefresh';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { HeroCardSkeleton } from '../components/Skeleton';
@@ -145,6 +146,8 @@ const Dashboard: React.FC = () => {
               <UpdatedNote live={live} />
             </div>
           </div>
+
+          <PageTabs />
 
           {/* ── Desktop tab bar ── */}
           {/* Not sticky: a pinned bar covered the top of the page as it scrolled

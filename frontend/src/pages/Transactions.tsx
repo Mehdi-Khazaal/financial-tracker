@@ -16,6 +16,7 @@ import { useDeepLinkParams } from '../hooks/useDeepLinkParams';
 import { DEEP_LINK_KEYS, linkToCategoryAnalytics, linkToCollection, parseIdParam } from '../lib/deepLinks';
 import { downloadCSV, printPDF } from '../utils/export';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
+import PageTabs from '../components/PageTabs';
 import BottomSheet from '../components/BottomSheet';
 import AddTransactionModal from '../components/modals/AddTransactionModal';
 import EditTransactionModal from '../components/modals/EditTransactionModal';
@@ -32,6 +33,8 @@ import { buildBoard } from '../features/transactions/calculations/board';
 import { firstRows, groupByDay } from '../features/transactions/calculations/timeline';
 import { applyTransactionFilters, type TransactionFilters } from '../features/transactions/calculations/filters';
 import { categorySuggester } from '../features/transactions/calculations/suggest';
+import ExpectedRefunds from '../features/refunds/components/ExpectedRefunds';
+import RowMenu from '../features/settings/components/RowMenu';
 import QueuedEntries from '../features/transactions/components/QueuedEntries';
 import { readableOn } from '../utils/contrast';
 import PullToRefresh from '../components/PullToRefresh';
@@ -123,7 +126,7 @@ const CategoryDetailModal: React.FC<CatDetailProps> = ({ cat, allTransactions, a
                 <h2 className="font-bold text-[15px]" style={{ color: 'var(--fg)' }}>{cat.name}</h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--dim)' }}>
                   {catTxs.length} transaction{catTxs.length !== 1 ? 's' : ''}
-                  {spent > 0 && <> · <span style={{ color: 'var(--fg)' }}>-${fmt(spent)}</span></>}
+                  {spent > 0 && <> · <span style={{ color: 'var(--fg)' }}>−${fmt(spent)}</span></>}
                   {income > 0 && <> · <span style={{ color: 'var(--pos)' }}>+${fmt(income)}</span></>}
                   {refunds > 0 && <> · <span style={{ color: 'var(--pos)' }}>${fmt(refunds)} refunded</span></>}
                 </p>
@@ -209,7 +212,7 @@ const CategoryDetailModal: React.FC<CatDetailProps> = ({ cat, allTransactions, a
                     <span className="flex items-center gap-2 shrink-0">
                       <span className="block font-mono font-bold text-sm"
                         style={{ color: pos ? 'var(--pos)' : 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>
-                        {pos ? '+' : '-'}${fmt(Math.abs(Number(tx.amount)))}
+                        {pos ? '+' : '−'}${fmt(Math.abs(Number(tx.amount)))}
                       </span>
                       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5"
                         className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--dim)' }}>
@@ -545,7 +548,10 @@ const Transactions: React.FC = () => {
       Number(t.amount).toFixed(2),
       Number(t.amount) >= 0 ? 'Income' : 'Expense',
     ]);
-    if (format === 'csv') downloadCSV(`transactions-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    if (format === 'csv') {
+      downloadCSV(`transactions-${new Date().toISOString().slice(0, 10)}.csv`, [...headers, 'Note', 'Tags'],
+        rows.map((row, i) => [...row, txs[i].note ?? '', (txs[i].tags ?? []).join(', ')]));
+    }
     else printPDF(title, headers, rows);
     setShowExportMenu(false);
   };
@@ -657,7 +663,9 @@ const Transactions: React.FC = () => {
         {/* ── Header ── */}
         <div className="product-page-header product-page-header--bleed topbar-safe shrink-0 flex-wrap justify-start gap-2 md:gap-3 px-4 md:px-5 py-2.5 border-b" style={{ borderColor: 'var(--line)' }}>
 
-          {/* Tab switcher — desktop only; mobile uses the context tab bar in Navigation */}
+          <PageTabs />
+
+          {/* Tab switcher, desktop only */}
           <div className="hidden md:inline-flex rounded-md overflow-hidden shrink-0" style={{ border: '1px solid var(--line-strong)' }}>
             {TABS.map(t => (
               <button key={t.id} onClick={() => setTab(t.id)}
@@ -713,7 +721,7 @@ const Transactions: React.FC = () => {
 
           {/* Search (list tab): instant, over the loaded ledger. */}
           {tab === 'list' && (
-            <div className="relative shrink-0" style={{ width: 'min(220px, 42vw)' }}>
+            <div className="relative flex-1 md:flex-none md:w-[220px] min-w-0">
               <label className="sr-only" htmlFor="transaction-search">Search transactions</label>
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round"
                 className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--dim)' }} aria-hidden="true">
@@ -726,7 +734,7 @@ const Transactions: React.FC = () => {
                 onChange={event => setSearchQuery(event.target.value)}
                 className="input-dark w-full text-sm pl-8"
                 style={{ minHeight: 40 }}
-                placeholder="Search…"
+                placeholder="Search"
                 autoComplete="off"
               />
             </div>
@@ -736,7 +744,7 @@ const Transactions: React.FC = () => {
           {tab === 'list' && (
             <button
               onClick={() => setShowFilters(v => !v)}
-              className="header-action text-sm"
+              className={`header-action text-sm ${showFilters || hasActiveFilters ? 'header-action--fit' : 'hidden md:inline-flex'}`}
               style={{
                 backgroundColor: showFilters || hasActiveFilters ? 'color-mix(in oklab, var(--accent) 15%, transparent)' : 'var(--elev-1)',
                 color: showFilters || hasActiveFilters ? 'var(--accent)' : 'var(--fg)',
@@ -761,7 +769,7 @@ const Transactions: React.FC = () => {
             <button
               type="button"
               onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-              className="header-action text-sm"
+              className={`header-action text-sm ${selectMode ? 'header-action--fit' : 'hidden md:inline-flex'}`}
               aria-pressed={selectMode}
               style={selectMode ? { color: 'var(--accent)', border: '1px solid color-mix(in oklab, var(--accent) 30%, transparent)' } : undefined}
             >
@@ -769,12 +777,31 @@ const Transactions: React.FC = () => {
             </button>
           )}
 
+          {/* Phone: everything but search is in one menu, and adding is the
+              top bar's +. Six wrapped buttons used to push the list down. */}
+          {(tab === 'transactions' || tab === 'list') && (
+            <span className="md:hidden shrink-0">
+              <RowMenu
+                label="More for transactions"
+                items={[
+                  ...(tab === 'list' ? [
+                    { label: showFilters ? 'Hide filters' : 'Filters', onSelect: () => setShowFilters(v => !v) },
+                    { label: selectMode ? 'Stop selecting' : 'Select', onSelect: () => (selectMode ? exitSelectMode() : setSelectMode(true)) },
+                  ] : []),
+                  { label: 'Export CSV', onSelect: () => exportCurrentView('csv') },
+                  { label: 'Print or save PDF', onSelect: () => exportCurrentView('pdf') },
+                  { label: 'Import CSV', onSelect: () => setShowImport(true) },
+                ]}
+              />
+            </span>
+          )}
+
           {/* Spacer */}
-          <div className="flex-1" />
+          <div className="hidden md:block flex-1" />
 
           {/* Export dropdown */}
           {(tab === 'transactions' || tab === 'list') && (
-            <div ref={exportMenuRef} className="relative shrink-0">
+            <div ref={exportMenuRef} className="relative shrink-0 hidden md:block">
               <button
                 onClick={() => setShowExportMenu(v => !v)}
                 className="header-action text-sm"
@@ -819,7 +846,7 @@ const Transactions: React.FC = () => {
 
           {/* Add dropdown (transactions / list tab) */}
           {(tab === 'transactions' || tab === 'list') && (
-            <div ref={addMenuRef} className="relative shrink-0">
+            <div ref={addMenuRef} className="relative shrink-0 hidden md:block">
               <button
                 onClick={() => setShowAddMenu(v => !v)}
                 className="header-action header-action--primary text-sm"
@@ -957,8 +984,8 @@ const Transactions: React.FC = () => {
                 <div className="hidden md:grid grid-cols-3 gap-2 md:w-[420px]">
                   {[
                     { label: 'In', value: `+$${fmt(monthIncome)}`, color: 'var(--pos)' },
-                    { label: 'Out', value: `-$${fmt(monthExpenses)}`, color: 'var(--fg)' },
-                    { label: 'Net', value: `${monthNet >= 0 ? '+' : '-'}$${fmt(Math.abs(monthNet))}`, color: monthNet >= 0 ? 'var(--pos)' : 'var(--neg)' },
+                    { label: 'Out', value: `−$${fmt(monthExpenses)}`, color: 'var(--fg)' },
+                    { label: 'Net', value: `${monthNet >= 0 ? '+' : '−'}$${fmt(Math.abs(monthNet))}`, color: monthNet >= 0 ? 'var(--pos)' : 'var(--neg)' },
                   ].map(item => (
                     <div key={item.label} className="ledger-cell px-3 py-2">
                       <p className="label mb-1">{item.label}{reviewAll ? ` ${monthPhrase}` : ''}</p>
@@ -971,6 +998,7 @@ const Transactions: React.FC = () => {
 
             <QueuedEntries className="mx-3 md:mx-4 mb-3 shrink-0 max-h-[40vh] overflow-y-auto" />
             <TransferSuggestions accounts={accounts} onChanged={() => void load()} />
+            <ExpectedRefunds />
 
             <div className="hidden md:flex flex-1 overflow-hidden">
 
@@ -1104,7 +1132,7 @@ const Transactions: React.FC = () => {
 
               {/* Uncategorized queue */}
               {mobileView === 'queue' && (
-                <div className="app-scrollbar flex-1 overflow-y-auto p-3 space-y-2 mobile-tabs-spacer md:pb-4">
+                <div className="app-scrollbar flex-1 overflow-y-auto p-3 space-y-2 mobile-dock-spacer md:pb-4">
                   {uncategorized.length === 0 ? (
                     <div className="py-16 text-center">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"
@@ -1135,7 +1163,7 @@ const Transactions: React.FC = () => {
 
               {/* By-category list — the same board, one or two columns wide */}
               {mobileView === 'categories' && (
-                <div className="app-scrollbar flex-1 overflow-y-auto pt-3 mobile-tabs-spacer md:pb-4">
+                <div className="app-scrollbar flex-1 overflow-y-auto pt-3 mobile-dock-spacer md:pb-4">
                   <CategoryBoard
                     layout={board}
                     monthPhrase={monthPhrase}
@@ -1304,7 +1332,7 @@ const Transactions: React.FC = () => {
             )}
 
             {/* Transaction list, grouped by day */}
-            <div className="flex-1 overflow-y-auto app-scrollbar mobile-tabs-spacer md:pb-4">
+            <div className="flex-1 overflow-y-auto app-scrollbar mobile-dock-spacer md:pb-4">
               <QueuedEntries className="px-4 pt-3" />
               {filteredList.length === 0 ? (
                 <div className="py-16 px-6 text-center">

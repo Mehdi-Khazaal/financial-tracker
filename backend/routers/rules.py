@@ -21,7 +21,9 @@ router = APIRouter(prefix="/rules", tags=["rules"])
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
 class RuleBody(BaseModel):
-    category_id: int
+    category_id: Optional[int] = None
+    # The name to show instead of the bank's.
+    rename_to: Optional[str] = Field(default=None, max_length=200)
     field: str = "description"
     match_type: str = "contains"
     pattern: str = Field(min_length=1, max_length=rules_service.MAX_PATTERN_LENGTH)
@@ -31,6 +33,7 @@ class RuleBody(BaseModel):
 
 class RuleUpdate(BaseModel):
     category_id: Optional[int] = None
+    rename_to: Optional[str] = Field(default=None, max_length=200)
     field: Optional[str] = None
     match_type: Optional[str] = None
     pattern: Optional[str] = Field(default=None, min_length=1, max_length=rules_service.MAX_PATTERN_LENGTH)
@@ -42,7 +45,8 @@ class RuleOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    category_id: int
+    category_id: Optional[int]
+    rename_to: Optional[str]
     field: str
     match_type: str
     pattern: str
@@ -59,12 +63,14 @@ class PreviewRowOut(BaseModel):
     category_id: Optional[int]
     category_source: Optional[str]
     would_change: bool
+    would_rename: bool
 
 
 class PreviewOut(BaseModel):
     matched: int
     would_change: int
     protected: int
+    would_rename: int
     sample: List[PreviewRowOut]
 
 
@@ -84,11 +90,15 @@ def _own_rule(db: Session, user_id: int, rule_id: int) -> CategorizationRule:
     return row
 
 
-def _check(db: Session, user_id: int, *, category_id: int, field: str, match_type: str, pattern: str) -> None:
-    if not rules_service.category_belongs_to_user(db, user_id, category_id):
+def _check(
+    db: Session, user_id: int, *, category_id: Optional[int], field: str, match_type: str, pattern: str, rename_to: Optional[str],
+) -> None:
+    if category_id is not None and not rules_service.category_belongs_to_user(db, user_id, category_id):
         raise HTTPException(status_code=404, detail="Category not found")
     try:
-        rules_service.validate(field, match_type, pattern)
+        rules_service.compile_rule(
+            category_id=category_id, field=field, match_type=match_type, pattern=pattern, rename_to=rename_to,
+        )
     except rules_service.InvalidRule as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -98,6 +108,7 @@ def _preview_out(result: rules_service.Preview) -> PreviewOut:
         matched=result.matched,
         would_change=result.would_change,
         protected=result.protected,
+        would_rename=result.would_rename,
         sample=[PreviewRowOut(**row.__dict__) for row in result.sample],
     )
 
@@ -119,10 +130,11 @@ def list_rules(request: Request, response: Response, db: Session = Depends(get_d
 
 @router.post("/", response_model=RuleOut, status_code=status.HTTP_201_CREATED)
 def create_rule(body: RuleBody, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    _check(db, current_user.id, category_id=body.category_id, field=body.field, match_type=body.match_type, pattern=body.pattern)
+    _check(db, current_user.id, category_id=body.category_id, field=body.field, match_type=body.match_type, pattern=body.pattern, rename_to=body.rename_to)
     row = CategorizationRule(
         user_id=current_user.id,
         category_id=body.category_id,
+        rename_to=rules_service.clean_name(body.rename_to),
         field=body.field,
         match_type=body.match_type,
         pattern=body.pattern.strip(),
@@ -139,9 +151,10 @@ def create_rule(body: RuleBody, db: Session = Depends(get_db), current_user: Use
 @router.post("/preview", response_model=PreviewOut)
 def preview_rule(body: RuleBody, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """What an unsaved rule would hit. Reads only; nothing is written."""
-    _check(db, current_user.id, category_id=body.category_id, field=body.field, match_type=body.match_type, pattern=body.pattern)
+    _check(db, current_user.id, category_id=body.category_id, field=body.field, match_type=body.match_type, pattern=body.pattern, rename_to=body.rename_to)
     compiled = rules_service.compile_rule(
         category_id=body.category_id, field=body.field, match_type=body.match_type, pattern=body.pattern, priority=body.priority,
+        rename_to=body.rename_to,
     )
     return _preview_out(rules_service.preview(db, current_user.id, compiled))
 
@@ -152,11 +165,13 @@ def update_rule(rule_id: int, body: RuleUpdate, db: Session = Depends(get_db), c
     changes = body.model_dump(exclude_unset=True)
     merged = {
         "category_id": changes.get("category_id", row.category_id),
+        "rename_to": changes.get("rename_to", row.rename_to),
         "field": changes.get("field", row.field),
         "match_type": changes.get("match_type", row.match_type),
         "pattern": (changes.get("pattern", row.pattern) or "").strip(),
     }
     _check(db, current_user.id, **merged)
+    merged["rename_to"] = rules_service.clean_name(merged["rename_to"])
     for key, value in merged.items():
         setattr(row, key, value)
     if "priority" in changes:
@@ -178,10 +193,10 @@ def delete_rule(rule_id: int, db: Session = Depends(get_db), current_user: User 
 
 @router.post("/{rule_id}/apply", response_model=ApplyOut)
 def apply_rule(rule_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """File past matches under the rule's category.
+    """File past matches under the rule's category, and show its name on them.
 
     Never touches a category the user chose by hand, and a second call finds
-    nothing left to change. Balances are unaffected: only `category_id` moves.
+    nothing left to change. Balances are unaffected.
     """
     row = _own_rule(db, current_user.id, rule_id)
     try:

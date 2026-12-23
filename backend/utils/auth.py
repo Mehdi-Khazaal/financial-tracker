@@ -6,9 +6,10 @@ from typing import Optional
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
-from models.auth import User
+from models.auth import User, UserSession
 from models.database import get_db
 from utils.logging import get_logger, kv
 from utils.security import email_verification_required
@@ -76,8 +77,19 @@ def create_verify_token(user_id: int, session_version: int = 0) -> str:
     return _make_token({"sub": str(user_id), "sv": session_version}, timedelta(hours=24), "verify")
 
 
-def set_auth_cookies(response, user_id: int, session_version: int = 0) -> None:
+def create_email_change_token(user_id: int, session_version: int, old_email: str, new_email: str) -> str:
+    """Names both addresses, so a link stops working once the email has changed again."""
+    return _make_token(
+        {"sub": str(user_id), "sv": session_version, "old": old_email, "new": new_email},
+        timedelta(hours=24), "email_change",
+    )
+
+
+def set_auth_cookies(response, user_id: int, session_version: int = 0, session_id: Optional[str] = None) -> None:
+    """`session_id` is the device's `UserSession.token_id`; see `services.sessions`."""
     token_data = {"sub": str(user_id), "sv": session_version}
+    if session_id:
+        token_data["sid"] = session_id
     access = create_access_token(token_data)
     refresh = create_refresh_token(token_data)
     response.set_cookie("access_token", access, max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60, **cookie_cfg())
@@ -128,11 +140,20 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
         logger.info("invalid_access_token %s", kv(path=request.url.path))
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
 
-    user = db.query(User).filter(User.id == user_id).first()
+    # The device's row comes with the user in one query. A cookie from before
+    # devices were recorded has no `sid` and gets a row at its next refresh.
+    session_id = payload.get("sid")
+    found = (
+        db.query(User, UserSession.id)
+        .outerjoin(UserSession, and_(UserSession.user_id == User.id, UserSession.token_id == (session_id or "")))
+        .filter(User.id == user_id)
+        .first()
+    )
+    user, device = found if found else (None, None)
     if user is None:
         logger.info("user_not_found_for_token %s", kv(path=request.url.path, user_id=user_id))
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-    if payload.get("sv", 0) != user.session_version:
+    if payload.get("sv", 0) != user.session_version or (device is None if session_id else user.old_cookies_ended):
         logger.info("revoked_access_token %s", kv(path=request.url.path, user_id=user_id))
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
     if not user.is_verified and email_verification_required() and not _verification_exempt(request.url.path):
@@ -143,6 +164,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "email_unverified", "message": "Verify your email address to continue."},
         )
+    request.state.session_id = session_id
     return user
 
 

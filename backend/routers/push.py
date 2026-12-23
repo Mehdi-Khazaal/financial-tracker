@@ -118,5 +118,5 @@ def send_test_push(request: Request, db: Session = Depends(get_db), current_user
     del request  # used by the rate limiter
     return TestPushResponse(delivered=send_push_to_user(
         db, current_user.id, "Fintrack notifications work", "This is the test you asked for.",
-        url="/settings?tab=preferences", tag="push-test",
+        url="/settings?tab=notifications", tag="push-test", even_if_quiet=True,
     ))

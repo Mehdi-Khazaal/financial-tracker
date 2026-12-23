@@ -1,7 +1,7 @@
 import axios from 'axios';
 import type {
   Collection, CollectionAddResult, CollectionDraft, CollectionSuggestion, HoldingsValuation, ImportRequest, MetalPrice, MetalHistoryPoint, RuleDraft, Transaction,
-  TransferSuggestion, PaycheckPlan, PaycheckPlanInput, PaycheckSource, PayerAnswer, PayrollKind, MissingTransfers, InvestmentSummary,
+  TransferSuggestion, PaycheckPlan, PaycheckPlanInput, PaycheckSource, PayerAnswer, PayrollKind, MissingTransfers, InvestmentSummary, TagCount, ExpectedRefund,
 } from '../types';
 import { cachedRead, clearReadCache, invalidateReads, patchRead, peekRead } from './readCache';
 import { eraseDeviceCopy } from './deviceCopy';
@@ -114,7 +114,7 @@ api.interceptors.response.use(
 const KEEP_ALWAYS = ['categories', 'assets', 'assets:investment', 'assets:physical', 'valuations', 'metal-prices', 'loans'];
 /** Also untouched when only the filing changed: no amount, account or date moved. */
 const KEEP_WHEN_FILING = [...KEEP_ALWAYS, 'accounts', 'account-histories', 'net-worth:24'];
-const FILING_FIELDS = new Set(['category_id', 'description', 'one_off']);
+const FILING_FIELDS = new Set(['category_id', 'description', 'one_off', 'note']);
 /** Writes that change no list a page holds. */
 const TOUCHES_NOTHING = /^\/(auth\/|push\/|assistant\/(chat|conversations|memories)|rules\/preview|transactions\/import\/preview)/;
 
@@ -151,9 +151,11 @@ function afterWrite(config: any, data?: any): void {
   const ok = data !== undefined;
   if (TOUCHES_NOTHING.test(url)) return;
   if (/^\/loans(\/|$)/.test(url)) { invalidateReads(key => key === 'loans'); return; }
+  // Waiting for a refund changes no transaction and no total.
+  if (/^\/refunds(\/|$)/.test(url)) { invalidateReads(key => key === 'refunds'); return; }
   if (/^\/budgets(\/|$)/.test(url)) { invalidateReads(key => key === 'budget-progress'); return; }
 
-  const match = /^\/transactions(?:\/(\d+)(\/splits|\/collections)?)?$/.exec(url);
+  const match = /^\/transactions(?:\/(\d+)(\/splits|\/collections|\/tags)?)?$/.exec(url);
   // A replayed create answers with the row as it was the first time, and a
   // failed write may still have happened: ask the server in both cases.
   if (!match || !ok || config._replay) { invalidateReads(); return; }
@@ -215,7 +217,15 @@ export const getSignupPolicy = () => api.get<{ open: boolean; invite_required: b
 export const resendVerification = () => api.post<{ message: string }>('/auth/resend-verification');
 /** Gives up after a minute, so a request the phone lost does not wait forever. */
 export const getMe    = () => api.get('/auth/me', { timeout: 60_000 });
+/** Signs out this device only. */
 export const logout   = () => api.post('/auth/logout');
+export const logoutEverywhere = () => api.post('/auth/logout-everywhere');
+export interface SignedInDevice { id: number; device: string; created_at: string; last_seen_at: string; current: boolean; }
+export const getDevices = () => api.get<SignedInDevice[]>('/auth/sessions');
+export const signOutDevice = (id: number) => api.delete(`/auth/sessions/${id}`);
+/** Sends a link to the new address; the email changes when it is confirmed there. */
+export const changeEmail = (new_email: string, password: string) => api.post('/auth/change-email', { new_email, password });
+export const changeUsername = (username: string) => api.patch('/auth/username', { username });
 export const changePassword = (current_password: string, new_password: string) =>
   api.post('/auth/change-password', { current_password, new_password });
 
@@ -251,6 +261,8 @@ export const forgotPassword = (email: string) =>
   api.post('/auth/forgot-password', { email });
 export const resetPassword = (token: string, new_password: string) =>
   api.post('/auth/reset-password', { token, new_password });
+/** The button behind the link sent to a new address. */
+export const confirmEmailChange = (token: string) => api.post<{ message: string }>('/auth/confirm-email', { token });
 export const verifyEmail = (token: string) =>
   api.get('/auth/verify-email', { params: { token } });
 
@@ -586,7 +598,8 @@ export const assistantExecute = (action: AssistantPendingAction, conversation_id
     conversation_id: conversation_id ?? null,
   }, { headers: { 'Idempotency-Key': key } });
 };
-export const assistantListMemories  = () => api.get('/assistant/memories');
+export interface AssistantMemory { id: number; content: string; created_at: string; }
+export const assistantListMemories  = () => api.get<AssistantMemory[]>('/assistant/memories');
 export const assistantDeleteMemory  = (id: number) => api.delete(`/assistant/memories/${id}`);
 
 // ── Plaid helpers ─────────────────────────────────────────────────────────────
@@ -600,7 +613,7 @@ export const cleanDescription = (desc: string | null | undefined): string => {
 // response is read-only: it folds in the deployment-level kill-switch, so the
 // UI can explain a switch that is on but currently doing nothing.
 export const getPreferences    = () => api.get('/preferences');
-export const updatePreferences = (changes: Record<string, boolean | string>) =>
+export const updatePreferences = (changes: Record<string, boolean | string | number>) =>
   api.patch('/preferences', changes);
 
 // ── Plaid ─────────────────────────────────────────────────────────────────────
@@ -651,6 +664,18 @@ export const deleteBudget = (id: number) => api.delete(`/budgets/${id}`);
 /** Spent / available per budget for one month (`YYYY-MM`), default the current one. */
 export const getBudgetProgress = (month?: string) =>
   (month ? api.get('/budgets/progress', { params: { month } }) : sharedGet('budget-progress', '/budgets/progress'));
+
+// ── Tags and refunds ──────────────────────────────────────────────────────────
+export const getTags = () => api.get<TagCount[]>('/transactions/tags');
+/** Give the transaction exactly these tags; answers with the transaction. */
+export const setTransactionTags = (id: number, tags: string[]) => api.put<Transaction>(`/transactions/${id}/tags`, { tags });
+export const getRefunds = () => sharedGet<ExpectedRefund[]>('refunds', '/refunds');
+export const expectRefund = (transactionId: number, data: { amount: string; expected_by: string | null }) =>
+  api.put<ExpectedRefund>(`/refunds/for/${transactionId}`, data);
+/** The refund came: with the transaction that paid it, or null when none did. */
+export const refundReceived = (id: number, transactionId: number | null) =>
+  api.post(`/refunds/${id}/received`, { transaction_id: transactionId });
+export const stopExpectingRefund = (id: number) => api.delete(`/refunds/${id}`);
 
 // ── Categorization rules ──────────────────────────────────────────────────────
 export const getRules = () => api.get('/rules');

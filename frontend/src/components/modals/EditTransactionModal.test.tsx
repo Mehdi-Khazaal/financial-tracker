@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import EditTransactionModal from './EditTransactionModal';
-import { updateTransaction, getAccounts, getCategories, getCollections } from '../../utils/api';
+import { setTransactionTags, updateTransaction, getAccounts, getCategories, getCollections } from '../../utils/api';
 import type { Account, Category, Transaction } from '../../types';
 
 vi.mock('../../utils/api', () => ({
@@ -17,6 +17,10 @@ vi.mock('../../utils/api', () => ({
   getSavingsGoals: vi.fn(() => Promise.resolve({ data: [] })),
   createCollection: vi.fn(),
   setTransactionCollections: vi.fn(),
+  setTransactionTags: vi.fn(),
+  getTags: vi.fn(() => Promise.resolve({ data: [] })),
+  getRefunds: vi.fn(() => Promise.resolve({ data: [] })),
+  expectRefund: vi.fn(),
   clearTransactionSplits: vi.fn(),
   setTransactionSplits: vi.fn(),
   cleanDescription: (desc: string | null | undefined) =>
@@ -75,6 +79,46 @@ beforeEach(() => {
 });
 
 describe('EditTransactionModal', () => {
+  it('saves a note alone, from its row', async () => {
+    setup(tx());
+    await screen.findByText('Everyday Checking');
+    fireEvent.click(screen.getByRole('button', { name: 'Add a note' }));
+    fireEvent.change(await screen.findByLabelText('Note'), { target: { value: '  Thanksgiving dinner ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(updateTransaction).toHaveBeenCalledWith(7, { note: 'Thanksgiving dinner' }));
+    expect(await screen.findByRole('button', { name: 'Note: Thanksgiving dinner. Change' })).toBeInTheDocument();
+  });
+
+  it('adds a tag straight away and keeps the old ones when it fails', async () => {
+    (setTransactionTags as Mock).mockResolvedValueOnce({ data: tx({ tags: ['food', 'family'] }) });
+    const { onSuccess } = setup(tx({ tags: ['food'] }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ Tag' }));
+    fireEvent.change(screen.getByLabelText('New tag'), { target: { value: 'family' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(await screen.findByRole('button', { name: 'Remove tag family' })).toBeInTheDocument();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+
+    (setTransactionTags as Mock).mockRejectedValueOnce(new Error('offline'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove tag food' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Remove tag food' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Remove tag food' })).toBeInTheDocument();
+  });
+
+  it('offers to watch for a refund on a purchase, and not on income', async () => {
+    const { unmount } = render(<MemoryRouter><EditTransactionModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} transaction={tx()} /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: /Expecting a refund/ })).toBeInTheDocument();
+    unmount();
+    setup(tx({ amount: 100, category_id: 12 }));
+    await screen.findByText('Everyday Checking');
+    expect(screen.queryByRole('button', { name: /Expecting a refund/ })).not.toBeInTheDocument();
+  });
+
+  it("shows the bank's name when a rule changed it", async () => {
+    setup(tx({ description: 'Blue Bottle', original_description: 'SQ *BLUE BTL 8841', description_source: 'rule' }));
+    expect(await screen.findByText(/SQ \*BLUE BTL 8841/)).toBeInTheDocument();
+  });
+
   it('saves only the field that changed', async () => {
     setup(tx());
     await openEdit();

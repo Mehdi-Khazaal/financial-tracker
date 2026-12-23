@@ -9,40 +9,32 @@ import {
 } from '../features/settings/components/SettingsNav';
 import PlaidLinkLauncher from '../features/settings/components/PlaidLinkLauncher';
 import AccountSection from '../features/settings/sections/AccountSection';
-import PreferencesSection from '../features/settings/sections/PreferencesSection';
+import PasswordSection from '../features/settings/sections/PasswordSection';
+import TwoFactorSection from '../features/settings/sections/TwoFactorSection';
+import DevicesSection from '../features/settings/sections/DevicesSection';
+import DataSection from '../features/settings/sections/DataSection';
+import NotificationsSection from '../features/settings/sections/NotificationsSection';
+import AppearanceSection from '../features/settings/sections/AppearanceSection';
+import AutomationSection from '../features/settings/sections/AutomationSection';
+import FinSection from '../features/settings/sections/FinSection';
+import HelpSection from '../features/settings/sections/HelpSection';
 import CategoriesSection from '../features/settings/sections/CategoriesSection';
 import RulesSection from '../features/settings/sections/RulesSection';
 import ConnectionsSection from '../features/settings/sections/ConnectionsSection';
 import AdminSection from '../features/settings/sections/AdminSection';
-import type { SettingsSection } from '../features/settings/types';
+import { SECTION_DEFINITIONS, type SettingsSection } from '../features/settings/types';
 
 /**
  * Settings — a control centre, not a scroll.
  *
- * This page used to be 649 lines holding six unrelated concerns in one column,
- * which on a phone meant the category list pushed Connections and Admin
- * thousands of pixels below the fold, and on a 1440px display left more than
- * half the viewport empty beside a 672px column.
- *
- * It now orchestrates and nothing else: `useSettingsModel` owns the data and
- * the section state, each section owns its own markup, and this file decides
- * only which one is on screen. Behaviour is deliberately unchanged — Phase 6A
- * is architecture, and 6B/6C own the Category Manager and Connections redesign.
+ * It orchestrates and nothing else: `useSettingsModel` owns the data and the
+ * section state, and each section owns its own markup.
  *
  * The two layouts share one piece of state rather than duplicating it. Mobile
  * treats "no section chosen" as the list; desktop substitutes the default so
  * the content pane is never blank. Only one layout is rendered at a time —
  * see `useIsDesktop` for why that is a media query rather than a CSS toggle.
  */
-
-const SECTION_TITLES: Record<SettingsSection, string> = {
-  account: 'Account',
-  preferences: 'Preferences',
-  categories: 'Categories',
-  rules: 'Rules',
-  connections: 'Connections',
-  admin: 'Admin',
-};
 
 const Settings: React.FC = () => {
   const model = useSettingsModel();
@@ -58,18 +50,31 @@ const Settings: React.FC = () => {
             onSignOut={model.signOut}
           />
         );
-      case 'preferences':
-        return <PreferencesSection push={model.push} automation={model.automation} />;
+      case 'security':
+        return <div className="space-y-6"><PasswordSection /><TwoFactorSection /><DevicesSection /></div>;
+      case 'data':
+        return <DataSection />;
+      case 'notifications':
+        return <NotificationsSection push={model.push} automation={model.automation} />;
+      case 'appearance':
+        return <AppearanceSection />;
+      case 'fin':
+        return <FinSection />;
+      case 'help':
+        return <HelpSection />;
       case 'categories':
         return <CategoriesSection categories={model.categories} />;
       case 'rules':
         return (
-          <RulesSection
-            rules={model.rules}
-            categories={model.categories}
-            initialDraft={model.ruleDraft}
-            onDraftConsumed={model.clearRuleDraft}
-          />
+          <div className="space-y-6">
+            <RulesSection
+              rules={model.rules}
+              categories={model.categories}
+              initialDraft={model.ruleDraft}
+              onDraftConsumed={model.clearRuleDraft}
+            />
+            <AutomationSection automation={model.automation} />
+          </div>
         );
       case 'connections':
         return <ConnectionsSection connections={model.connections} />;
@@ -125,7 +130,7 @@ const Settings: React.FC = () => {
                 <SettingsBackButton onBack={model.clearSection} />
               </div>
               <h1 className="product-page-title mt-2 mb-4">
-                {SECTION_TITLES[model.resolvedSection]}
+                {SECTION_DEFINITIONS.find(section => section.id === model.resolvedSection)?.label}
               </h1>
               {renderSection(model.resolvedSection)}
             </>

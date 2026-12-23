@@ -1,24 +1,10 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/SettingsPrimitives';
-import PasswordSection from './PasswordSection';
-import TwoFactorSection from './TwoFactorSection';
-import { discardAll } from '../../../utils/mutationQueue';
-import { deleteMyAccount, exportAccountJson, exportTransactionsCsv } from '../../../utils/api';
-import { useToast } from '../../../context/ToastContext';
+import { changeEmail, changeUsername } from '../../../utils/api';
 import { useAuth } from '../../../context/AuthContext';
-import { useToday } from '../../../hooks/useToday';
-import { linkToTaxFolder } from '../../../lib/deepLinks';
-import { defaultTaxYear } from '../../../utils/date';
+import { useToast } from '../../../context/ToastContext';
 
-/**
- * Account: who you are signed in as, your password, your data, and the way
- * out — the door as well as the exit.
- *
- * Deliberately contains only what exists. There is still no endpoint to
- * change a username or email and no session list, so those do not appear.
- * Export and deletion are real endpoints (`/account/*`) and so they do.
- */
+/** Account: who you are signed in as, changing that, and signing out. */
 
 interface Props {
   username: string;
@@ -26,158 +12,142 @@ interface Props {
   onSignOut: () => void;
 }
 
-/** Save a blob the API returned as a file, using the server's filename. */
-function saveBlob(blob: Blob, fallbackName: string, disposition?: string) {
-  const match = /filename="([^"]+)"/.exec(disposition || '');
-  const name = match ? match[1] : fallbackName;
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = name;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
-}
+const detailOf = (error: any, fallback: string): string => {
+  const detail = error?.response?.data?.detail;
+  return typeof detail === 'string' ? detail : Array.isArray(detail) && detail[0]?.msg ? String(detail[0].msg).replace(/^Value error,\s*/, '') : fallback;
+};
 
-const DataSection: React.FC = () => {
-  const toast = useToast();
-  const [busy, setBusy] = useState<'json' | 'csv' | null>(null);
-  const taxYear = defaultTaxYear(useToday());
-
-  const run = async (kind: 'json' | 'csv') => {
-    setBusy(kind);
-    try {
-      const res = kind === 'json' ? await exportAccountJson() : await exportTransactionsCsv();
-      saveBlob(res.data, kind === 'json' ? 'fintrack-export.json' : 'fintrack-transactions.csv', res.headers?.['content-disposition']);
-      toast.success(kind === 'json' ? 'Export ready' : 'CSV ready');
-    } catch {
-      toast.error('The export could not be prepared. Try again.');
-    } finally {
-      setBusy(null);
-    }
-  };
-
+/** One value with a Change button that opens its form in place. */
+const EditableValue: React.FC<{
+  label: string;
+  value: string;
+  children: (close: () => void) => React.ReactNode;
+}> = ({ label, value, children }) => {
+  const [open, setOpen] = useState(false);
   return (
-    <section className="card p-5" aria-labelledby="settings-data-heading">
-      <h2 className="label mb-1" id="settings-data-heading">Your data</h2>
-      <p className="text-sm mb-4" style={{ color: 'var(--muted)' }}>
-        Everything Fintrack holds about you, in a file you keep. JSON has every record; CSV is your transactions for a spreadsheet.
-      </p>
-      <div className="grid grid-cols-2 gap-2">
-        <button type="button" className="btn-ghost pressable" style={{ minHeight: 44 }} onClick={() => { void run('json'); }} disabled={busy !== null}>
-          {busy === 'json' ? 'Preparing…' : 'Export JSON'}
-        </button>
-        <button type="button" className="btn-ghost pressable" style={{ minHeight: 44 }} onClick={() => { void run('csv'); }} disabled={busy !== null}>
-          {busy === 'csv' ? 'Preparing…' : 'Export CSV'}
-        </button>
+    <div className="py-3" style={{ borderTop: '1px solid var(--line)' }}>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs" style={{ color: 'var(--muted)' }}>{label}</p>
+          <p className="text-sm font-medium break-all" style={{ color: 'var(--fg)' }}>{value}</p>
+        </div>
+        {!open && (
+          <button type="button" className="section-link min-h-[44px] px-2 shrink-0" onClick={() => setOpen(true)} aria-label={`Change ${label.toLowerCase()}`}>
+            Change
+          </button>
+        )}
       </div>
-      <Link to={linkToTaxFolder(taxYear)} className="section-link inline-flex items-center min-h-[44px] mt-2">Tax folder for {taxYear} →</Link>
-    </section>
+      {open && children(() => setOpen(false))}
+    </div>
   );
 };
 
-const DeleteSection: React.FC = () => {
-  const toast = useToast();
-  const navigate = useNavigate();
-  const { logout } = useAuth();
-  const [open, setOpen] = useState(false);
-  const [password, setPassword] = useState('');
-  const [confirmation, setConfirmation] = useState('');
-  const [loading, setLoading] = useState(false);
+const FormButtons: React.FC<{ busy: boolean; submit: string; onCancel: () => void }> = ({ busy, submit, onCancel }) => (
+  <div className="flex gap-2">
+    <button type="submit" className="btn-gradient" style={{ minHeight: 44 }} disabled={busy}>{busy ? 'Saving…' : submit}</button>
+    <button type="button" className="btn-ghost" style={{ minHeight: 44 }} onClick={onCancel} disabled={busy}>Cancel</button>
+  </div>
+);
 
-  const handleSubmit = async (event: React.FormEvent) => {
+const UsernameForm: React.FC<{ current: string; onClose: () => void }> = ({ current, onClose }) => {
+  const toast = useToast();
+  const { refresh } = useAuth();
+  const [value, setValue] = useState(current);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (confirmation.trim().toUpperCase() !== 'DELETE') {
-      toast.error('Type DELETE to confirm');
-      return;
-    }
-    setLoading(true);
+    if (value.trim() === current) { onClose(); return; }
+    setBusy(true);
     try {
-      const res = await deleteMyAccount(password, confirmation);
-      if (res.data.bank_connections_unremoved > 0) {
-        toast.info('Your account is deleted. One bank connection could not be removed at Plaid; it will expire on its own.');
-      } else {
-        toast.success('Your account and all of its data have been deleted.');
-      }
-      await discardAll();
-      await logout();
-      navigate('/', { replace: true });
-    } catch (error: any) {
-      toast.error(error?.response?.data?.detail || 'The account could not be deleted.');
-    } finally {
-      setLoading(false);
+      await changeUsername(value.trim());
+      await refresh();
+      toast.success('Username changed');
+      onClose();
+    } catch (err) {
+      setError(detailOf(err, 'The username could not be changed'));
+      setBusy(false);
     }
   };
 
   return (
-    <section className="card p-5" aria-labelledby="settings-delete-heading" style={{ borderColor: 'color-mix(in oklab, var(--neg) 25%, transparent)' }}>
-      <h2 className="label mb-1" id="settings-delete-heading" style={{ color: 'var(--neg)' }}>Delete account</h2>
-      <p className="text-sm mb-4" style={{ color: 'var(--muted)' }}>
-        Removes your bank connections at Plaid, your devices, and every record — immediately and permanently. Export first if you want to keep anything.
-      </p>
-      {!open ? (
-        <button type="button" className="btn-danger pressable w-full" style={{ minHeight: 44 }} onClick={() => setOpen(true)}>
-          Delete my account…
-        </button>
-      ) : (
-        <form onSubmit={handleSubmit} className="space-y-3" aria-label="Confirm account deletion">
-          <div>
-            <label className="label mb-2 block" htmlFor="delete-password">Your password</label>
-            <input id="delete-password" type="password" className="input-dark" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" required />
-          </div>
-          <div>
-            <label className="label mb-2 block" htmlFor="delete-confirm">Type DELETE to confirm</label>
-            <input id="delete-confirm" type="text" className="input-dark font-mono tracking-widest" value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" required />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" className="btn-ghost pressable" style={{ minHeight: 44 }} onClick={() => { setOpen(false); setPassword(''); setConfirmation(''); }} disabled={loading}>
-              Cancel
-            </button>
-            <button type="submit" className="btn-danger pressable" style={{ minHeight: 44 }} disabled={loading}>
-              {loading ? 'Deleting…' : 'Delete everything'}
-            </button>
-          </div>
-        </form>
-      )}
-    </section>
+    <form onSubmit={submit} className="space-y-3 mt-3" aria-label="Change username">
+      <div>
+        <label className="form-label" htmlFor="new-username">New username</label>
+        <input id="new-username" className="input-dark" value={value} onChange={e => { setValue(e.target.value); setError(null); }}
+          autoComplete="username" autoCapitalize="none" required maxLength={50} aria-invalid={!!error} aria-describedby={error ? 'new-username-error' : undefined} />
+        {error && <p id="new-username-error" role="alert" className="text-xs mt-1.5" style={{ color: 'var(--neg)' }}>{error}</p>}
+      </div>
+      <FormButtons busy={busy} submit="Save" onCancel={onClose} />
+    </form>
+  );
+};
+
+const EmailForm: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await changeEmail(email.trim(), password);
+      setSentTo(email.trim());
+    } catch (err) {
+      setError(detailOf(err, 'The email could not be changed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (sentTo) {
+    return (
+      <div className="mt-3" role="status">
+        <p className="text-sm" style={{ color: 'var(--fg)' }}>
+          We sent a link to <strong className="break-all">{sentTo}</strong>. Open it and confirm there to change your email.
+        </p>
+        <button type="button" className="btn-ghost mt-3" style={{ minHeight: 44 }} onClick={onClose}>Done</button>
+      </div>
+    );
+  }
+  return (
+    <form onSubmit={submit} className="space-y-3 mt-3" aria-label="Change email">
+      <div>
+        <label className="form-label" htmlFor="new-email">New email</label>
+        <input id="new-email" type="email" className="input-dark" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" required />
+      </div>
+      <div>
+        <label className="form-label" htmlFor="email-password">Your password</label>
+        <input id="email-password" type="password" className="input-dark" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" required />
+      </div>
+      {error && <p role="alert" className="text-xs" style={{ color: 'var(--neg)' }}>{error}</p>}
+      <FormButtons busy={busy} submit="Send the link" onCancel={onClose} />
+    </form>
   );
 };
 
 const AccountSection: React.FC<Props> = ({ username, email, onSignOut }) => (
-  <div className="space-y-6">
-    <section className="card p-5" aria-labelledby="settings-profile-heading">
-      <h2 className="label mb-4" id="settings-profile-heading">Profile</h2>
-      <div className="flex items-center gap-4">
-        <Avatar label={username} size="lg" />
-        <div className="min-w-0">
-          <p className="font-semibold text-text">{username}</p>
-          <p className="text-sm text-muted break-all">{email}</p>
-        </div>
-      </div>
-      <button
-        onClick={onSignOut}
-        className="mt-4 w-full min-h-[44px] py-2.5 text-sm font-semibold rounded-xl transition-all"
-        style={{
-          backgroundColor: 'color-mix(in oklab, var(--neg) 8%, transparent)',
-          color: 'var(--neg)',
-          border: '1px solid color-mix(in oklab, var(--neg) 15%, transparent)',
-        }}
-      >
-        Sign out
-      </button>
-    </section>
-
-    <PasswordSection />
-    <TwoFactorSection />
-    <DataSection />
-    <DeleteSection />
-
-    <p className="label flex gap-4 px-1" style={{ color: 'var(--dim)' }}>
-      <Link to="/privacy" style={{ color: 'var(--muted)' }}>Privacy</Link>
-      <Link to="/terms" style={{ color: 'var(--muted)' }}>Terms</Link>
-    </p>
-  </div>
+  <section className="card p-5" aria-labelledby="settings-profile-heading">
+    <h2 className="sr-only" id="settings-profile-heading">Profile</h2>
+    <div className="mb-4"><Avatar label={username} size="lg" /></div>
+    <EditableValue label="Username" value={username}>
+      {close => <UsernameForm current={username} onClose={close} />}
+    </EditableValue>
+    <EditableValue label="Email" value={email}>
+      {close => <EmailForm onClose={close} />}
+    </EditableValue>
+    <div className="pt-4" style={{ borderTop: '1px solid var(--line)' }}>
+      <button type="button" onClick={onSignOut} className="btn-ghost w-full" style={{ minHeight: 44 }}>Sign out</button>
+      <p className="text-xs mt-2" style={{ color: 'var(--muted)' }}>
+        Signs out this device only. Your other devices are under Security.
+      </p>
+    </div>
+  </section>
 );
 
 export default AccountSection;

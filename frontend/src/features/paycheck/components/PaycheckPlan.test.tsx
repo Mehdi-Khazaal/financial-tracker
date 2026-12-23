@@ -215,7 +215,7 @@ describe('questions about payers', () => {
     render(<PaycheckPlanCard dashboard="question" plan={{ ...configured(), new_payers: [clinic] }} goals={goals} accounts={accounts}
       today={TODAY} onPlanChange={vi.fn()} onGoalsChanged={vi.fn()} />);
     expect(screen.getByText(/Is this a paycheck/)).toBeInTheDocument();
-    expect(screen.queryByText('Free to spend')).not.toBeInTheDocument();
+    expect(screen.queryByText('Left from this paycheck')).not.toBeInTheDocument();
   });
 });
 

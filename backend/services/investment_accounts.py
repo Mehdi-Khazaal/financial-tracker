@@ -879,6 +879,11 @@ def check_idle_cash(db: Session, user: User, send) -> int:
     Same rule as low-balance alerts: once per episode. The date is cleared when
     the cash is invested, so the next deposit that sits is announced again.
     """
+    from services import user_preferences
+
+    if not user_preferences.alerts_enabled(db, user.id, "idle_cash"):
+        # Nothing is marked, so switching it on announces what is still idle.
+        return 0
     today = user_today(user)
     sent = 0
     for account in capital_accounts(db, user.id):

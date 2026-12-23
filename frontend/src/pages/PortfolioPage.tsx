@@ -7,6 +7,7 @@ import {
   deleteAsset, getHoldingValuations, forgetHoldingValuations,
 } from '../utils/api';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
+import PageTabs from '../components/PageTabs';
 import PullToRefresh from '../components/PullToRefresh';
 import EmptyState from '../components/EmptyState';
 import DataStatus, { UpdatedNote } from '../components/DataStatus';
@@ -339,6 +340,8 @@ const PortfolioPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          <PageTabs />
 
           {/* Tabs */}
           <div className="hidden md:block sticky z-20 py-2 -mx-6 px-6" style={{ top: 0, backgroundColor: 'var(--bg)' }}>

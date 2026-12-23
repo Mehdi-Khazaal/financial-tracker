@@ -31,10 +31,9 @@ export const test = base.extend<Fixtures>({
 
 export async function loginViaUi(page: Page, identifier: string, password: string) {
   await page.goto('/login');
-  // The login form does not associate <label> to <input> via `for`/`id`,
-  // so target the inputs by placeholder (email + password) instead of label.
-  await page.getByPlaceholder(/you@example\.com|email|username/i).first().fill(identifier);
-  await page.locator('input[type="password"]').first().fill(password);
+
+  await page.getByLabel('Email or Username').fill(identifier);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: /log in|sign in|continue/i }).first().click();
   await expect(page).toHaveURL(/dashboard|accounts|transactions|portfolio|assistant|settings|localhost:3000\/?($|\?)/, { timeout: 10_000 });
 }

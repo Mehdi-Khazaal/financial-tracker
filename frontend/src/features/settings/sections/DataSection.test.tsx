@@ -6,12 +6,6 @@ const mockApi = vi.hoisted(() => ({
   exportAccountJson: vi.fn(),
   exportTransactionsCsv: vi.fn(),
   deleteMyAccount: vi.fn(),
-  changePassword: vi.fn(),
-  getTwoFactorStatus: vi.fn(),
-  startTwoFactorSetup: vi.fn(),
-  enableTwoFactor: vi.fn(),
-  disableTwoFactor: vi.fn(),
-  regenerateRecoveryCodes: vi.fn(),
 }));
 vi.mock('../../../utils/api', () => mockApi);
 
@@ -21,21 +15,16 @@ vi.mock('../../../context/ToastContext', () => ({ useToast: () => mockToast }));
 const mockAuth = vi.hoisted(() => ({ logout: vi.fn().mockResolvedValue(undefined), refresh: vi.fn() }));
 vi.mock('../../../context/AuthContext', () => ({ useAuth: () => mockAuth }));
 
-import AccountSection from './AccountSection';
-
-// `mockReset` clears implementations between tests, so the 2FA status read is re-armed here.
-beforeEach(() => {
-  mockApi.getTwoFactorStatus.mockResolvedValue({ data: { enabled: false, recovery_codes_remaining: 0 } });
-});
+import DataSection from './DataSection';
 
 const renderSection = () =>
   render(
     <MemoryRouter>
-      <AccountSection username="khaza" email="k@example.com" onSignOut={() => {}} />
+      <DataSection />
     </MemoryRouter>,
   );
 
-describe('AccountSection: your data', () => {
+describe('DataSection', () => {
   beforeEach(() => {
     (globalThis as any).URL.createObjectURL = vi.fn(() => 'blob:x');
     (globalThis as any).URL.revokeObjectURL = vi.fn();
@@ -81,11 +70,5 @@ describe('AccountSection: your data', () => {
     await waitFor(() => expect(mockApi.deleteMyAccount).toHaveBeenCalledWith('Password123', 'delete'));
     await waitFor(() => expect(mockAuth.logout).toHaveBeenCalled());
     expect(mockToast.info).toHaveBeenCalledWith(expect.stringMatching(/could not be removed at Plaid/));
-  });
-
-  it('links the legal pages', () => {
-    renderSection();
-    expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy');
-    expect(screen.getByRole('link', { name: 'Terms' })).toHaveAttribute('href', '/terms');
   });
 });

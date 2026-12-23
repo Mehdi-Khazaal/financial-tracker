@@ -53,13 +53,14 @@ it('says "Saved" only once the server has it', async () => {
 it('gives a refused entry back to correct, and replaces it when it is sent again', async () => {
   const entry = {
     id: 'k1', failed: true, lastError: 'That date is not allowed.',
-    payload: { account_id: 1, category_id: null, amount: -8, description: 'Bus', transaction_date: '2026-08-01' },
+    payload: { account_id: 1, category_id: null, amount: -8, description: 'Bus', note: 'To the airport', transaction_date: '2026-08-01' },
   };
   open({ entry });
   expect(await screen.findByText('Not saved: That date is not allowed.')).toBeInTheDocument();
   expect(screen.getByLabelText('Description')).toHaveValue('Bus');
   expect(screen.getByLabelText('Date')).toHaveValue('2026-08-01');
+  expect(screen.getByLabelText('Note (optional)')).toHaveValue('To the airport');
   fireEvent.click(screen.getByRole('button', { name: /^Send expense/ }));
   await waitFor(() => expect(discard).toHaveBeenCalledWith('k1'));
-  expect((enqueue as Mock).mock.calls[0][0].payload).toMatchObject({ amount: -8, description: 'Bus' });
+  expect((enqueue as Mock).mock.calls[0][0].payload).toMatchObject({ amount: -8, description: 'Bus', note: 'To the airport' });
 });

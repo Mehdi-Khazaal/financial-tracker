@@ -4,6 +4,11 @@ Where this sits in the category precedence (see `transaction_enrichment`):
 
     explicit category on the write  >  **rule**  >  merchant history  >  Plaid PFC
 
+A rule can also show another name ("SQ *BLUE DOOR" as "Blue Door"), with or
+without a category. The bank's own name is kept beside it
+(`Transaction.original_description`), and rules and merchant matching go on
+reading that one. A name the user typed is never replaced.
+
 A rule is an instruction, not an inference, so it runs even when the user has
 switched automatic categorization off — that switch governs Fintrack's
 *guesses*. What a rule never does is overwrite a category the user set on a
@@ -34,10 +39,12 @@ from sqlalchemy.orm import Session
 
 from models.database import CategorizationRule, Category, Transaction
 from services import merchants
+from services.transaction_enrichment import description_is_users, text_for_rules
 
 FIELDS = ("description", "merchant")
 MATCH_TYPES = ("contains", "regex")
 MAX_PATTERN_LENGTH = 200
+MAX_NAME_LENGTH = 100
 
 # Sources a retroactive apply may replace. "user" is absent on purpose.
 REPLACEABLE_SOURCES = ("rule", "merchant_history", "plaid_pfc")
@@ -52,7 +59,8 @@ class InvalidRule(ValueError):
 @dataclass(frozen=True)
 class CompiledRule:
     id: Optional[int]
-    category_id: int
+    category_id: Optional[int]
+    rename_to: Optional[str]
     field: str
     match_type: str
     pattern: str
@@ -87,22 +95,34 @@ def validate(field: str, match_type: str, pattern: str) -> None:
             raise InvalidRule(f"pattern is not a valid regular expression: {exc}") from exc
 
 
+def clean_name(value: Optional[str]) -> Optional[str]:
+    """The name a rule shows, or None when it has none."""
+    name = re.sub(r"\s+", " ", (value or "").strip())
+    if len(name) > MAX_NAME_LENGTH:
+        raise InvalidRule(f"The name must be at most {MAX_NAME_LENGTH} characters")
+    return name or None
+
+
 def compile_rule(
-    *, category_id: int, field: str, match_type: str, pattern: str, priority: int = 100, id: Optional[int] = None,
+    *, category_id: Optional[int], field: str, match_type: str, pattern: str, priority: int = 100,
+    id: Optional[int] = None, rename_to: Optional[str] = None,
 ) -> CompiledRule:
     validate(field, match_type, pattern)
+    rename_to = clean_name(rename_to)
+    if category_id is None and rename_to is None:
+        raise InvalidRule("Choose a category, a new name, or both")
     text = pattern.strip()
     regex = re.compile(text, re.IGNORECASE) if match_type == "regex" else None
     # A merchant "contains" test compares against the normalised key, so the
     # needle is normalised the same way ("Netflix.com" → "netflix").
     needle = merchants.merchant_key(text) if field == "merchant" and match_type == "contains" else text.lower()
-    return CompiledRule(id, category_id, field, match_type, text, priority, regex, needle or text.lower())
+    return CompiledRule(id, category_id, rename_to, field, match_type, text, priority, regex, needle or text.lower())
 
 
 def compile_row(row: CategorizationRule) -> CompiledRule:
     return compile_rule(
         id=row.id, category_id=row.category_id, field=row.field, match_type=row.match_type,
-        pattern=row.pattern, priority=row.priority,
+        pattern=row.pattern, priority=row.priority, rename_to=row.rename_to,
     )
 
 
@@ -168,6 +188,7 @@ class PreviewRow:
     category_id: Optional[int]
     category_source: Optional[str]
     would_change: bool
+    would_rename: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,6 +197,7 @@ class Preview:
     would_change: int
     protected: int
     sample: list[PreviewRow]
+    would_rename: int = 0
 
 
 def _candidates(session: Session, user_id: int):
@@ -186,7 +208,16 @@ def _candidates(session: Session, user_id: int):
     )
 
 
-def _changeable(transaction: Transaction, category_id: int) -> bool:
+def _renameable(transaction: Transaction, name: Optional[str]) -> bool:
+    """Whether a retroactive apply may show this name: a bank's row, not renamed by hand."""
+    if not name or transaction.description == name:
+        return False
+    if not (transaction.plaid_tx_id or transaction.import_batch_id):
+        return False
+    return not description_is_users(transaction)
+
+
+def _changeable(transaction: Transaction, category_id: Optional[int]) -> bool:
     """Whether a retroactive apply may touch this row.
 
     Untouched: a category the user chose (`source == "user"`), and a row
@@ -194,7 +225,7 @@ def _changeable(transaction: Transaction, category_id: int) -> bool:
     inferred — is fair game, which is what makes the apply idempotent: a
     second run finds nothing left to change.
     """
-    if transaction.category_id == category_id:
+    if category_id is None or transaction.category_id == category_id:
         return False
     if transaction.category_id is not None and (transaction.category_source or "user") == "user":
         return False
@@ -208,26 +239,28 @@ def preview(session: Session, user_id: int, rule: CompiledRule, *, sample_size: 
     merchant matching cannot use an index anyway, and the bound keeps a
     pathological pattern from walking a decade of history on every keystroke.
     """
-    matched = would_change = protected = 0
+    matched = would_change = protected = would_rename = 0
     sample: list[PreviewRow] = []
     for tx in _candidates(session, user_id).limit(scan_limit):
-        if not rule.matches(tx.description, tx.merchant_key):
+        if not rule.matches(text_for_rules(tx), tx.merchant_key):
             continue
         matched += 1
+        renameable = _renameable(tx, rule.rename_to)
+        would_rename += renameable
         changeable = _changeable(tx, rule.category_id)
         if changeable:
             would_change += 1
-        elif tx.category_id != rule.category_id:
+        elif rule.category_id is not None and tx.category_id != rule.category_id:
             protected += 1
         if len(sample) < sample_size:
             sample.append(PreviewRow(
-                tx.id, tx.description, tx.amount, tx.transaction_date, tx.category_id, tx.category_source, changeable,
+                tx.id, tx.description, tx.amount, tx.transaction_date, tx.category_id, tx.category_source, changeable, renameable,
             ))
-    return Preview(matched, would_change, protected, sample)
+    return Preview(matched, would_change, protected, sample, would_rename)
 
 
 def apply_to_past(session: Session, user_id: int, row: CategorizationRule, *, scan_limit: int = 5000) -> int:
-    """File every changeable past match under the rule's category. Stages only.
+    """Do to every past match what the rule does to new ones. Stages only.
 
     Returns the number of rows changed. Idempotent: rows already at the
     rule's category, and rows the user categorised by hand, are skipped.
@@ -235,13 +268,18 @@ def apply_to_past(session: Session, user_id: int, row: CategorizationRule, *, sc
     rule = compile_row(row)
     changed = 0
     for tx in _candidates(session, user_id).limit(scan_limit):
-        if not rule.matches(tx.description, tx.merchant_key):
+        if not rule.matches(text_for_rules(tx), tx.merchant_key):
             continue
-        if not _changeable(tx, rule.category_id):
-            continue
-        tx.category_id = rule.category_id
-        tx.category_source = "rule"
-        changed += 1
+        files, renames = _changeable(tx, rule.category_id), _renameable(tx, rule.rename_to)
+        if files:
+            tx.category_id = rule.category_id
+            tx.category_source = "rule"
+        if renames:
+            if not tx.original_description:
+                tx.original_description = tx.description
+            tx.description = rule.rename_to
+            tx.description_source = "rule"
+        changed += files or renames
     if changed:
         row.applied_count = (row.applied_count or 0) + changed
     return changed

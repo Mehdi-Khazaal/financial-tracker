@@ -139,12 +139,40 @@ export interface Transaction {
   category_source?: string | null;
   /** The user's call: true a big one-off, false routine, null left to the rule. */
   one_off?: boolean | null;
+  note?: string | null;
+  tags?: string[];
+  /** "rule" when one of the user's rules chose the name shown. */
+  description_source?: string | null;
+  /** The bank's own text for the transaction. */
+  original_description?: string | null;
   /** Collections (a trip, a holiday...) this transaction is part of. */
   collection_ids?: number[];
   /** Goals this purchase was paid from. */
   paid_from?: PaidFrom[];
   /** Goal-paid purchases this money back belongs to. */
   refund_of?: RefundOf[];
+}
+
+export interface TagCount { name: string; count: number; }
+
+export interface RefundRow {
+  id: number;
+  description: string | null;
+  amount: string;
+  transaction_date: string;
+  account_id: number | null;
+}
+
+/** A refund the user is waiting for. */
+export interface ExpectedRefund {
+  id: number;
+  amount: string;
+  expected_by: string | null;
+  /** Past `expected_by` with no sign of the money. */
+  late: boolean;
+  purchase: RefundRow;
+  /** The deposit that looks like it, for the user to confirm. */
+  arrived: RefundRow | null;
 }
 
 export interface PaidFrom {
@@ -646,10 +674,12 @@ export interface BudgetProgressSummary {
 export type RuleField = 'description' | 'merchant';
 export type RuleMatchType = 'contains' | 'regex';
 
-/** "When the description contains X, file it under Y." */
+/** "When the description contains X, file it under Y", show it as Z, or both. */
 export interface CategorizationRule {
   id: number;
-  category_id: number;
+  category_id: number | null;
+  /** The name to show instead of the bank's. */
+  rename_to?: string | null;
   field: RuleField;
   match_type: RuleMatchType;
   pattern: string;
@@ -659,7 +689,8 @@ export interface CategorizationRule {
 }
 
 export interface RuleDraft {
-  category_id: number;
+  category_id: number | null;
+  rename_to?: string | null;
   field: RuleField;
   match_type: RuleMatchType;
   pattern: string;
@@ -675,10 +706,12 @@ export interface RulePreviewRow {
   category_id: number | null;
   category_source: string | null;
   would_change: boolean;
+  would_rename?: boolean;
 }
 
 export interface RulePreview {
   matched: number;
+  would_rename?: number;
   would_change: number;
   protected: number;
   sample: RulePreviewRow[];

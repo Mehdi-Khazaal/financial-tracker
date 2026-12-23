@@ -17,6 +17,12 @@ def _validate_password(value: str, *, require_strength: bool) -> str:
     return value
 
 # ============ DATABASE MODEL ============
+def lock_user(db, user_id: int) -> None:
+    """One writer at a time for this user, until the commit. For a rule that is
+    checked and then written; SQLite has one writer anyway."""
+    db.query(User.id).filter(User.id == user_id).with_for_update().first()
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -27,6 +33,9 @@ class User(Base):
     is_verified = Column(Boolean, default=False, nullable=False, server_default="false")
     is_admin = Column(Boolean, default=False, nullable=False, server_default="false")
     session_version = Column(Integer, default=0, nullable=False, server_default="0")
+    # Cookies from before devices were recorded name none, so signing one device
+    # out cannot end its old copy. The first such sign-out ends all of those.
+    old_cookies_ended = Column(Boolean, default=False, nullable=False, server_default="false")
     # IANA zone reported by the browser. The server runs in UTC, so without this
     # the assistant's idea of "today" is wrong for anyone east or west of it.
     timezone = Column(String(64), nullable=True)
@@ -43,6 +52,25 @@ class User(Base):
     @property
     def two_factor_enabled(self) -> bool:
         return bool(self.totp_enabled)
+
+
+class UserSession(Base):
+    """One signed-in device.
+
+    Its `token_id` is inside both cookies, so deleting the row signs that
+    device out and no other. `users.session_version` still signs out every
+    device at once. See `services.sessions`.
+    """
+
+    __tablename__ = "user_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_id = Column(String(64), unique=True, index=True, nullable=False)
+    # "Safari on iPhone", read from the browser's own description of itself.
+    device = Column(String(80), nullable=False)
+    created_at = Column(DateTime, default=utc_now)
+    last_seen_at = Column(DateTime, default=utc_now)
 
 
 class RecoveryCode(Base):
@@ -130,6 +158,29 @@ class ChangePasswordRequest(BaseModel):
     @classmethod
     def password_strength(cls, value: str) -> str:
         return _validate_password(value, require_strength=True)
+
+class ChangeEmailRequest(BaseModel):
+    new_email: EmailStr
+    password: str
+
+    @field_validator("password")
+    @classmethod
+    def password_size(cls, value: str) -> str:
+        return _validate_password(value, require_strength=False)
+
+class ChangeUsernameRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+
+    @field_validator("username")
+    @classmethod
+    def username_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Username is required")
+        # Signing in treats anything with an @ as an email address.
+        if "@" in value:
+            raise ValueError("A username can't contain @")
+        return value
 
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr

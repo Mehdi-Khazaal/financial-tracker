@@ -39,7 +39,7 @@ test('create a rule from a transaction and apply it to the past', async ({ page,
   await page.getByRole('button', { name: 'description contains “netflix” actions' }).click();
   await page.getByRole('menuitem', { name: 'Apply to past transactions' }).click();
   await page.getByRole('button', { name: 'Confirm' }).click();
-  await expect(page.getByText(/filed 2/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/used 2/)).toBeVisible({ timeout: 10_000 });
 
   const listed = await request.get('http://127.0.0.1:8000/transactions', { headers });
   const rows: { category_id: number | null; category_source: string | null }[] = await listed.json();

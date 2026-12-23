@@ -8,6 +8,7 @@ import {
 } from '../utils/api';
 import { downloadCSV, printPDF } from '../utils/export';
 import { AppShell, PageLayout } from '../components/layout/AppShell';
+import PageTabs from '../components/PageTabs';
 import PullToRefresh from '../components/PullToRefresh';
 import ProgressBar from '../components/ProgressBar';
 import { useToast } from '../context/ToastContext';
@@ -306,6 +307,8 @@ const AccountsPage: React.FC = () => {
             </div>
           </div>
 
+          <PageTabs />
+
           {/* Tabs */}
           <div className="hidden md:block sticky z-20 py-2 -mx-6 px-6" style={{ top: 0, backgroundColor: 'var(--bg)' }}>
             <div className="flex rounded-md overflow-hidden" style={{ border: '1px solid var(--line-strong)' }}>
@@ -442,9 +445,9 @@ const AccountsPage: React.FC = () => {
                                     </div>
                                     <p
                                       className="font-mono tabular-nums font-semibold text-xs shrink-0"
-                                      style={{ color: pos ? 'var(--pos)' : 'var(--neg)' }}
+                                      style={{ color: pos ? 'var(--pos)' : 'var(--fg)' }}
                                     >
-                                      {pos ? '+' : '-'}${fmt(Math.abs(Number(tx.amount)))}
+                                      {pos ? '+' : '−'}${fmt(Math.abs(Number(tx.amount)))}
                                     </p>
                                   </div>
                                 );

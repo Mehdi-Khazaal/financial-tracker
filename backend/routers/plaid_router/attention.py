@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from models.database import utc_now
 from routers.plaid_router.models import PlaidItem
 from utils.logging import get_logger, kv
+from services import user_preferences
 from utils.push_sender import send_push_to_user
 
 logger = get_logger(__name__)
@@ -153,6 +154,9 @@ def notify(db: Session, item_id: int) -> bool:
     problem at once send one push between them. When no device took it, the
     claim is given back and the nightly job tries again.
     """
+    owner_id = db.query(PlaidItem.user_id).filter(PlaidItem.id == item_id).scalar()
+    if owner_id is None or not user_preferences.alerts_enabled(db, owner_id, "connection"):
+        return False
     claimed = (
         db.query(PlaidItem)
         .filter(
@@ -190,6 +194,8 @@ def flag_new_accounts(db: Session, item: PlaidItem) -> bool:
 
 
 def notify_new_accounts(db: Session, item: PlaidItem) -> None:
+    if not user_preferences.alerts_enabled(db, item.user_id, "connection"):
+        return
     sent = send_push_to_user(
         db, item.user_id,
         f"{item.institution_name or 'Your bank'} has another account",

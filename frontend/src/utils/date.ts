@@ -21,6 +21,9 @@ export const shortDay = (iso: string, today = localDateStr()): string => {
 export const defaultTaxYear = (today: Date): number =>
   today.getFullYear() - (today.getMonth() < 3 || (today.getMonth() === 3 && today.getDate() <= 15) ? 1 : 0);
 
-/** The user's own calendar day of a server time. The API leaves the zone off; it is UTC. */
-export const localDayOf = (stamp: string): string =>
-  localDateStr(new Date(/(Z|[+-]\d\d:?\d\d)$/.test(stamp) ? stamp : `${stamp}Z`));
+/** A server time in milliseconds. The API leaves the zone off; it is UTC. */
+export const utcTime = (stamp: string): number =>
+  new Date(/(Z|[+-]\d\d:?\d\d)$/.test(stamp) ? stamp : `${stamp}Z`).getTime();
+
+/** The user's own calendar day of a server time. */
+export const localDayOf = (stamp: string): string => localDateStr(new Date(utcTime(stamp)));

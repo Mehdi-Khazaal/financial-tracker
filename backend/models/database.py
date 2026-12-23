@@ -213,6 +213,10 @@ class Category(Base):
     type = Column(String(20), nullable=False)
     color = Column(String(7), default="#5b8fff")
     is_system = Column(Boolean, default=False)
+    # The name a default category shipped with. Kept when the user renames it,
+    # so what files by that name (the bank's own categories, transfers) still
+    # finds it. Null on categories the user made.
+    system_key = Column(String(50), nullable=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
@@ -317,6 +321,10 @@ class Transaction(Base):
     bank_date = Column(Date, nullable=True)
     bank_amount = Column(Numeric(15, 2), nullable=True)
     description_edited = Column(Boolean, nullable=True)
+    # "rule" while the name shown came from one of the user's rename rules.
+    description_source = Column(String(10), nullable=True)
+    # The user's own words about this row.
+    note = Column(String(500), nullable=True)
     # Imported through a connection that no longer exists, so `plaid_tx_id` is
     # dead. Cleared when a reconnect delivers the same transaction again.
     relink_pending = Column(Boolean, nullable=True)
@@ -343,12 +351,23 @@ class Transaction(Base):
         order_by="CollectionTransaction.collection_id",
     )
 
+    tag_links = relationship(
+        "TransactionTag",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TransactionTag.tag_id",
+    )
+
     # What goals paid of this purchase, and which goal-paid purchases this
     # refund belongs to. Written only by `services.goal_spending`; the database
     # removes the rows with the transaction, after that service has given the
     # money back.
     goal_spends = relationship("GoalSpend", viewonly=True, order_by="GoalSpend.id")
     goal_refunds = relationship("GoalSpendRefund", viewonly=True, order_by="GoalSpendRefund.id")
+
+    @property
+    def tags(self) -> list[str]:
+        return sorted((link.tag.name for link in self.tag_links), key=str.lower)
 
     @property
     def collection_ids(self) -> list[int]:
@@ -425,6 +444,62 @@ class CollectionTransaction(Base):
     transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     created_at = Column(DateTime, default=utc_now)
+
+
+class Tag(Base):
+    """A free label on transactions ("work trip", "reimburse me").
+
+    Names are unique per user whatever their case (`services.tags`). A tag that
+    is on nothing is removed, so there is no list to look after.
+    """
+
+    __tablename__ = "tags"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_tags_user_name"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(40), nullable=False)
+    created_at = Column(DateTime, default=utc_now)
+
+
+class TransactionTag(Base):
+    """One tag on one transaction."""
+
+    __tablename__ = "transaction_tags"
+    __table_args__ = (
+        Index("ix_transaction_tags_transaction_id", "transaction_id"),
+        Index("ix_transaction_tags_user_id", "user_id"),
+    )
+
+    tag_id = Column(Integer, ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)
+    transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+
+    tag = relationship("Tag", lazy="joined")
+
+
+class ExpectedRefund(Base):
+    """Money the user is waiting to get back for one purchase.
+
+    Only a reminder: it moves no money and changes no total. `received_on` is
+    set when the user confirms it came; `refund_transaction_id` names the row
+    that paid it, when there is one.
+    """
+
+    __tablename__ = "expected_refunds"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False, unique=True)
+    amount = Column(Numeric(15, 2), nullable=False)
+    expected_by = Column(Date, nullable=True)
+    received_on = Column(Date, nullable=True)
+    refund_transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+    transaction = relationship("Transaction", foreign_keys=[transaction_id])
+    refund = relationship("Transaction", foreign_keys=[refund_transaction_id])
 
 
 class TransactionSplit(Base):
@@ -667,7 +742,10 @@ class CategorizationRule(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    category_id = Column(Integer, ForeignKey("categories.id", ondelete="CASCADE"), nullable=False)
+    # What the rule does: file under a category, show another name, or both.
+    # At least one is set (`services.categorization_rules`).
+    category_id = Column(Integer, ForeignKey("categories.id", ondelete="CASCADE"), nullable=True)
+    rename_to = Column(String(100), nullable=True)
     # "description" or "merchant" (the normalised merchant key).
     field = Column(String(20), nullable=False, default="description")
     # "contains" or "regex".
@@ -1246,6 +1324,17 @@ class UserPreferences(Base):
     # notifications, and it is one push a week. `sent_on` keeps it to one.
     weekly_summary_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
     weekly_summary_sent_on = Column(Date, nullable=True)
+    # The rest of what Fintrack sends, each with its own switch. All on,
+    # because all of it was sent before the switches existed.
+    sync_alerts_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    connection_alerts_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    goal_alerts_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    idle_cash_alerts_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    # Quiet hours, on the user's own clock. What comes up inside them waits and
+    # is sent afterwards (`services.quiet_hours`). Equal hours mean all day.
+    quiet_hours_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    quiet_start_hour = Column(Integer, nullable=False, default=22, server_default="22")
+    quiet_end_hour = Column(Integer, nullable=False, default=8, server_default="8")
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 

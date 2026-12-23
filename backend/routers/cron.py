@@ -14,7 +14,7 @@ from routers import plaid_router
 from routers.plaid_router import attention
 from routers.plaid_router.models import PlaidItem
 from services import alerts as alert_service
-from services import cron_runs, investment_accounts, merchants, recurring_bills, user_preferences
+from services import cron_runs, investment_accounts, merchants, quiet_hours, recurring_bills, user_preferences
 from services import weekly_summary as weekly_summary_service
 from services.balance_snapshots import prune_snapshots_older_than, refresh_snapshots_for_user
 from services.ledger import LedgerResourceNotFound, LedgerService
@@ -42,6 +42,8 @@ def _run(job: str, db: Session, work: Callable[[], dict]):
     the scheduler notice. The recorded error is a count or an exception type.
     """
     cron_runs.started(db, job)
+    # First, so a job that fails cannot keep last night's alerts waiting.
+    quiet_hours.release_due(db, send_push_to_user)
     try:
         result = work()
     except Exception as exc:

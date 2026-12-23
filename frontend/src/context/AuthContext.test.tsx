@@ -105,3 +105,30 @@ it('erases the copy on sign-out before waiting for the server', async () => {
   await wait(1);
   expect(eraseDeviceCopy).toHaveBeenCalled();
 });
+
+it('a sign-out the server missed is sent again, and never signs the person back in', async () => {
+  (getMe as Mock).mockResolvedValue({ data: user });
+  await open();
+  (getMe as Mock).mockClear();
+  (logout as Mock).mockRejectedValue(new Error('Network Error'));
+  fireEvent.click(screen.getByRole('button', { name: 'Out' }));
+  await wait(1);
+  expect(screen.queryByText(/Hello mehdi/)).not.toBeInTheDocument();
+  expect(localStorage.getItem('ft_sign_out')).toBe('1');
+
+  (logout as Mock).mockResolvedValue({});
+  await wait(60_000);
+  expect(getMe).not.toHaveBeenCalled();
+  expect(localStorage.getItem('ft_sign_out')).toBeNull();
+  expect(screen.getByText('Login page')).toBeInTheDocument();
+});
+
+it('clears the number on the icon when a different user signs in', async () => {
+  const clearAppBadge = vi.fn().mockResolvedValue(undefined);
+  Object.assign(navigator, { clearAppBadge });
+  localStorage.setItem('ft_device_user', '7');
+  (getMe as Mock).mockResolvedValue({ data: user });
+  await open();
+  expect(clearAppBadge).toHaveBeenCalled();
+  delete (navigator as { clearAppBadge?: unknown }).clearAppBadge;
+});

@@ -44,11 +44,12 @@ categorization must never leak into another's ledger.
 from __future__ import annotations
 
 import os
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from models.database import Category, Transaction
@@ -144,6 +145,35 @@ class MerchantIdentity:
     @property
     def is_resolvable(self) -> bool:
         return bool(self.entity_id or self.key)
+
+
+_LEGACY_PREFIX = re.compile(r"^\[plaid:[^\]]+\]\s*")
+
+
+def description_is_users(row: Transaction) -> bool:
+    """Whether the user typed this description.
+
+    Recorded on every edit since the column exists. For an older edit it is
+    read off the row: a description that is neither of the bank's own names
+    nor one of the user's rules' can only have been typed.
+    """
+    if row.description_edited:
+        return True
+    if row.description_source is not None:
+        return False
+    bank_names = {row.plaid_merchant_name, row.original_description} - {None}
+    return bool(bank_names) and _LEGACY_PREFIX.sub("", row.description or "") not in bank_names
+
+
+def text_for_rules(row: Transaction) -> Optional[str]:
+    """What rules and merchant matching read: the name from before a rule changed it.
+
+    Otherwise a rule would stop matching the row it renamed, and the shop's
+    identity (its history, its bills) would follow the new name.
+    """
+    if row.description_source is None:
+        return row.description
+    return row.plaid_merchant_name or row.original_description or row.description
 
 
 def resolve_transaction_merchant(
@@ -262,8 +292,10 @@ def _pfc_category(
         session.query(Category)
         .filter(
             Category.user_id == user_id,
-            func.lower(Category.name) == target_name.lower(),
+            # A default the user renamed is still found by the name it came with.
+            or_(func.lower(Category.system_key) == target_name.lower(), func.lower(Category.name) == target_name.lower()),
         )
+        .order_by(Category.system_key.is_(None), Category.id)
         .first()
     )
     return category.id if category else None
@@ -295,7 +327,7 @@ def suggest_transaction_category(
 
     # Rules first, and outside the preference gate: the user wrote them.
     rule = categorization_rules.first_match(
-        categorization_rules.active_rules(session, user_id),
+        [r for r in categorization_rules.active_rules(session, user_id) if r.category_id is not None],
         identity.description,
         identity.key or None,
     )
@@ -339,6 +371,11 @@ def enrich_transaction_input(
         plaid_merchant_entity_id=enriched.get("plaid_merchant_entity_id"),
     )
     enriched["merchant_key"] = identity.key or None
+    # Present on every row, for the reason given at `category_source` below.
+    enriched.setdefault("description_source", None)
+    if enriched.get("plaid_tx_id") or enriched.get("import_batch_id"):
+        # Only names a bank wrote. One the user typed is already theirs.
+        _apply_rename(session, user_id, enriched, identity)
     if identity.entity_id:
         enriched["plaid_merchant_entity_id"] = identity.entity_id
 
@@ -388,6 +425,28 @@ def enrich_transaction_input(
         )
 
     return enriched
+
+
+def _apply_rename(session: Session, user_id: int, enriched: dict, identity: MerchantIdentity) -> None:
+    """Show the name the user's rules give this merchant, keeping the bank's own."""
+    from services import categorization_rules
+
+    try:
+        rule = categorization_rules.first_match(
+            [r for r in categorization_rules.active_rules(session, user_id) if r.rename_to],
+            identity.description, identity.key or None,
+        )
+        if rule is None:
+            return
+        if not enriched.get("original_description"):
+            enriched["original_description"] = enriched.get("description")
+        enriched["description"] = rule.rename_to
+        enriched["description_source"] = SOURCE_RULE
+        if rule.category_id is None:
+            # A rule that also files is counted when it files.
+            categorization_rules.record_hit(session, rule.id)
+    except Exception as exc:
+        logger.warning("transaction_rename_failed %s", kv(user_id=user_id, error_type=type(exc).__name__))
 
 
 def _register_alias(session: Session, description: str) -> None:

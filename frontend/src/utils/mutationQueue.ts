@@ -188,8 +188,9 @@ async function drop(id: string): Promise<void> {
 export const discard = (id: string): Promise<void> => drop(id);
 
 /** Throw away everything this user typed: their account is being deleted. */
-export async function discardAll(): Promise<void> {
-  await Promise.all(visible.map(m => drop(m.id).catch(() => {})));
+export async function discardAll(): Promise<boolean> {
+  const done = await Promise.all(visible.map(m => drop(m.id).then(() => true, () => false)));
+  return done.every(Boolean);
 }
 
 async function change(id: string, values: Partial<QueuedMutation>): Promise<void> {

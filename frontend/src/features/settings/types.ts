@@ -12,10 +12,15 @@ import type { Account, Category } from '../../types';
 
 export const SETTINGS_SECTIONS = [
   'account',
-  'preferences',
+  'security',
+  'data',
+  'notifications',
+  'appearance',
+  'connections',
   'categories',
   'rules',
-  'connections',
+  'fin',
+  'help',
   'admin',
 ] as const;
 
@@ -24,9 +29,14 @@ export type SettingsSection = typeof SETTINGS_SECTIONS[number];
 /** The default landing section, and the fallback for anything unrecognised. */
 export const DEFAULT_SECTION: SettingsSection = 'account';
 
+/** The headings the sections sit under, in order. */
+export const SETTINGS_GROUPS = ['You', 'This app', 'Your money', 'More'] as const;
+export type SettingsGroup = typeof SETTINGS_GROUPS[number];
+
 export interface SectionDefinition {
   id: SettingsSection;
   label: string;
+  group: SettingsGroup;
   /** One line under the label on the mobile list. Never a count — see `summary`. */
   description: string;
   /** Admin is the only section gated on a role. */
@@ -34,12 +44,17 @@ export interface SectionDefinition {
 }
 
 export const SECTION_DEFINITIONS: readonly SectionDefinition[] = [
-  { id: 'account', label: 'Account', description: 'Profile, password and sign out' },
-  { id: 'preferences', label: 'Preferences', description: 'Automation and notifications' },
-  { id: 'categories', label: 'Categories', description: 'How your spending is filed' },
-  { id: 'rules', label: 'Rules', description: 'File transactions automatically' },
-  { id: 'connections', label: 'Connections', description: 'Connected banks and syncing' },
-  { id: 'admin', label: 'Admin', description: 'User management', adminOnly: true },
+  { id: 'account', group: 'You', label: 'Account', description: 'Name, email and sign out' },
+  { id: 'security', group: 'You', label: 'Security', description: 'Password, two-factor and devices' },
+  { id: 'data', group: 'You', label: 'Your data', description: 'Export, import, delete account' },
+  { id: 'notifications', group: 'This app', label: 'Notifications', description: 'Choose every alert, and quiet hours' },
+  { id: 'appearance', group: 'This app', label: 'Appearance', description: 'Light or dark' },
+  { id: 'connections', group: 'Your money', label: 'Connections', description: 'Connected banks and syncing' },
+  { id: 'categories', group: 'Your money', label: 'Categories', description: 'How your spending is filed' },
+  { id: 'rules', group: 'Your money', label: 'Rules', description: 'File and rename automatically' },
+  { id: 'fin', group: 'More', label: 'Fin', description: 'What Fin remembers about you' },
+  { id: 'help', group: 'More', label: 'Help', description: 'How things work, and what is new' },
+  { id: 'admin', group: 'More', label: 'Admin', description: 'User management', adminOnly: true },
 ];
 
 /**
@@ -60,7 +75,8 @@ export const resolveSection = (
   isAdmin: boolean,
 ): SettingsSection | null => {
   if (!raw) return null;
-  const match = SETTINGS_SECTIONS.find(section => section === raw);
+  // `preferences` held alerts, appearance and automation until December 2026.
+  const match = raw === 'preferences' ? 'notifications' : SETTINGS_SECTIONS.find(section => section === raw);
   if (!match) return null;
   return canSeeSection(match, isAdmin) ? match : null;
 };

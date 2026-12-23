@@ -44,18 +44,18 @@ const Privacy: React.FC = () => (
 
     <LegalSection title="Your controls">
       <ul className="list-disc pl-5 space-y-1">
-        <li><strong style={{ color: 'var(--fg)' }}>Export</strong> everything at any time from Settings → Account, as JSON and CSV.</li>
+        <li><strong style={{ color: 'var(--fg)' }}>Export</strong> everything at any time from Settings → Your data, as JSON and CSV.</li>
         <li><strong style={{ color: 'var(--fg)' }}>Disconnect</strong> a bank from Settings → Connections; the connection is removed at Plaid too.</li>
-        <li><strong style={{ color: 'var(--fg)' }}>Delete</strong> your account from Settings → Account. Bank connections are removed at Plaid, push tokens are discarded, and every record is deleted immediately. Backups expire within 30 days.</li>
-        <li>Forget any assistant memory from the assistant&apos;s memory list.</li>
+        <li><strong style={{ color: 'var(--fg)' }}>Delete</strong> your account from Settings → Your data. Bank connections are removed at Plaid, push tokens are discarded, and every record is deleted immediately. Backups expire within 30 days.</li>
+        <li><strong style={{ color: 'var(--fg)' }}>Forget</strong> anything Fin remembers from Settings → Fin.</li>
       </ul>
     </LegalSection>
 
     <LegalSection title="Security">
       <p>
         Traffic is encrypted in transit. Passwords are hashed with bcrypt. Bank access tokens are encrypted at rest with a
-        key held separately from the database. Sign-in is protected by rate limits and per-account lockout. Sessions can be
-        revoked by changing your password or signing out.
+        key held separately from the database. Sign-in is protected by rate limits and per-account lockout. You can see
+        and sign out your devices from Settings → Security.
       </p>
     </LegalSection>
 

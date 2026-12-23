@@ -18,9 +18,9 @@ import { EmptyBlock, LoadingBlock, SectionErrorBlock } from '../components/Setti
  *
  * Two rules the UI encodes because the backend enforces them:
  *
- *   • **Default categories are read-only.** They are seeded per user with a
- *     real `user_id`, so the owner filter never protected them; the API now
- *     rejects writes with 403 and the row shows a "Default" badge and no menu.
+ *   • **The default Transfer category cannot be deleted**, because Fintrack
+ *     files the user's own transfers under it. Every other default can be
+ *     changed like the user's own.
  *   • **Names are unique per type, case-insensitively.** A collision comes back
  *     as 409 and is shown against the name field rather than as a toast, since
  *     it is that field the user has to change.
@@ -174,28 +174,18 @@ const CategoriesSection: React.FC<Props> = ({ categories }) => {
               />
               <span className="text-sm text-text flex-1 min-w-0 truncate">{category.name}</span>
 
-              {category.is_system ? (
-                /* Text, not just a colour or an icon: the reason a row has no
-                   menu has to be legible. */
-                <span
-                  className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
-                  style={{ backgroundColor: 'var(--elev-sub)', color: 'var(--dim)' }}
-                >
-                  Default
-                </span>
-              ) : (
-                <RowMenu
-                  label={`${category.name} actions`}
-                  items={[
-                    { label: 'Edit', onSelect: () => openEdit(category) },
-                    {
-                      label: 'Delete',
-                      danger: true,
-                      onSelect: () => { void categories.remove(category.id, category.name); },
-                    },
-                  ]}
-                />
-              )}
+              <RowMenu
+                label={`${category.name} actions`}
+                items={[
+                  { label: 'Edit', onSelect: () => openEdit(category) },
+                  // Fintrack files the user's own transfers under the default one.
+                  ...(category.is_system && category.type === 'transfer' ? [] : [{
+                    label: 'Delete',
+                    danger: true,
+                    onSelect: () => { void categories.remove(category.id, category.name); },
+                  }]),
+                ]}
+              />
             </li>
           ))}
         </ul>

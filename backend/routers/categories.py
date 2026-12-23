@@ -40,22 +40,6 @@ def _owned_category(db: Session, category_id: int, user_id: int) -> Category:
     return category
 
 
-def _reject_if_system(category: Category) -> None:
-    """Default categories are read-only.
-
-    They are seeded per user with a real `user_id` (see `seed_user_categories`),
-    so the owner filter alone does **not** protect them — before this guard both
-    endpoints matched and happily mutated them, despite the UI presenting them
-    as defaults. 403 rather than 404: the row plainly exists and the caller can
-    see it, so pretending otherwise would be the less honest answer.
-    """
-    if category.is_system:
-        raise HTTPException(
-            status_code=403,
-            detail="Default categories cannot be changed. Create your own to customise.",
-        )
-
-
 def _assert_name_available(
     db: Session,
     user_id: int,
@@ -124,8 +108,9 @@ def get_categories(request: Request, response: Response, db: Session = Depends(g
 
 @router.put("/{category_id}", response_model=CategoryResponse)
 def update_category(category_id: int, update: CategoryUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Defaults can be renamed and recoloured like any other: `system_key` keeps
+    # the name they came with for whatever files by it.
     cat = _owned_category(db, category_id, current_user.id)
-    _reject_if_system(cat)
 
     fields = update.model_dump(exclude_unset=True)
     # A rename must not collide with another category of the same type, and a
@@ -146,7 +131,8 @@ def update_category(category_id: int, update: CategoryUpdate, db: Session = Depe
 @router.delete("/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_category(category_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     cat = _owned_category(db, category_id, current_user.id)
-    _reject_if_system(cat)
+    if cat.is_system and cat.type == "transfer":
+        raise HTTPException(status_code=403, detail="Fintrack files your own transfers here, so this one can't be deleted. You can rename it.")
     # Transactions and recurring rows keep their history and fall back to
     # uncategorized: both foreign keys are ON DELETE SET NULL. Nothing is
     # reassigned to a different category, because a wrong category is worse
@@ -156,6 +142,9 @@ def delete_category(category_id: int, db: Session = Depends(get_db), current_use
     # Postgres); deleting them here too keeps the behaviour identical on a
     # database that does not enforce foreign keys.
     db.query(Budget).filter(Budget.user_id == current_user.id, Budget.category_id == cat.id).delete(synchronize_session=False)
-    db.query(CategorizationRule).filter(CategorizationRule.user_id == current_user.id, CategorizationRule.category_id == cat.id).delete(synchronize_session=False)
+    rules = db.query(CategorizationRule).filter(CategorizationRule.user_id == current_user.id, CategorizationRule.category_id == cat.id)
+    # A rule that also renames keeps doing that.
+    rules.filter(CategorizationRule.rename_to.isnot(None)).update({"category_id": None}, synchronize_session=False)
+    rules.delete(synchronize_session=False)
     db.delete(cat)
     db.commit()

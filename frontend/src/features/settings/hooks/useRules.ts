@@ -80,7 +80,7 @@ export function useRules(): UseRules {
 
   const remove = useCallback(async (rule: CategorizationRule, label: string) => {
     const confirmed = await toast.confirm(
-      `Remove the rule “${label}”? Transactions it already filed keep their category.`,
+      `Remove the rule “${label}”? Transactions it already changed stay as they are.`,
       { title: 'Remove rule', danger: true },
     );
     if (!confirmed) return;
@@ -95,7 +95,7 @@ export function useRules(): UseRules {
 
   const applyToPast = useCallback(async (rule: CategorizationRule, label: string) => {
     const confirmed = await toast.confirm(
-      `Apply “${label}” to past transactions? Uncategorized and automatically filed matches move; anything you categorized by hand is left alone.`,
+      `Apply “${label}” to past transactions? Anything you filed or named by hand is left alone.`,
       { title: 'Apply to past', danger: false },
     );
     if (!confirmed) return null;
@@ -103,7 +103,7 @@ export function useRules(): UseRules {
       const response = await applyRule(rule.id);
       const changed = Number(response.data?.changed ?? 0);
       await reload();
-      toast.success(changed === 0 ? 'Nothing left to change' : `${changed} transaction${changed === 1 ? '' : 's'} filed`);
+      toast.success(changed === 0 ? 'Nothing left to change' : `${changed} transaction${changed === 1 ? '' : 's'} changed`);
       return changed;
     } catch (error: any) {
       toast.error(errorMessage(error, 'The rule could not be applied'));

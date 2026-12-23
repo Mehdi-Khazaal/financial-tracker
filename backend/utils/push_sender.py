@@ -19,14 +19,25 @@ PUSH_TIMEOUT_SECONDS = 10
 PUSH_TTL_SECONDS = 24 * 60 * 60
 
 
+def _to_review(db: Session, user_id: int) -> int:
+    """The number on the app icon: transactions with no category, as in Review."""
+    from models.database import Transaction
+
+    return db.query(Transaction.id).filter(Transaction.user_id == user_id, Transaction.category_id.is_(None)).count()
+
+
 def send_push_to_user(
     db: Session, user_id: int, title: str, body: str, url: str = "/", tag: str = "fintrack",
+    *, even_if_quiet: bool = False,
 ) -> Optional[int]:
     """Send to every device of this user. Returns how many took it.
 
     None means there was nothing to send to (push is not set up, or no device
     is subscribed). Zero means there were devices and none got it, so a caller
     that sends something once must not record it as sent.
+
+    During the user's quiet hours it is kept for the morning instead, which
+    counts as every device having it (`services.quiet_hours`).
     """
     if not VAPID_PRIVATE_KEY:
         logger.info("push_delivery_skipped %s", kv(reason="missing_vapid_private_key", user_id=user_id, tag=tag))
@@ -45,7 +56,13 @@ def send_push_to_user(
             logger.info("push_delivery_skipped %s", kv(reason="no_subscriptions", user_id=user_id, tag=tag))
             return None
 
-        payload = json.dumps({"title": title, "body": body, "url": url, "tag": tag})
+        from services import quiet_hours
+        if not even_if_quiet and quiet_hours.is_quiet_now(db, user_id):
+            quiet_hours.hold(db, user_id, title, body, url, tag)
+            logger.info("push_held_for_quiet_hours %s", kv(user_id=user_id, tag=tag))
+            return len(subs)
+
+        payload = json.dumps({"title": title, "body": body, "url": url, "tag": tag, "badge": _to_review(db, user_id)})
         expired_subscriptions = []
         delivered = 0
 

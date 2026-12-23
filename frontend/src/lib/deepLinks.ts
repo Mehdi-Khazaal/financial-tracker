@@ -29,10 +29,15 @@ export const ROUTE_TABS = {
   // is reachable by link instead of only by tapping through the shell.
   settings: {
     account: 'account',
-    preferences: 'preferences',
+    security: 'security',
+    data: 'data',
+    notifications: 'notifications',
+    appearance: 'appearance',
     categories: 'categories',
     rules: 'rules',
     connections: 'connections',
+    fin: 'fin',
+    help: 'help',
     admin: 'admin',
   },
 } as const;

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from models.auth import User
 from models.database import get_db
 from models.schemas import PreferencesResponse, PreferencesUpdate
-from services import user_preferences
+from services import paycheck_plan, user_preferences
 from services.transaction_enrichment import auto_categorize_enabled
 from utils.auth import get_current_user
 from utils.logging import get_logger, kv
@@ -33,8 +33,10 @@ logger = get_logger(__name__)
 def _payload(db: Session, user_id: int) -> dict:
     """Stored values plus what they actually amount to right now."""
     stored = user_preferences.stored_values(db, user_id)
+    plan = paycheck_plan.get_plan(db, user_id)
     return {
         **stored,
+        "payday_alerts_enabled": bool(plan.notify) if plan is not None else None,
         # `global AND user`. Shown separately rather than folded into the
         # stored value, so switching the operator kill-switch back on restores
         # each user's own choice instead of having overwritten it.
@@ -65,8 +67,19 @@ def update_preferences(
         # a request that changed nothing.
         return _payload(db, current_user.id)
 
+    # A null would be written into a column that cannot hold one.
+    if any(value is None for value in changes.values()):
+        raise HTTPException(status_code=422, detail="A setting needs a value.")
+    payday = changes.pop("payday_alerts_enabled", None)
+    if payday is not None:
+        plan = paycheck_plan.get_plan(db, current_user.id)
+        if plan is None:
+            raise HTTPException(status_code=409, detail="Set up your paycheck plan first.")
+        plan.notify = payday
+
     try:
-        user_preferences.upsert(db, current_user.id, changes)
+        if changes:
+            user_preferences.upsert(db, current_user.id, changes)
         db.commit()
     except Exception as exc:
         db.rollback()

@@ -55,7 +55,7 @@ describe('RulesSection', () => {
     expect(await screen.findByText('description contains “netflix”')).toBeInTheDocument();
     expect(screen.getByText('merchant matches “^uber”')).toBeInTheDocument();
     expect(screen.getByText(/→ Subscriptions/)).toBeInTheDocument();
-    expect(screen.getByText(/filed 3/)).toBeInTheDocument();
+    expect(screen.getByText(/used 3/)).toBeInTheDocument();
     expect(screen.getByText(/paused/)).toBeInTheDocument();
   });
 
@@ -72,14 +72,41 @@ describe('RulesSection', () => {
     fireEvent.change(within(form).getByLabelText('Text'), { target: { value: 'netflix' } });
     fireEvent.change(within(form).getByLabelText('File it under'), { target: { value: '1' } });
 
-    await waitFor(() => expect(previewRule).toHaveBeenCalledWith({ category_id: 1, field: 'description', match_type: 'contains', pattern: 'netflix' }));
+    await waitFor(() => expect(previewRule).toHaveBeenCalledWith({ category_id: 1, field: 'description', match_type: 'contains', pattern: 'netflix', rename_to: null }));
     expect(await within(form).findByText(/Matches/)).toHaveTextContent('Matches 4 past transactions · 2 would move · 1 filed by hand, left alone');
     expect(within(form).getByText('NETFLIX.COM')).toBeInTheDocument();
 
     fireEvent.click(within(form).getByRole('button', { name: 'Save rule' }));
-    await waitFor(() => expect(createRule).toHaveBeenCalledWith({ category_id: 1, field: 'description', match_type: 'contains', pattern: 'netflix', priority: 100 }));
+    await waitFor(() => expect(createRule).toHaveBeenCalledWith({ category_id: 1, field: 'description', match_type: 'contains', pattern: 'netflix', rename_to: null, priority: 100 }));
     await waitFor(() => expect(mockSuccess).toHaveBeenCalledWith('Rule saved'));
     vi.useRealTimers();
+  });
+
+  it('asks before throwing away a half-written rule, and not for an untouched one', async () => {
+    render(<Harness />);
+    await screen.findByText(/No rules yet/);
+    fireEvent.click(screen.getByRole('button', { name: '+ New' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'New rule' })).not.toBeInTheDocument());
+    expect(mockConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '+ New' }));
+    fireEvent.change(within(screen.getByRole('form', { name: 'New rule' })).getByLabelText('Text'), { target: { value: 'uber' } });
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText('Text')).toHaveValue('uber');
+  });
+
+  it('saves a rule that only names a store', async () => {
+    render(<Harness />);
+    await screen.findByText(/No rules yet/);
+    fireEvent.click(screen.getByRole('button', { name: '+ New' }));
+    const form = screen.getByRole('form', { name: 'New rule' });
+    fireEvent.change(within(form).getByLabelText('Text'), { target: { value: 'SQ *BLUE BTL' } });
+    fireEvent.change(within(form).getByLabelText(/^Show it as/), { target: { value: 'Blue Bottle' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Save rule' }));
+    await waitFor(() => expect(createRule).toHaveBeenCalledWith(expect.objectContaining({ category_id: null, rename_to: 'Blue Bottle' })));
   });
 
   it('shows a server rejection against the pattern field', async () => {
@@ -110,7 +137,7 @@ describe('RulesSection', () => {
     fireEvent.click(menu);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Apply to past transactions' }));
     await waitFor(() => expect(applyRule).toHaveBeenCalledWith(7));
-    await waitFor(() => expect(mockSuccess).toHaveBeenCalledWith('2 transactions filed'));
+    await waitFor(() => expect(mockSuccess).toHaveBeenCalledWith('2 transactions changed'));
 
     fireEvent.click(menu);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Pause' }));

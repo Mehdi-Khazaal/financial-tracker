@@ -193,7 +193,7 @@ test('Review leaves room for the queue and covers every month', async ({ page, r
 
   const moves = page.getByRole('button', { name: /3 moves to check/ });
   await expect(moves).toBeVisible();
-  const queue = page.locator('.mobile-tabs-spacer:visible').first();
+  const queue = page.locator('.mobile-dock-spacer:visible').first();
   const box = (await queue.boundingBox())!;
   expect(box.height).toBeGreaterThan(300);
   await page.screenshot({ path: testInfo.outputPath('review.png') });

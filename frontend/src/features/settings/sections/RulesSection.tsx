@@ -29,11 +29,11 @@ const RulesSection: React.FC<Props> = ({ rules, categories, initialDraft = null,
 
   const categoryName = useMemo(() => {
     const byId = new Map(categories.items.map(c => [c.id, c]));
-    return (id: number) => byId.get(id)?.name ?? 'Unknown category';
+    return (id: number | null) => (id == null ? null : byId.get(id)?.name ?? 'Unknown category');
   }, [categories.items]);
   const categoryColor = useMemo(() => {
     const byId = new Map(categories.items.map(c => [c.id, c.color]));
-    return (id: number) => byId.get(id) ?? 'var(--dim)';
+    return (id: number | null) => (id == null ? undefined : byId.get(id)) ?? 'var(--dim)';
   }, [categories.items]);
 
   const openCreate = () => { setEditing(null); setDraft(null); setFormOpen(true); };
@@ -43,7 +43,10 @@ const RulesSection: React.FC<Props> = ({ rules, categories, initialDraft = null,
   const handleSubmit = async (body: RuleDraft) =>
     editing ? rules.edit(editing.id, body) : rules.create(body);
 
-  const label = (rule: CategorizationRule) => `${describeRule(rule)} → ${categoryName(rule.category_id)}`;
+  /** What the rule does: "Dining", "shown as Blue Door", or both. */
+  const outcome = (rule: CategorizationRule) =>
+    [categoryName(rule.category_id), rule.rename_to && `shown as “${rule.rename_to}”`].filter(Boolean).join(', ');
+  const label = (rule: CategorizationRule) => `${describeRule(rule)} → ${outcome(rule)}`;
 
   return (
     <section aria-labelledby="settings-rules-heading">
@@ -51,8 +54,8 @@ const RulesSection: React.FC<Props> = ({ rules, categories, initialDraft = null,
 
       <div className="flex items-start justify-between gap-3 mb-3">
         <p className="text-xs leading-relaxed" style={{ color: 'var(--muted)' }}>
-          Rules file new transactions the moment they arrive, before any guess Fintrack would make.
-          They never change a category you set by hand.
+          Rules file new transactions, or give the store a nicer name, the moment they arrive.
+          They never change what you set by hand.
         </p>
         <button
           type="button"
@@ -69,7 +72,7 @@ const RulesSection: React.FC<Props> = ({ rules, categories, initialDraft = null,
       ) : rules.status === 'error' ? (
         <SectionErrorBlock message="Your rules could not be loaded." onRetry={rules.reload} />
       ) : rules.items.length === 0 ? (
-        <EmptyBlock>No rules yet. Start one here, or from any transaction with “Always file as…”.</EmptyBlock>
+        <EmptyBlock>No rules yet. Start one here, or from any transaction with “Always file or rename…”.</EmptyBlock>
       ) : (
         <ul className="card" aria-label="Rules">
           {rules.items.map((rule, index) => (
@@ -84,8 +87,8 @@ const RulesSection: React.FC<Props> = ({ rules, categories, initialDraft = null,
                   {describeRule(rule)}
                 </p>
                 <p className="text-xs mt-0.5 truncate" style={{ color: 'var(--muted)' }}>
-                  → {categoryName(rule.category_id)}
-                  <span style={{ color: 'var(--dim)' }}> · priority {rule.priority} · filed {rule.applied_count}</span>
+                  → {outcome(rule)}
+                  <span style={{ color: 'var(--dim)' }}> · priority {rule.priority} · used {rule.applied_count}</span>
                   {!rule.is_active && <span style={{ color: 'var(--dim)' }}> · paused</span>}
                 </p>
               </div>

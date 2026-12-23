@@ -139,11 +139,7 @@ body {
   --dock-shell-padding: 6px;
   --dock-edge-gap: 8px;
   --dock-height: calc(var(--dock-shell-height) + 14px);
-  --context-tabs-height: 52px;
-  --context-tabs-gap: 14px;
-  --mobile-context-bottom: calc(var(--safe-bottom) + var(--dock-height) + var(--context-tabs-gap));
   --mobile-dock-reserve: calc(var(--safe-bottom) + var(--dock-height) + 16px);
-  --mobile-tabs-reserve: calc(var(--mobile-dock-reserve) + var(--context-tabs-height) + var(--context-tabs-gap));
   --topbar-edge-gap: 12px;
 
   /* Z scale — semantic layers, no arbitrary values */
@@ -823,62 +819,29 @@ body {
   }
 
   /* ── Mobile bottom-nav items ─────────────────────────────────────────────── */
-  .mobile-context-tabs-inner {
-    position: relative;
-    max-width: 420px;
-    padding: 4px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    background: var(--elev-1);
-    box-shadow: var(--shadow-float);
-    animation: navMaterialIn 200ms var(--ease-out) both;
-  }
-
-  .mobile-context-tabs-inner::before {
-    content: '';
-    position: absolute;
-    z-index: 0;
-    top: 4px;
-    bottom: 4px;
-    left: 4px;
+  /* A page's views on a phone, under its header. */
+  .page-tabs {
+    display: flex;
+    width: 100%;
+    overflow: hidden;
+    border: 1px solid var(--line-strong);
     border-radius: var(--radius-sm);
-    background: var(--accent-dim);
-    transition:
-      transform 260ms var(--ease-drawer),
-      width 220ms var(--ease-out),
-      opacity 180ms ease;
-    pointer-events: none;
   }
-
-  .mobile-context-tabs-inner[data-count="2"]::before { width: calc((100% - 12px) / 2); }
-  .mobile-context-tabs-inner[data-count="3"]::before { width: calc((100% - 16px) / 3); }
-  .mobile-context-tabs-inner[data-active-index="0"]::before { transform: translateX(0); }
-  .mobile-context-tabs-inner[data-active-index="1"]::before { transform: translateX(calc(100% + 4px)); }
-  .mobile-context-tabs-inner[data-active-index="2"]::before { transform: translateX(calc(200% + 8px)); }
-  .mobile-context-tabs-inner[data-count="4"]::before { width: calc((100% - 20px) / 4); }
-  .mobile-context-tabs-inner[data-active-index="3"]::before { transform: translateX(calc(300% + 12px)); }
-
-  .mobile-context-tabs-inner[data-count="2"][data-active-index="1"]::before {
-    transform: translateX(calc(100% + 4px));
-  }
-
-  .mobile-context-tab {
-    position: relative;
-    z-index: 1;
+  /* The round buttons above end exactly where these headers begin. */
+  .product-page-header--bleed .page-tabs { margin-top: 6px; }
+  .page-tab {
+    flex: 1 1 auto;
     min-height: var(--hit-min);
-    border-radius: var(--radius-sm);
-    transition: color 160ms ease;
+    padding: 0 0.25rem;
+    background: var(--elev-1);
+    color: var(--fg);
+    font-size: 13px;
+    white-space: nowrap;
+    transition: background-color 160ms ease, color 160ms ease;
   }
-
-  .mobile-context-tab.is-active { color: var(--accent) !important; font-weight: 600; }
-
-  .mobile-context-tabs {
-    z-index: var(--z-nav);
-    bottom: var(--mobile-context-bottom);
-    padding-left: max(1rem, var(--safe-left));
-    padding-right: max(1rem, var(--safe-right));
-    transition: transform 180ms var(--ease-exit), opacity 140ms ease, visibility 0s linear 0s;
-  }
+  .page-tab + .page-tab { border-left: 1px solid var(--line-strong); }
+  .page-tab[aria-selected="true"] { background: var(--fg); color: var(--bg); font-weight: 600; }
+  @media (min-width: 768px) { .page-tabs { display: none; } }
 
   .mobile-dock {
     z-index: var(--z-nav);
@@ -1118,10 +1081,6 @@ body {
   from { opacity: 0; transform: scale(.98); }
   to   { opacity: 1; transform: scale(1); }
 }
-@keyframes navMaterialIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
 @keyframes dockFloatIn {
   from { opacity: 0; transform: translateY(10px); }
   to   { opacity: 1; transform: translateY(0); }
@@ -1144,10 +1103,6 @@ body {
 @keyframes authOrb {
   0%, 100% { opacity: 1; }
   50%       { opacity: 1; }
-}
-@keyframes authReveal {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
 }
 @keyframes sparkDraw {
   from { stroke-dashoffset: var(--spark-len, 600); }
@@ -1267,36 +1222,21 @@ body {
     padding-bottom: var(--mobile-dock-reserve) !important;
   }
 
-  body.has-mobile-context-tabs main:not(.app-page-layout--contained) {
-    padding-bottom: var(--mobile-tabs-reserve) !important;
-  }
-
-  .mobile-dock-spacer,
-  .mobile-tabs-spacer {
+  .mobile-dock-spacer {
     padding-bottom: var(--mobile-dock-reserve) !important;
   }
 
-  body.has-mobile-context-tabs .mobile-tabs-spacer {
-    padding-bottom: var(--mobile-tabs-reserve) !important;
-  }
-
-  /* The Timeline's select-mode bar sits above the fixed dock and tab bar. */
+  /* The Timeline's select-mode bar sits above the fixed dock. */
   .select-bar {
     margin-bottom: var(--mobile-dock-reserve);
   }
 
-  body.has-mobile-context-tabs .select-bar {
-    margin-bottom: var(--mobile-tabs-reserve);
-  }
-
-  .mobile-dock,
-  .mobile-context-tabs {
+  .mobile-dock {
     transform: translateZ(0);
     will-change: transform;
   }
 
-  body.mobile-text-entry .mobile-dock,
-  body.mobile-text-entry .mobile-context-tabs {
+  body.mobile-text-entry .mobile-dock {
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
@@ -1307,11 +1247,7 @@ body {
     transform: translate3d(0, calc(100% + var(--safe-bottom)), 0);
   }
 
-  body.mobile-text-entry .mobile-context-tabs {
-    transform: translate3d(0, 16px, 0);
-  }
-
-  body.mobile-text-entry :is(.mobile-dock-spacer, .mobile-tabs-spacer) {
+  body.mobile-text-entry .mobile-dock-spacer {
     padding-bottom: 12px !important;
   }
 
@@ -1342,6 +1278,7 @@ body {
     flex: 1 1 auto;
     font-size: 0.875rem;
   }
+  .header-action--fit { flex: 0 0 auto; }
 
   .menu-surface {
     max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 2rem);
@@ -1371,8 +1308,8 @@ select.input-dark option {
   [style*="infinite"] {
     animation: none !important;
   }
-  .mobile-context-tabs-inner, .mobile-dock-shell { animation: none; }
-  .mobile-context-tabs-inner::before, .mobile-dock-shell::before {
+  .mobile-dock-shell { animation: none; }
+  .mobile-dock-shell::before {
     transition: opacity 150ms ease;
   }
   [style*="sparkDraw"], .spark-path { animation: none !important; stroke-dashoffset: 0 !important; }

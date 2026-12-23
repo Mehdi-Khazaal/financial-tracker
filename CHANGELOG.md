@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased] — settings and polish (branch `feat/settings-and-polish`)
+
+### Before deploying
+Migration `20261223_000043` runs at boot. Changing an email needs working email on the server (`RESEND_API_KEY`).
+
+### Added
+- **Settings in clear sections**: Account, Security, Your data, Notifications, Appearance, Connections, Categories, Rules, Fin and Help.
+- **Signed-in devices**: see each one, sign out one, or all of them. "Sign out" now ends only the device in your hand.
+- **A switch for every alert**, and **quiet hours** (10 PM to 8 AM unless changed). An alert that comes up at night arrives after they end.
+- **Change your email** (it changes once you confirm it from a link sent to the new address) **and your username**. The categories Fintrack starts you with can be edited and deleted.
+- **What Fin remembers** is listed, and each item can be forgotten.
+- **Notes and tags** on transactions, found by search and included in the exports.
+- **Rules can rename a store**, with or without filing it. The bank's own name stays on the transaction.
+- **Refunds you are waiting for**: mark a purchase, and Review points at the deposit that looks like it. It asks; it never decides.
+- **A number on the app icon** for transactions that need a category.
+
+### Changed
+- On the phone, a page's views (Timeline, Review…) are in the page instead of a second bar above the dock. Search has the row to itself; filters, export and import are under "…".
+- Net worth is broken down with the same words on Dashboard, Accounts and Portfolio. The paycheck plan says "Left from this paycheck", so it is not mistaken for "Available to spend".
+- Daily totals and card purchases are no longer red. The assistant is called Fin everywhere.
+- The sign-in pages match the rest of the app, and "Create an account" is hidden while signups are closed.
+
+### Fixed
+- The close button on messages has a name for screen readers.
+- A sign-out made while offline is finished as soon as the server can be reached.
+- A half-written rule asks before it is thrown away.
+
 ## [Unreleased] — renovation (branch `feat/renovation`)
 
 ### Before deploying

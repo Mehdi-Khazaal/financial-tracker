@@ -1,4 +1,4 @@
-const CACHE = 'fintrack-v6';
+const CACHE = 'fintrack-v7';
 
 // ── Install ───────────────────────────────────────────────────────────────────
 self.addEventListener('install', () => self.skipWaiting());
@@ -64,6 +64,12 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   let data = { title: 'Fintrack', body: 'You have a new update', icon: '/icon-192.png' };
   try { data = { ...data, ...e.data.json() }; } catch {}
+
+  // Needs-a-category count on the app icon. Never holds back the notification.
+  if (typeof data.badge === 'number') {
+    const badge = data.badge > 0 ? self.navigator.setAppBadge?.(data.badge) : self.navigator.clearAppBadge?.();
+    if (badge) e.waitUntil(badge.catch(() => {}));
+  }
 
   e.waitUntil(
     self.registration.showNotification(data.title, {

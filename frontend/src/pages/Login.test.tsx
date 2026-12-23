@@ -75,7 +75,7 @@ describe('Login', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Use a recovery code' }));
     fireEvent.change(screen.getByLabelText('Recovery code'), { target: { value: 'abcde-fghjk' } });
     fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/settings?tab=account'));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/settings?tab=security'));
   });
 
   it('starts over when the challenge has expired', async () => {

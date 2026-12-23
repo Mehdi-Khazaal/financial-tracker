@@ -28,7 +28,7 @@ Production has never been stamped with an Alembic revision; its schema was built
 6. **Scheduler**: add the two new nightly jobs (table below) next to the existing ones.
 7. **Verify**:
    - `GET /healthz` and `/readyz` return 200.
-   - Sign in, then open Overview (setup checklist and budgets card), Transactions (search, Add → Import CSV), Settings → Rules, Preferences → Alerts, and Account → Two-factor.
+   - Sign in, then open Overview (setup checklist and budgets card), Transactions (search, Add → Import CSV), Settings → Rules, Notifications, and Security.
    - Run a Plaid sync from Connections.
 8. **Optional hardening once verified**:
    - Set `REQUIRE_EMAIL_VERIFICATION=true` after confirming your own account is verified.
