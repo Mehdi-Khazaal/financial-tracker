@@ -49,6 +49,7 @@ from models.auth import User
 from models.database import Account, Category, InvestmentTrade, PayrollContribution, Transaction, Transfer
 from services import paycheck_plan
 from services.bank_balance import is_counted
+from services.balance_snapshots import invalidate_snapshots_on_or_after
 from services.splits import split_parent_ids
 from services.transaction_enrichment import SOURCE_USER
 from utils.dates import user_today
@@ -787,6 +788,7 @@ def add_payroll_contribution(
     )
     db.add(contribution)
     account.balance = Account.balance + amount
+    invalidate_snapshots_on_or_after(db, user.id, account.id, contributed_on)
     db.commit()
     db.refresh(contribution)
     return contribution
@@ -805,6 +807,7 @@ def remove_payroll_contribution(db: Session, user: User, account: Account, contr
         raise LookupError("Contribution not found")
     if is_counted(account, created_at=contribution.created_at):
         account.balance = Account.balance - _money(contribution.amount)
+    invalidate_snapshots_on_or_after(db, user.id, account.id, contribution.contributed_on)
     db.delete(contribution)
     db.commit()
 

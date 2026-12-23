@@ -201,6 +201,23 @@ def _upsert(session: Session, user_id: int, account_id: int, snap_date: date, cl
     )
 
 
+def invalidate_snapshots_on_or_after(
+    session: Session, user_id: int, account_id: int, changed_on: date,
+) -> int:
+    """Forget one account's stored history from a backdated change onward.
+
+    The caller owns the transaction so changing the source row, its live
+    balance, and the affected snapshots either all commit or all roll back.
+    """
+    result = session.execute(
+        delete(AccountBalanceSnapshot)
+        .where(AccountBalanceSnapshot.user_id == user_id)
+        .where(AccountBalanceSnapshot.account_id == account_id)
+        .where(AccountBalanceSnapshot.snapshot_date >= changed_on)
+    )
+    return result.rowcount or 0
+
+
 def prune_snapshots_older_than(session: Session, cutoff: date) -> int:
     """Drop snapshots older than `cutoff`. Called by the nightly job."""
     result = session.execute(

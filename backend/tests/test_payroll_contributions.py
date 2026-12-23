@@ -1,12 +1,12 @@
 """401(k) money that comes out of pay before it lands, and the employer's match."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 
 from models.auth import User
-from models.database import Account, PayrollContribution, Transaction, Transfer
+from models.database import Account, AccountBalanceSnapshot, PayrollContribution, Transaction, Transfer
 from services.balance_snapshots import balance_movements
 from services.cash_position import cash_position
 from services.net_worth import current_net_worth
@@ -66,6 +66,46 @@ def test_history_places_it_on_its_date(client, db_session, user, auth_headers, w
     assert Decimal(points[0]["net_worth"]) == Decimal("2150")
     earlier = client.get("/history/accounts?months=3", headers=auth_headers).json()[str(work.id)]
     assert Decimal(earlier[0]["balance"]) == (Decimal("2150") if on.strftime("%Y-%m") <= earlier[0]["month"] else Decimal("2000"))
+
+
+def test_backdated_add_and_remove_invalidate_only_later_snapshots_for_that_account(
+    client, db_session, user, auth_headers, work,
+):
+    other = _capital(db_session, user, "401k")
+    contributed_on = date(2026, 11, 15)
+
+    def snapshot(account, on):
+        return AccountBalanceSnapshot(
+            user_id=user.id, account_id=account.id, snapshot_date=on, closing_balance=Decimal("2000"),
+        )
+
+    before = snapshot(work, date(2026, 10, 31))
+    on_date = snapshot(work, contributed_on)
+    after = snapshot(work, date(2026, 11, 30))
+    other_account = snapshot(other, date(2026, 11, 30))
+    db_session.add_all([before, on_date, after, other_account])
+    db_session.commit()
+
+    body = _add(client, auth_headers, work, "150", contributed_on).json()
+    db_session.expire_all()
+    remaining = db_session.query(AccountBalanceSnapshot).order_by(AccountBalanceSnapshot.id).all()
+    assert {(row.account_id, row.snapshot_date) for row in remaining} == {
+        (work.id, date(2026, 10, 31)),
+        (other.id, date(2026, 11, 30)),
+    }
+
+    later = snapshot(work, date(2026, 12, 31))
+    db_session.add(later)
+    db_session.commit()
+    later_id, before_id, other_account_id = later.id, before.id, other_account.id
+    contribution_id = body["payroll"][0]["id"]
+    assert client.delete(
+        f"/investments/accounts/{work.id}/payroll/{contribution_id}", headers=auth_headers,
+    ).status_code == 200
+    db_session.expire_all()
+    assert db_session.query(AccountBalanceSnapshot).filter_by(id=later_id).first() is None
+    assert db_session.query(AccountBalanceSnapshot).filter_by(id=before_id).first() is not None
+    assert db_session.query(AccountBalanceSnapshot).filter_by(id=other_account_id).first() is not None
 
 
 def test_undo_takes_it_back_once(client, db_session, auth_headers, work, today):
